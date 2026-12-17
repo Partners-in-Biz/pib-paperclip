@@ -14,6 +14,8 @@ import { IssueFilters } from "@/components/planning-canvas/nodes/IssueFilters";
 import { RefCard } from "@/components/planning-canvas/nodes/RefCard";
 import { useIssueQuery } from "@/components/planning-canvas/nodes/useIssueQuery";
 import { groupIssues, isCapped, UNASSIGNED, withStatus, type KanbanGroupBy, type QueriedIssue } from "@/components/planning-canvas/nodes/issue-board";
+import { MadeFromButton } from "@/components/planning-canvas/nodes/MadeFromButton";
+import { madeFromKeys, type MadeFromIndex } from "@/components/planning-canvas/nodes/view-switch";
 import { OptionSelect } from "@/components/OptionSelect";
 
 const stop = (e: { stopPropagation: () => void }) => e.stopPropagation();
@@ -35,7 +37,7 @@ function columnLabel(key: string, groupBy: KanbanGroupBy, agentName: (id: string
  * Grouped by assignee or priority the board is read-only. Only `source` (the filter), `groupBy` and `collapsed` are saved
  * to the board, as a field-level merge of the node's own data.
  */
-export const KanbanNode = memo(function KanbanNode({ nodeKey, data, title }: { nodeKey: string; data: PlanningCanvasKanbanData; title: string }) {
+export const KanbanNode = memo(function KanbanNode({ nodeKey, data, title, made }: { nodeKey: string; data: PlanningCanvasKanbanData; title: string; made?: MadeFromIndex }) {
   const latest = useLatestCanvas();
   const queryClient = useQueryClient();
   const { read, key, companyId } = useIssueQuery(data.source);
@@ -141,6 +143,7 @@ export const KanbanNode = memo(function KanbanNode({ nodeKey, data, title }: { n
                         <PriorityIcon priority={issue.priority} />
                         <span className="truncate">{issue.identifier ?? ""}</span>
                       </span>
+                      <MadeFromButton keys={madeFromKeys(made, issue.id)} label="from" />
                     </li>
                   ))}
                 </ul>

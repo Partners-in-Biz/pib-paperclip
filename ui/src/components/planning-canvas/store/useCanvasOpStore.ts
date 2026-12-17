@@ -312,6 +312,25 @@ export function useCanvasOpStore(input: CanvasOpStoreInput) {
     [store],
   );
 
+  /** Change a node's `kind` and `data` in one update (the view switch); a kind alone would not match the old data. One undo step. */
+  const setNodeKind = useCallback(
+    (key: string, kind: string, data: unknown) => {
+      const item = store?.getItem(key);
+      if (!store || !item || item.itemType !== "node") return;
+      store.checkpoint();
+      store.applyLocal([{ key, item: { itemType: "node", fields: { ...item.fields, kind, data } } }]);
+      const next = store.getItem(key);
+      if (next) {
+        const element = itemToElement(key, next, identifiers.current) as CanvasNode;
+        latest.current.setNodes((prev) => patchElements(prev, new Map([[key, element]])));
+        synced.current = { ...synced.current, nodes: patchElements(synced.current.nodes, new Map([[key, element]])) };
+      }
+      setTypedMeta((prev) => patchTypedMeta(prev, [key], (k) => store.getItem(k)));
+      store.checkpoint();
+    },
+    [store],
+  );
+
   /** Write frame slide positions (key to 0-based position) as one undo step through the item ops. */
   const setFrameSlideOrders = useCallback(
     (orders: ReadonlyMap<string, number>) => {
@@ -342,6 +361,7 @@ export function useCanvasOpStore(input: CanvasOpStoreInput) {
     /** Live items by key (read only), for the Mermaid export. */
     getItems: useCallback((): ReadonlyMap<string, StoreItem> => store?.getItems() ?? new Map<string, StoreItem>(), [store]),
     setNodeData,
+    setNodeKind,
     /** Pull in what the server changed since the last read (a handoff links nodes server-side). */
     catchUp: useCallback(() => store?.catchUp(), [store]),
     /** The board socket announced `revision` (with its items unless truncated or a resync). */

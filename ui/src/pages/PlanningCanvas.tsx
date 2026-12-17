@@ -119,6 +119,7 @@ export function PlanningCanvas() {
                 linkMeta={c.opStore.linkMeta}
                 typedMeta={c.opStore.typedMeta}
                 lowDetail={culled.lowDetail}
+                allNodes={c.nodes}
               />
               <RealtimeOverlay c={c} />
             </div>

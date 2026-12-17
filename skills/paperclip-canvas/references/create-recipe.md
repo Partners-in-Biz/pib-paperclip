@@ -109,4 +109,5 @@ Make the table first (same batch or earlier). `tableKey` is that table node's ke
 The panel sends a fixed instruction with the sticky keys in `context`.
 
 - **Cluster**: read the stickies, group them by theme, `add` one `frame` per group (title = the theme) in free space, and `update` each sticky's `x` and `y` (with `baseVersion`) so it sits inside its frame. Do not change sticky text.
+  When a cluster makes an issue card (an `issue` ref node or a kanban card) from stickies, set `links` (`[{"type":"issue","issueId":"<uuid>"}]`) on each sticky it came from. The board then shows "made from N" on the card and "made into" on each sticky, and jumps between them. Nothing else is stored.
 - **Summarise**: add one `markdown` node next to the stickies with a short summary, and a `connector` from each sticky to it.
