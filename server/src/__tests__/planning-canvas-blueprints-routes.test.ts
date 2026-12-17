@@ -15,7 +15,7 @@ import {
   planningCanvasItems,
   principalPermissionGrants,
 } from "@paperclipai/db";
-import { planningCanvasBlueprint } from "@paperclipai/shared";
+import { PLANNING_CANVAS_BLUEPRINT_IDS, planningCanvasBlueprint } from "@paperclipai/shared";
 import { createLocalAgentJwt } from "../agent-auth-jwt.js";
 import { forbidden } from "../errors.js";
 import { actorMiddleware } from "../middleware/auth.js";
@@ -204,6 +204,16 @@ describe("planning canvas blueprints database support", () => {
     expect(res.body.issues.map((issue: { itemKey: string }) => issue.itemKey)).toEqual(["action-1", "action-2", "action-3"]);
     expect((await boardIssues(res.body.board.id)).every((issue) => issue.assigneeAgentId === null)).toBe(true);
     expect(wakes).toEqual([]);
+  });
+
+  it.each([...PLANNING_CANVAS_BLUEPRINT_IDS])("applies %s through the route: every item lands and each marked node is an issue", async (id) => {
+    const blueprint = planningCanvasBlueprint(id)!;
+    const res = await apply(session(MEMBER), { blueprintId: id, idempotencyKey: `k-all-${id}`, parentIssue: true });
+    expect(res.status, res.text).toBe(201);
+    const boardId = res.body.board.id as string;
+    expect((await items(boardId)).length).toBe(blueprint.items.length);
+    expect(res.body.issues).toHaveLength(blueprint.issueKeys.length);
+    expect(await boardIssues(boardId)).toHaveLength(blueprint.issueKeys.length + 1);
   });
 
   it("two simultaneous identical calls make one board and one set of issues", async () => {
