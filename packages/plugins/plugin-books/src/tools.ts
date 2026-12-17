@@ -13,6 +13,28 @@ const bool = (description: string): JsonSchema => ({ type: "boolean", descriptio
 const oneOf = (values: readonly string[], description: string): JsonSchema => ({ type: "string", enum: [...values], description });
 const strList = (description: string): JsonSchema => ({ type: "array", items: { type: "string" }, description });
 
+const PEN_NAME_PROPS: Record<string, JsonSchema> = {
+  name: str("Pen name as printed on the cover (max 120)."),
+  imprintId: str("Optional imprint (publisher) id of this company."),
+  tagline: str("One-line positioning (max 200)."),
+  bioShort: str("Short bio (max 400)."),
+  bioLong: str("Long bio for Author Central."),
+  aboutTheAuthor: str("About-the-author back matter."),
+  genres: strList("Genres (max 12)."),
+  voiceGuide: str("Voice and tone guide, added to writing prompts."),
+  styleNotes: str("Style notes, added to prompts."),
+  headshotAssetId: str("Studio asset id of the headshot."),
+  logoAssetId: str("Studio asset id of the logo."),
+  websiteUrl: str("Website (http/https)."),
+  authorCentralUrls: { type: "object", description: "Amazon Author Central URL by marketplace code (US, UK, DE, ...).", additionalProperties: { type: "string" } },
+  mailingListUrl: str("Mailing list signup URL (http/https)."),
+  socials: {
+    type: "array",
+    description: "Up to 12 social profiles.",
+    items: { type: "object", required: ["platform", "url"], properties: { platform: str("e.g. instagram, tiktok."), url: str("Profile URL (http/https).") }, additionalProperties: false },
+  },
+};
+
 export const BOOKS_TOOLS: PluginToolDeclaration[] = [
   {
     name: "books-overview",
@@ -29,6 +51,7 @@ export const BOOKS_TOOLS: PluginToolDeclaration[] = [
       status: oneOf(BOOK_STATUSES, "Filter by production status."),
       seriesId: str("Filter by series id."),
       imprintId: str("Filter by imprint id."),
+      penNameId: str("Filter by pen name id."),
     }),
   },
   {
@@ -39,16 +62,40 @@ export const BOOKS_TOOLS: PluginToolDeclaration[] = [
   },
   {
     name: "books-create-imprint",
-    displayName: "Create imprint or pen name",
-    description: "Create a publishing imprint or pen name with default marketplace and optional Studio brandKitId.",
+    displayName: "Create imprint",
+    description: "Create a publishing imprint (the KDP publisher name) with default marketplace. A penName here also creates or links the matching pen name profile (returned as penNameId); prefer books-create-pen-name for authors. brandKitId is deprecated: pen-name brand lives on the pen name (voiceGuide, styleNotes).",
     parametersSchema: obj(["name"], {
       name: str("Imprint name."),
-      penName: str("Public author or pen name."),
+      penName: str("Public author or pen name; creates or links the pen name profile with this name."),
       tagline: str("Short imprint positioning line."),
       bio: str("Author or imprint bio for Amazon Author Central."),
-      brandKitId: str("Optional Studio brand kit id."),
+      brandKitId: str("Deprecated. Optional Studio brand kit id."),
       defaultMarketplace: oneOf(KDP_MARKETPLACES, "Primary Amazon marketplace (default US)."),
     }),
+  },
+  {
+    name: "books-list-pen-names",
+    displayName: "List pen names",
+    description: "List the company's pen names (the author on the cover), with book count and lifetime net per currency. Archived ones only with includeArchived.",
+    parametersSchema: obj([], { includeArchived: bool("Also list archived pen names.") }),
+  },
+  {
+    name: "books-get-pen-name",
+    displayName: "Get pen name profile",
+    description: "A pen name's profile: bio, voice and style guide, links, its books and series, royalties per currency (lifetime and last 90 days; net = royalty + KENP payout - ad spend), Amazon Ads campaign spend (lifetime, separate from net), and the count of royalty rows with no book.",
+    parametersSchema: obj(["penNameId"], { penNameId: str("Pen name id.") }),
+  },
+  {
+    name: "books-create-pen-name",
+    displayName: "Create pen name",
+    description: "Create a pen name profile. Fails with name_taken when another active pen name in the company has the same name (case and spaces ignored). Then set penNameId on books.",
+    parametersSchema: obj(["name"], PEN_NAME_PROPS),
+  },
+  {
+    name: "books-update-pen-name",
+    displayName: "Update pen name profile",
+    description: "Update a pen name's profile fields. Renaming updates the author on every linked book; fails with name_taken when the new name is in use. URLs must be http(s).",
+    parametersSchema: obj(["penNameId"], { penNameId: str("Pen name id."), ...PEN_NAME_PROPS }),
   },
   {
     name: "books-create-series",
@@ -73,7 +120,8 @@ export const BOOKS_TOOLS: PluginToolDeclaration[] = [
     parametersSchema: obj(["title"], {
       title: str("Book title."),
       subtitle: str("Book subtitle."),
-      authorName: str("Author or pen name."),
+      penNameId: str("Pen name id (books-list-pen-names / books-create-pen-name). Sets the cover author. Create the pen name first."),
+      authorName: str("Free-text author. Ignored when penNameId is set; use for unlinked books only."),
       format: oneOf(BOOK_FORMATS, "Book format (comic, illustrated, nonfiction, fiction, workbook, bundle)."),
       imprintId: str("Imprint id."),
       seriesId: str("Series id if part of a series."),
@@ -101,7 +149,8 @@ export const BOOKS_TOOLS: PluginToolDeclaration[] = [
       bookId: str("Book id."),
       title: str("Updated title."),
       subtitle: str("Updated subtitle."),
-      authorName: str("Updated author/pen name."),
+      penNameId: { type: ["string", "null"], description: "Link the book to this pen name (same company, active), or null to unlink." } as JsonSchema,
+      authorName: str("Free-text author. Ignored when penNameId is set; use for unlinked books only."),
       status: oneOf(BOOK_STATUSES, "Updated production stage."),
       descriptionHtml: str("Book blurb."),
       categories: strList("Up to 3 KDP categories."),

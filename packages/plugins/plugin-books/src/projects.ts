@@ -41,6 +41,13 @@ export interface PipelineStage {
   description: string;
 }
 
+/** Agents set the author with `penNameId`, never by typing it into `authorName`. */
+function penNameStep(book: BookRecord): string {
+  return book.penNameId
+    ? `Author: pen name \`${book.penNameId}\` (keep it; read its voice guide with \`books-get-pen-name\`).`
+    : "No pen name linked: set `penNameId` with `books-update-book`. Create the pen name first with `books-create-pen-name` (or find it with `books-list-pen-names`); do not type the author into `authorName`.";
+}
+
 export function buildPipelineStages(book: BookRecord): PipelineStage[] {
   const isVisual = book.format === "comic" || book.format === "illustrated";
   const isBundle = book.format === "bundle";
@@ -49,7 +56,7 @@ export function buildPipelineStages(book: BookRecord): PipelineStage[] {
       {
         key: "bundle-compile",
         title: `[Book] Compile Box Set & Omnibus Front/Back Matter: ${book.title}`,
-        description: `Book ID: \`${book.id}\` (Format: bundle, child books: ${book.bundleBookIds.length}).\n1. Verify child book order and cross-sell links.\n2. Compile unified omnibus interior & KDP submission kit via \`books-export-kit\`.\n3. Update bundle blurb, 3 KDP categories, and 7 backend keywords.`,
+        description: `Book ID: \`${book.id}\` (Format: bundle, child books: ${book.bundleBookIds.length}).\n1. Verify child book order and cross-sell links.\n2. Compile unified omnibus interior & KDP submission kit via \`books-export-kit\`.\n3. Update bundle blurb, 3 KDP categories, and 7 backend keywords.\n4. ${penNameStep(book)}`,
       },
       {
         key: "bundle-cover",
@@ -67,7 +74,7 @@ export function buildPipelineStages(book: BookRecord): PipelineStage[] {
     {
       key: "research",
       title: `[Book 1/5] KDP Niche, 3 Categories & 7 Backend Keywords: ${book.title}`,
-      description: `Book ID: \`${book.id}\` (${book.format}, trim ${book.trimSize}).\nFinalize competitive review gaps, 3 KDP browse categories, 7 backend keywords (<=50 chars each, no title duplicates or banned words), pricing, and blurb HTML. Save via \`books-update-book\`.`,
+      description: `Book ID: \`${book.id}\` (${book.format}, trim ${book.trimSize}).\nFinalize competitive review gaps, 3 KDP browse categories, 7 backend keywords (<=50 chars each, no title duplicates or banned words), pricing, and blurb HTML. Save via \`books-update-book\`.\n${penNameStep(book)}`,
     },
     {
       key: "bible",
