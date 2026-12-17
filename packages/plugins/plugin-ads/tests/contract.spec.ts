@@ -180,7 +180,7 @@ describe("rules every PiB plugin keeps", () => {
   });
 
   it("only execute and the sweeper can change an ad platform: execute for guarded changes, sweeper for safety pause", () => {
-    const callers = files(join(ROOT, "src")).filter((f) => /\.(createCampaign|setCampaignStatus|setCampaignBudget)\(/.test(code(readFileSync(f, "utf8"))));
+    const callers = files(join(ROOT, "src")).filter((f) => /\.(createCampaign|setCampaignStatus|setCampaignBudget|activateCampaignChildren)\(/.test(code(readFileSync(f, "utf8"))));
     expect(callers.map((f) => f.slice(ROOT.length))).toEqual(["src/execute.ts", "src/sweeper.ts"]);
   });
 

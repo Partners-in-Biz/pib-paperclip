@@ -11,7 +11,7 @@ import { downloadObjectToWorkdir, withRenderWorkdir } from "./video-edit/workdir
 import { assertOpenToPerson, assertReachable, loadIssue, scopeForWork, scopeInput } from "./scope.js";
 import { onBoard, REMOVED_STATUSES, WRONG_BOARD, type BoardTarget } from "./board-scope.js";
 
-export const LINK_TARGETS = ["issue", "goal", "project", "campaign", "social_post", "ad", "seo_page", "video", "book"] as const;
+export const LINK_TARGETS = ["issue", "goal", "project", "campaign", "social_post", "ad", "seo_page", "video", "book", "pen_name"] as const;
 
 export interface AssetRow {
   id: string;
@@ -126,6 +126,8 @@ export interface ListFilter {
   targetType?: string | null;
   targetId?: string | null;
   kind?: string | null;
+  /** Part of the name, any case (the Books bridge, PAR-20678). */
+  search?: string | null;
   status?: string | null;
   limit?: number;
   /** Newest first unless "oldest". */
@@ -150,6 +152,10 @@ function listWhere(ctx: PluginContext, companyId: string, filter: ListFilter): {
   if (filter.projectId) {
     params.push(filter.projectId);
     where += ` AND a.project_id = $${params.length}`;
+  }
+  if (filter.search) {
+    params.push(filter.search);
+    where += ` AND position(lower($${params.length}) in lower(a.name)) > 0`;
   }
   if (filter.kind) {
     params.push(filter.kind);

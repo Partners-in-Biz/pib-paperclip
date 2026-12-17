@@ -23,7 +23,7 @@ import { request as httpsRequest } from "node:https";
 import { isIP, type LookupFunction } from "node:net";
 import type { PluginContext } from "@paperclipai/plugin-sdk";
 import { formatClientParam, scopeOfRow, type ActingRestriction, type ClientScope } from "@partnersinbiz/pib-plugin-kit";
-import { getAssetRow, storeAsset } from "./assets.js";
+import { addLink, getAssetRow, storeAsset } from "./assets.js";
 import { StudioConfig } from "./config.js";
 import { credits, iso, num, table } from "./db.js";
 import { errorText, StudioError } from "./errors.js";
@@ -91,6 +91,10 @@ export interface GenerationRow {
   submitted_at: unknown;
   finished_at: unknown;
   reference_asset_ids?: unknown;
+  /** Set by the Books bridge (migration 011): the caller's request id on the group's first row, and where the file links. */
+  bridge_request_id?: string | null;
+  link_target_type?: string | null;
+  link_target_id?: string | null;
 }
 
 function isPrivateAddress(ip: string): boolean {
@@ -313,6 +317,40 @@ export interface Actor {
    * Set, it replaces `scopeForWork`; the board's resolve fails closed and the caller has refused any other client.
    */
   scope?: ResolvedScope;
+  /**
+   * Set by the Books bridge (PAR-20679): the caller's request id, kept on the group's first row so a retry replays the
+   * first result and reserves nothing, and the Books row the stored file is linked to. Never part of `params`.
+   */
+  bridge?: BridgeMark;
+}
+
+export interface BridgeMark {
+  requestId: string;
+  linkTargetType: string;
+  linkTargetId: string;
+}
+
+/**
+ * A bridge request seen before: the group it made, as `requestGeneration` returned it, with `replayed: true`. Null when
+ * the id is new. Only the person who made it gets it back; anyone else is refused.
+ */
+export async function bridgeReplay(ctx: PluginContext, companyId: string, requestId: string, userId: string | null) {
+  const first = await ctx.db.query<GenerationRow>(`SELECT * FROM ${table(ctx, "generations")} WHERE company_id = $1 AND bridge_request_id = $2`, [companyId, requestId]);
+  if (!first[0]) return null;
+  if ((first[0].user_id ?? null) !== (userId ?? null)) throw new StudioError("That request id belongs to someone else's generation.", "bad_request");
+  const rows = await ctx.db.query<GenerationRow>(`SELECT * FROM ${table(ctx, "generations")} WHERE company_id = $1 AND group_id = $2 ORDER BY created_at, id`, [companyId, first[0].group_id]);
+  // The first row leads, as the first call listed it.
+  const ordered = [first[0], ...rows.filter((r) => r.id !== first[0]!.id)];
+  return {
+    groupId: first[0].group_id,
+    generationIds: ordered.map((r) => r.id),
+    model: first[0].model,
+    batchSize: ordered.length,
+    status: first[0].status,
+    creditsReserved: credits(ordered.reduce((sum, r) => sum + num(r.estimated_credits), 0)),
+    client: scopeOfRow(first[0]),
+    replayed: true as const,
+  };
 }
 
 /**
@@ -457,6 +495,11 @@ export async function requestGeneration(ctx: PluginContext, companyId: string, p
   const period = currentPeriod(new Date(runtime.now()));
 
   const after = await underLocks(companyId, route, async () => {
+    // Again under the lock: two retries of one bridge request in flight together reserve once.
+    if (actor.bridge) {
+      const seen = await bridgeReplay(ctx, companyId, actor.bridge.requestId, actor.userId ?? null);
+      if (seen) return seen;
+    }
     const check = await capCheck(ctx, companyId, where.scope, period);
     assertFits(check, total);
     // Gemini's shared USD cap (all companies), read inside the Gemini lock, before any row or reserve.
@@ -465,17 +508,19 @@ export async function requestGeneration(ctx: PluginContext, companyId: string, p
     if (actor.runId) await assertRunFits(ctx, companyId, actor.runId, total, actor.agentId);
     // The daily count again, in the same lock as the cap check and the reserve: two clicks at 19 of 20 can't both pass.
     if (actor.board) await assertBoardDailyFits(ctx, companyId, actor.board, batch, runtime.now());
-    for (const id of ids) {
+    for (const [i, id] of ids.entries()) {
+      // The request id goes on the first row only (one row per id, migration 011's unique index); every row links.
       await ctx.db.execute(
-        `INSERT INTO ${table(ctx, "generations")} (id, group_id, company_id, client_kind, client_ref, client_name, project_id, issue_id, agent_id, run_id, user_id, provider, model, prompt, params, name, status, period, estimated_credits, reference_asset_ids, origin, acting_user_id, input_keys)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15::jsonb, $16, 'queued', $17, $18, $19::jsonb, $20, $21, $22::jsonb)`,
-        [id, groupId, companyId, where.scope?.kind ?? null, where.scope?.id ?? null, where.client?.name ?? null, projectId, actor.issueId ?? null, actor.agentId ?? null, actor.runId ?? null, actor.userId ?? null, provider.key, model, prompt, JSON.stringify(body), name, period, each, JSON.stringify(stored), actor.board ? "board" : null, actor.board?.userId ?? null, JSON.stringify(actor.board?.inputKeys ?? [])],
+        `INSERT INTO ${table(ctx, "generations")} (id, group_id, company_id, client_kind, client_ref, client_name, project_id, issue_id, agent_id, run_id, user_id, provider, model, prompt, params, name, status, period, estimated_credits, reference_asset_ids, origin, acting_user_id, input_keys, bridge_request_id, link_target_type, link_target_id)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15::jsonb, $16, 'queued', $17, $18, $19::jsonb, $20, $21, $22::jsonb, $23, $24, $25)`,
+        [id, groupId, companyId, where.scope?.kind ?? null, where.scope?.id ?? null, where.client?.name ?? null, projectId, actor.issueId ?? null, actor.agentId ?? null, actor.runId ?? null, actor.userId ?? null, provider.key, model, prompt, JSON.stringify(body), name, period, each, JSON.stringify(stored), actor.board ? "board" : null, actor.board?.userId ?? null, JSON.stringify(actor.board?.inputKeys ?? []), i === 0 ? actor.bridge?.requestId ?? null : null, actor.bridge?.linkTargetType ?? null, actor.bridge?.linkTargetId ?? null],
       );
       await reserve(ctx, { generationId: id, companyId, clientKind: where.scope?.kind ?? null, clientRef: where.scope?.id ?? null, period }, each);
     }
     return credits(check.used + total);
   });
 
+  if (typeof after !== "number") return after;
   return { groupId, generationIds: ids, model, batchSize: batch, status: "queued", creditsReserved: total, usedThisMonthAfter: after, client: where.scope };
 }
 
@@ -873,6 +918,8 @@ async function store(ctx: PluginContext, runtime: Runtime, row: GenerationRow, c
         mime,
       });
     }
+    // A Books bridge generation links its file to the book or pen name it was made for (idempotent on a retry).
+    if (row.link_target_type && row.link_target_id) await addLink(ctx, row.company_id, row.id, row.link_target_type, row.link_target_id);
     const actual = settledCredits(ctx, row);
     if (actual !== null && actual !== num(row.estimated_credits)) await adjust(ctx, target(row), credits(actual - num(row.estimated_credits)));
     await update(ctx, row, { status: "succeeded", asset_id: row.id, finished_at: new Date(runtime.now()).toISOString(), error_message: null, error_code: null });

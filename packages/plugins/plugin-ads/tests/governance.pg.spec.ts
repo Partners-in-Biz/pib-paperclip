@@ -10,7 +10,7 @@ import { cancelProposal, createProposal, markDoneManually, recordClientRequest, 
 import { proposalDetail } from "../src/records.js";
 import { embeddedAvailable, startPg, type Pg } from "./helpers/pg.js";
 import { ADS_AGENT, AM_AGENT, COMPANY, NOW, OPERATOR, OWNER, REVIEWER, world, type World } from "./helpers/world.js";
-import { approvalsOf, closeIssueAs, CREATE, CREATE_AD_SET, person, propose, syncedAccount } from "./helpers/scenario.js";
+import { addAboCampaign, approvalsOf, closeIssueAs, CREATE, CREATE_AD_SET, person, propose, syncedAccount } from "./helpers/scenario.js";
 
 const available = await embeddedAvailable();
 let pg: Pg;
@@ -79,11 +79,20 @@ describe.skipIf(!available)("proposing a change", () => {
     await expect(createProposal(w.rt(), { agentId: ADS_AGENT }, { kind: "create_campaign", scopeKey: "company:nobody", accountId, name: "Abc", dailyBudgetMinor: 100 })).rejects.toThrow(/no ad account registered yet/);
     await expect(createProposal(w.rt(), { agentId: ADS_AGENT }, { kind: "create_campaign", scopeKey: "everyone" })).rejects.toThrow(/scopeKey must be/);
     const meta = await syncedAccount(w, { externalId: "ext-meta", platform: "meta", connectionPlatform: "mock" });
-    const adSet = { kind: "create_ad_set", accountId: meta.accountId, campaignExternalId: "c1", name: "Ads", lifetimeBudgetMinor: 10_000, startDate: "2026-10-18", endDate: "2026-10-31", optimizationGoal: "REACH", billingEvent: "IMPRESSIONS", targeting: { countries: ["ZA"] } };
+    await addAboCampaign(w, meta.accountId);
+    // c4 has no budget of its own, so its ad sets carry one; c1 has a daily budget (CBO), so its ad sets may not (PAR-20655).
+    const adSet = { kind: "create_ad_set", accountId: meta.accountId, campaignExternalId: "c4", name: "Ads", lifetimeBudgetMinor: 10_000, startDate: "2026-10-18", endDate: "2026-10-31", optimizationGoal: "REACH", billingEvent: "IMPRESSIONS", targeting: { countries: ["ZA"] } };
     await bad({ ...adSet, accountId }, /Ad sets are only supported on Meta/);
     await bad({ ...adSet, lifetimeBudgetMinor: undefined }, /lifetimeBudgetMinor is required/);
     await bad({ ...adSet, dailyBudgetMinor: 100 }, /Daily budgets are not allowed for ad sets/);
     await bad({ ...adSet, endDate: undefined }, /endDate is required/);
+    await bad({ ...adSet, campaignExternalId: "c1" }, /has its own budget \(campaign budget optimisation\)/);
+    const conv = { ...adSet, campaignExternalId: "c1", lifetimeBudgetMinor: undefined, optimizationGoal: "OFFSITE_CONVERSIONS", promotedObject: { pixelId: "2758891631195046", customEventType: "Schedule" } };
+    await bad({ ...conv, promotedObject: undefined }, /OFFSITE_CONVERSIONS needs promotedObject/);
+    await bad({ ...adSet, promotedObject: conv.promotedObject }, /only goes with optimizationGoal OFFSITE_CONVERSIONS/);
+    await bad({ ...conv, promotedObject: { pixelId: "px-1", customEventType: "SCHEDULE" } }, /pixelId must be/);
+    await bad({ ...conv, promotedObject: { pixelId: "2758891631195046", customEventType: "BOOK_A_CALL" } }, /customEventType must be one of/);
+    await bad({ ...conv, billingEvent: "LINK_CLICKS" }, /billingEvent must be IMPRESSIONS/);
     expect(await listProposals(w.ctx, COMPANY)).toEqual([]);
   });
 

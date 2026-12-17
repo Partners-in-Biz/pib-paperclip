@@ -43,12 +43,13 @@ describe("grouped sidebar", () => {
     const members = Object.values(NAV_GROUPS).flatMap((g) => g.members.map((m) => m.pluginKey));
     expect(new Set(members).size).toBe(members.length);
     expect(members.sort()).toEqual([
-      "partnersinbiz.accounting", "partnersinbiz.ads", "partnersinbiz.billing", "partnersinbiz.campaigns", "partnersinbiz.crm", "partnersinbiz.mailbox",
+      "partnersinbiz.accounting", "partnersinbiz.ads", "partnersinbiz.billing", "partnersinbiz.books", "partnersinbiz.campaigns", "partnersinbiz.crm", "partnersinbiz.mailbox",
       "partnersinbiz.partners", "partnersinbiz.payroll", "partnersinbiz.seo", "partnersinbiz.social", "partnersinbiz.studio",
     ]);
     expect(navGroupOf("partnersinbiz.payroll")?.label).toBe("Finance");
     expect(navGroupOf("partnersinbiz.seo")?.label).toBe("Marketing");
     expect(navGroupOf("partnersinbiz.ads")?.label).toBe("Marketing");
+    expect(navGroupOf("partnersinbiz.books")?.label).toBe("Marketing");
     expect(navGroupOf("partnersinbiz.mailbox")?.label).toBe("Clients");
     expect(navGroupOf("partnersinbiz.cockpit")).toBeNull();
   });
@@ -127,7 +128,7 @@ describe("grouped sidebar", () => {
 
   it("lists Paid ads under Marketing after Campaigns, and its own top-level row hides", () => {
     const marketing = NAV_GROUPS.marketing;
-    expect(marketing.members.map((m) => m.label)).toEqual(["Social", "SEO", "Campaigns", "Paid ads", "Studio"]);
+    expect(marketing.members.map((m) => m.label)).toEqual(["Social", "SEO", "Campaigns", "Paid ads", "Studio", "Books & KDP"]);
     const ads = marketing.members[3]!;
     expect(ads.route).toBe("/ads"); // the page route is unchanged
     expect(memberIcon(ads)).not.toBe(memberIcon(marketing.members[2]!));
@@ -136,6 +137,9 @@ describe("grouped sidebar", () => {
     const contributions = [COCKPIT_WITH_GROUPS, page("partnersinbiz.social", "social"), page("partnersinbiz.ads", "ads")];
     expect(visibleMembers(marketing, contributions, null).map((m) => m.label)).toEqual(["Social", "Paid ads"]);
     expect(visibleMembers(marketing, contributions, { ads: false }).map((m) => m.label)).toEqual(["Social"]);
+    const withBooks = [...contributions, page("partnersinbiz.books", "books")];
+    expect(visibleMembers(marketing, withBooks, null).map((m) => m.label)).toEqual(["Social", "Paid ads", "Books & KDP"]);
+    expect(visibleMembers(marketing, withBooks, { books: false }).map((m) => m.label)).toEqual(["Social", "Paid ads"]);
     expect(isActivePath(ads.route, "/ads/accounts")).toBe(true); // Paid ads pages light up the row, and so the group
   });
 

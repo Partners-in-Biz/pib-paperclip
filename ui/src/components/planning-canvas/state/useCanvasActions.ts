@@ -249,7 +249,7 @@ export function useCanvasActions(ctx: CanvasData & CanvasState & CanvasBoard) {
 
   /** Add an empty table or markdown node at the viewport centre. */
   const insertTypedNode = useCallback(
-    (kind: "table" | "markdown" | "kanban" | "timeline", seed?: { title: string; markdown: string }) => {
+    (kind: "table" | "markdown" | "kanban" | "timeline" | "flow", seed?: { title: string; markdown: string }) => {
       const center = getViewportCenterWorld();
       const wide = kind === "table" || kind === "kanban" || kind === "timeline";
       const width = kind === "kanban" ? 640 : wide ? 480 : 320;
@@ -259,7 +259,7 @@ export function useCanvasActions(ctx: CanvasData & CanvasState & CanvasBoard) {
       const boardProjectId = boardProjectDefault(activeBoard);
       opStore.addItem(key, {
         kind,
-        data: kind === "table" ? newTable() : kind === "kanban" ? newKanban(boardProjectId) : kind === "timeline" ? newTimeline(boardProjectId) : { markdown: seed?.markdown ?? "" },
+        data: kind === "flow" ? { steps: ["New step"] } : kind === "table" ? newTable() : kind === "kanban" ? newKanban(boardProjectId) : kind === "timeline" ? newTimeline(boardProjectId) : { markdown: seed?.markdown ?? "" },
         x: snapToGrid(center.x - width / 2),
         y: snapToGrid(center.y - height / 2),
         width,

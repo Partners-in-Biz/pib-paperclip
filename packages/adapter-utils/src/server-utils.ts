@@ -805,6 +805,8 @@ type PaperclipWakePayload = {
   reason: string | null;
   /** PAR-9390: the action of the issue's unblock descriptor, for its named owner. */
   unblockOwnerAction: string | null;
+  /** Server-written: how a reviewer closes a review stage its last run left pending. */
+  reviewRecoveryInstruction: string | null;
   recovery: PaperclipWakeRecovery | null;
   issue: PaperclipWakeIssue | null;
   checkedOutByHarness: boolean;
@@ -1853,6 +1855,7 @@ export function normalizePaperclipWakePayload(
   const agentMessage = normalizePaperclipWakeAgentMessage(payload.agentMessage);
   const issue = normalizePaperclipWakeIssue(payload.issue);
   const unblockOwnerAction = asString(payload.unblockOwnerAction, "").trim() || null;
+  const reviewRecoveryInstruction = asString(payload.reviewRecoveryInstruction, "").trim() || null;
   const skillTest =
     issue?.workMode === "skill_test" ||
     payload.skillTest === true ||
@@ -1879,7 +1882,8 @@ export function normalizePaperclipWakePayload(
     !agentMessage &&
     !recovery &&
     !issue &&
-    !unblockOwnerAction
+    !unblockOwnerAction &&
+    !reviewRecoveryInstruction
   ) {
     return null;
   }
@@ -1887,6 +1891,7 @@ export function normalizePaperclipWakePayload(
   return {
     reason: asString(payload.reason, "").trim() || null,
     unblockOwnerAction,
+    reviewRecoveryInstruction,
     // Server-owned delivery snapshots also restore instructions for board wakes.
     // This field does not authenticate an external-chat turn or grant tools.
     githubReviewConfigurations: Array.isArray(payload.githubReviewConfigurations)
@@ -2056,6 +2061,7 @@ function hasNormalizedPaperclipExternalChatContext(
     normalized.unresolvedBlockerIssueIds.length > 0 ||
     normalized.unresolvedBlockerSummaries.length > 0 ||
     normalized.executionStage ||
+    normalized.reviewRecoveryInstruction ||
     normalized.continuationSummary?.bodyTruncated ||
     normalized.planReviewContext ||
     normalized.documentReviewContext ||
@@ -2138,6 +2144,7 @@ function isNormalizedPaperclipExternalChatQuestionResponseTurn(
     normalized.unresolvedBlockerIssueIds.length > 0 ||
     normalized.unresolvedBlockerSummaries.length > 0 ||
     normalized.executionStage ||
+    normalized.reviewRecoveryInstruction ||
     normalized.continuationSummary?.bodyTruncated ||
     normalized.planReviewContext ||
     normalized.documentReviewContext ||
@@ -2642,6 +2649,9 @@ function renderPaperclipWakePromptBody(
       ? [
           "- instruction: Do not narrate the recovery in your next comment — at most one short sentence; lead with the work.",
         ]
+      : []),
+    ...(normalized.reviewRecoveryInstruction
+      ? [`- instruction: ${normalized.reviewRecoveryInstruction}`]
       : []),
     ...(normalized.unblockOwnerAction
       ? [

@@ -29,6 +29,7 @@ import {
   type JsonSchemaNode,
 } from "@/components/JsonSchemaForm";
 import { describeError } from "@/api/errors";
+import { VoiceRunProfileControl, VOICE_PLUGIN_KEY } from "@/components/VoiceRunProfileControl";
 import { QueryErrorState, QueryPlaceholder, useQueryView } from "@/components/QueryView";
 
 /**
@@ -254,6 +255,9 @@ export function PluginSettings() {
                   declarations={localFolderDeclarations}
                 />
               ) : null}
+              {plugin.pluginKey === VOICE_PLUGIN_KEY && selectedCompanyId ? (
+                <VoiceRunProfileControl pluginId={pluginId!} companyId={selectedCompanyId} />
+              ) : null}
               {hasCustomSettingsPage ? (
                 <div className="space-y-3">
                   {pluginSlots.map((slot) => (
@@ -291,7 +295,7 @@ export function PluginSettings() {
                     </Link>
                   </div>
                 </div>
-              ) : !hasLocalFolders ? (
+              ) : !hasLocalFolders && plugin.pluginKey !== VOICE_PLUGIN_KEY ? (
                 <p className="text-sm text-muted-foreground">
                   This plugin does not require any settings.
                 </p>

@@ -568,6 +568,17 @@ export const planningCanvasSourceRefreshSchema = z.strictObject({
 });
 export type PlanningCanvasSourceRefresh = z.infer<typeof planningCanvasSourceRefreshSchema>;
 
+/**
+ * `POST .../planning-canvases/:boardId/flows/:itemKey/run`: the runner is the signed-in person. `baseVersion` is the
+ * flow node's version the runner confirmed; `agentId` is used only when the node names none.
+ */
+export const planningCanvasFlowRunSchema = z.strictObject({
+  baseVersion: z.number().int().min(1),
+  clientRequestId: z.string().trim().min(1).max(L.chatClientRequestIdMaxLength),
+  agentId: z.string().uuid().optional(),
+});
+export type PlanningCanvasFlowRun = z.infer<typeof planningCanvasFlowRunSchema>;
+
 /** Body of the web link preview route: only the node. The URL is read from the stored node, never from here. */
 export const planningCanvasUnfurlSchema = z.strictObject({ nodeId: planningCanvasItemKeySchema });
 export type PlanningCanvasUnfurl = z.infer<typeof planningCanvasUnfurlSchema>;

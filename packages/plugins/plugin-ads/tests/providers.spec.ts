@@ -384,6 +384,12 @@ describe("Google Ads: changing (only ever called from an approved proposal)", ()
     expect(seen[0]!.headers.Authorization).toBe(`Bearer ${token.accessToken}`);
   });
 
+  it("reads the hash from a bytes upload, which Meta keys \"bytes\" rather than by the filename", async () => {
+    const { fetchImpl } = scripted([[/POST .*\/act_123456\/adimages/, { body: { images: { bytes: { hash: "hash-bytes-1" } } } }]]);
+    const result = await metaProvider.uploadAdImage(env(metaApp(), fetchImpl), token, accountRef, { filename: "ad.png", imageBase64: "base64data" });
+    expect(result).toEqual({ imageHash: "hash-bytes-1" });
+  });
+
   it("uploads a video and returns the id", async () => {
     const { fetchImpl, seen } = scripted([[/POST .*\/act_123456\/advideos/, { body: { id: "vid-123" } }]]);
     const result = await metaProvider.uploadAdVideo(env(metaApp(), fetchImpl), token, accountRef, { videoUrl: "https://example.test/video.mp4", title: "My video" });
@@ -393,7 +399,7 @@ describe("Google Ads: changing (only ever called from an approved proposal)", ()
     expect(body.get("title")).toBe("My video");
   });
 
-  it("creates an ad set PAUSED with targeting JSON and lifetime budget", async () => {
+  it("creates an ad set PAUSED with targeting JSON and lifetime budget (no campaign budget)", async () => {
     const { fetchImpl, seen } = scripted([[/POST .*\/act_123456\/adsets/, { body: { id: "adset-999" } }]]);
     const created = await metaProvider.createAdSet(env(metaApp(), fetchImpl), token, accountRef, {
       campaignExternalId: "cmp-1",
@@ -417,10 +423,87 @@ describe("Google Ads: changing (only ever called from an approved proposal)", ()
     expect(body.get("optimization_goal")).toBe("LINK_CLICKS");
     expect(body.get("billing_event")).toBe("IMPRESSIONS");
     expect(body.get("bid_strategy")).toBe("LOWEST_COST_WITHOUT_CAP");
+    expect(body.has("promoted_object")).toBe(false);
     const targeting = JSON.parse(body.get("targeting")!);
     expect(targeting).toMatchObject({ geo_locations: { countries: ["US", "CA"] }, age_min: 18, age_max: 65, interests: [{ id: "i1", name: "coffee" }], publisher_platforms: ["facebook", "instagram"] });
     expect(seen[0]!.headers.Authorization).toBe(`Bearer ${token.accessToken}`);
     expect(seen[0]!.body).not.toContain(token.accessToken);
+  });
+
+  it("under a campaign budget (CBO) sends no ad-set budget or bid strategy, and the pixel event as promoted_object", async () => {
+    const { fetchImpl, seen } = scripted([[/POST .*\/act_123456\/adsets/, { body: { id: "adset-cbo" } }]]);
+    await metaProvider.createAdSet(env(metaApp(), fetchImpl), token, accountRef, {
+      campaignExternalId: "cmp-cbo",
+      name: "Christmas leads",
+      lifetimeBudgetMinor: null,
+      startDate: "2026-12-10",
+      endDate: null,
+      optimizationGoal: "OFFSITE_CONVERSIONS",
+      billingEvent: "IMPRESSIONS",
+      targeting: { countries: ["ZA"], ageMin: 25, ageMax: 60 },
+      promotedObject: { pixelId: "2758891631195046", customEventType: "SCHEDULE" },
+      status: "PAUSED",
+    });
+    const body = new URLSearchParams(seen[0]!.body);
+    expect(body.has("lifetime_budget")).toBe(false);
+    expect(body.has("daily_budget")).toBe(false);
+    expect(body.has("bid_strategy")).toBe(false);
+    expect(body.has("end_time")).toBe(false);
+    expect(body.get("start_time")).toBe("2026-12-10T00:00:00");
+    expect(body.get("optimization_goal")).toBe("OFFSITE_CONVERSIONS");
+    expect(body.get("status")).toBe("PAUSED");
+    expect(JSON.parse(body.get("promoted_object")!)).toEqual({ pixel_id: "2758891631195046", custom_event_type: "SCHEDULE" });
+  });
+
+  it("refuses an ad set with its own budget but no dates, before any request", async () => {
+    const { fetchImpl, seen } = scripted([]);
+    await expect(metaProvider.createAdSet(env(metaApp(), fetchImpl), token, accountRef, { campaignExternalId: "c1", name: "x", lifetimeBudgetMinor: 1000, startDate: null, endDate: null, optimizationGoal: "LINK_CLICKS", billingEvent: "IMPRESSIONS", targeting: { countries: ["ZA"], ageMin: 18, ageMax: 65 } })).rejects.toBeInstanceOf(AdsError);
+    expect(seen).toHaveLength(0);
+  });
+
+  it("maps a link creative: message = body (primary text), name = headline, caption only from its own field", async () => {
+    const { fetchImpl, seen } = scripted([[/POST .*\/act_123456\/adcreatives/, { body: { id: "cr-1" } }]]);
+    const request = { name: "Promo creative", pageId: "111", imageHash: "hash-1", link: "https://example.com/promo", headline: "50% off this Christmas", body: "Book your website build before 24 December.", cta: "BOOK_TRAVEL" };
+    expect(await metaProvider.createAdCreative(env(metaApp(), fetchImpl), token, accountRef, request)).toEqual({ externalId: "cr-1", name: "Promo creative" });
+    const spec = JSON.parse(new URLSearchParams(seen[0]!.body).get("creative")!);
+    expect(spec).toEqual({
+      name: "Promo creative",
+      object_story_spec: {
+        page_id: "111",
+        link_data: { link: "https://example.com/promo", message: "Book your website build before 24 December.", name: "50% off this Christmas", call_to_action: { type: "BOOK_TRAVEL", value: { link: "https://example.com/promo" } }, image_hash: "hash-1" },
+      },
+    });
+    await metaProvider.createAdCreative(env(metaApp(), fetchImpl), token, accountRef, { ...request, caption: "partnersinbiz.online" });
+    expect(JSON.parse(new URLSearchParams(seen[1]!.body).get("creative")!).object_story_spec.link_data.caption).toBe("partnersinbiz.online");
+  });
+
+  it("maps a video creative into video_data: message = body, title = headline", async () => {
+    const { fetchImpl, seen } = scripted([[/POST .*\/act_123456\/adcreatives/, { body: { id: "cr-2" } }]]);
+    await metaProvider.createAdCreative(env(metaApp(), fetchImpl), token, accountRef, { name: "Video", pageId: "111", videoId: "vid-1", link: "https://example.com", headline: "Head", body: "Primary", cta: "LEARN_MORE" });
+    const story = JSON.parse(new URLSearchParams(seen[0]!.body).get("creative")!).object_story_spec;
+    expect(story.link_data).toBeUndefined();
+    expect(story.video_data).toEqual({ video_id: "vid-1", message: "Primary", title: "Head", call_to_action: { type: "LEARN_MORE", value: { link: "https://example.com" } } });
+  });
+
+  it("switches the campaign's paused ads, then its paused ad sets, ACTIVE, leaving active and archived ones alone", async () => {
+    const { fetchImpl, seen } = scripted([
+      [/GET .*\/cmp-1\/ads\?/, { body: { data: [{ id: "ad-1", status: "PAUSED" }, { id: "ad-2", status: "ARCHIVED" }, { id: "ad-3", status: "ACTIVE" }] } }],
+      [/GET .*\/cmp-1\/adsets\?/, { body: { data: [{ id: "as-1", status: "PAUSED" }, { id: "as-2", status: "DELETED" }] } }],
+      [/POST .*\/(ad-1|as-1)$/, { body: { success: true } }],
+    ]);
+    const done = await metaProvider.activateCampaignChildren!(env(metaApp(), fetchImpl), token, accountRef, "cmp-1");
+    expect(done).toEqual({ ads: ["ad-1"], adSets: ["as-1"] });
+    const posts = seen.filter((x) => x.method === "POST");
+    expect(posts.map((x) => [x.url.split("/").pop(), new URLSearchParams(x.body).get("status")])).toEqual([["ad-1", "ACTIVE"], ["as-1", "ACTIVE"]]);
+    for (const x of seen) expect(x.url).not.toContain(token.accessToken);
+  });
+
+  it("a child Meta refuses to switch on fails the activation (the caller then leaves the campaign paused)", async () => {
+    const { fetchImpl } = scripted([
+      [/GET .*\/cmp-1\/ads\?/, { body: { data: [{ id: "ad-1", status: "PAUSED" }] } }],
+      [/POST .*\/ad-1$/, { status: 400, body: { error: { message: "Ad is in review", code: 100 } } }],
+    ]);
+    await expect(metaProvider.activateCampaignChildren!(env(metaApp(), fetchImpl), token, accountRef, "cmp-1")).rejects.toBeInstanceOf(ProviderError);
   });
 
   it("image upload without a hash in the response throws, not leaking the token", async () => {
@@ -463,12 +546,14 @@ describe("Meta: account caps and campaign health", () => {
         { id: "as1", campaign_id: "c1", lifetime_budget: "100000", effective_status: "ACTIVE" },
         { id: "as2", campaign_id: "c1", lifetime_budget: "0", effective_status: "PAUSED" },
         { id: "as3", campaign_id: "c2", lifetime_budget: "50000", effective_status: "ARCHIVED" },
+        { id: "as4", campaign_id: "c4", effective_status: "PAUSED", campaign: { id: "c4", daily_budget: "20000" } },
       ] } }],
     ]);
     const caps = await metaProvider.accountCaps(env(metaApp(), fetchImpl), token, accountRef);
     expect(caps).toEqual({ spendCapMinor: 500_000, adSets: [
-      { externalId: "as1", campaignExternalId: "c1", lifetimeBudgetMinor: 100_000 },
-      { externalId: "as2", campaignExternalId: "c1", lifetimeBudgetMinor: null },
+      { externalId: "as1", campaignExternalId: "c1", lifetimeBudgetMinor: 100_000, campaignBudget: false },
+      { externalId: "as2", campaignExternalId: "c1", lifetimeBudgetMinor: null, campaignBudget: false },
+      { externalId: "as4", campaignExternalId: "c4", lifetimeBudgetMinor: null, campaignBudget: true },
     ] });
   });
 

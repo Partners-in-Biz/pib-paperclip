@@ -1,10 +1,12 @@
 import { z } from "zod";
-import type { CanvasNodeColor, CanvasShapeVariant, PlanningCanvasItemInput } from "./types/planning-canvas.js";
+import { column, edge, keysOf, node } from "./planning-canvas-blueprint-kit.js";
+import { PLANNING_CANVAS_PLAYBOOKS, PLANNING_CANVAS_PLAYBOOK_IDS } from "./planning-canvas-playbooks.js";
+import type { PlanningCanvasItemInput, PlanningCanvasTableColumnType } from "./types/planning-canvas.js";
 import { planningCanvasItemKeySchema } from "./validators/planning-canvas.js";
 
 /**
- * Planning Canvas blueprints (plan PAR-13925 G, J.4, Q11; C14). Seven built-in
- * boards. Applying one (`POST /companies/:companyId/planning-canvases/from-blueprint`)
+ * Planning Canvas blueprints (plan PAR-13925 G, J.4, Q11; C14). Built-in
+ * boards (the nine AI playbooks live in `planning-canvas-playbooks.ts`). Applying one (`POST /companies/:companyId/planning-canvases/from-blueprint`)
  * creates a personal board with these items, an optional parent issue and one
  * issue per chosen marked node, and turns those nodes into `issue` cards.
  * Saved and company templates are cut (plan section N).
@@ -18,14 +20,23 @@ export const PLANNING_CANVAS_BLUEPRINT_IDS = [
   "launch_checklist",
   "agent_workflow_map",
   "ninety_day_sprint",
+  "ai_initiative_plan",
+  "technical_solution_design",
+  "ux_research",
+  "org_plan",
+  ...PLANNING_CANVAS_PLAYBOOK_IDS,
 ] as const;
 export type PlanningCanvasBlueprintId = (typeof PLANNING_CANVAS_BLUEPRINT_IDS)[number];
 
 /** J.4 batch bucket: issues one apply may create, the parent included. */
 export const PLANNING_CANVAS_BLUEPRINT_ISSUES_PER_CALL_MAX = 50;
 
+/** Gallery category (plan PAR-14257 D 18): a `playbook` is a fuller, opinionated process board. */
+export type PlanningCanvasBlueprintCategory = "blueprint" | "playbook";
+
 export interface PlanningCanvasBlueprint {
   id: PlanningCanvasBlueprintId;
+  category: PlanningCanvasBlueprintCategory;
   title: string;
   description: string;
   items: PlanningCanvasItemInput[];
@@ -33,40 +44,20 @@ export interface PlanningCanvasBlueprint {
   issueKeys: string[];
 }
 
-type NodeOpts = { color?: CanvasNodeColor; width?: number; height?: number; shape?: CanvasShapeVariant };
-
-function node(kind: "frame" | "sticky" | "text" | "shape", key: string, x: number, y: number, title: string, content: string, opts: NodeOpts = {}): PlanningCanvasItemInput {
-  const frame = kind === "frame";
-  return {
-    itemType: "node",
-    key,
-    kind,
-    x,
-    y,
-    width: opts.width ?? (frame ? 760 : 220),
-    height: opts.height ?? (frame ? 420 : 120),
-    zIndex: frame ? 0 : 1,
-    color: opts.color ?? (frame ? "slate" : "yellow"),
-    title,
-    content,
-    ...(opts.shape ? { shape: opts.shape } : {}),
-  };
-}
-
-function edge(key: string, fromKey: string, toKey: string, label?: string): PlanningCanvasItemInput {
-  return { itemType: "connector", key, fromKey, toKey, ...(label ? { label } : {}) };
-}
-
-/** Stickies laid out in a frame, two per row. */
-function column(frameKey: string, x: number, y: number, title: string, color: CanvasNodeColor, stickies: Array<[key: string, title: string, content: string]>) {
-  const height = 80 + Math.ceil(stickies.length / 2) * 150;
+/** A frame with a starter table inside it (`data` is the table: columns, then rows keyed by column id). */
+function tableFrame(frameKey: string, x: number, y: number, title: string, columns: Array<[id: string, name: string, type: PlanningCanvasTableColumnType]>, rows: string[][]): PlanningCanvasItemInput[] {
   return [
-    node("frame", frameKey, x, y, title, "", { width: 520, height }),
-    ...stickies.map(([key, stickyTitle, content], i) => node("sticky", key, x + 20 + (i % 2) * 250, y + 60 + Math.floor(i / 2) * 150, stickyTitle, content, { color })),
+    node("frame", frameKey, x, y, title, "", { width: 520, height: 320 }),
+    {
+      ...node("sticky", `${frameKey}-table`, x + 20, y + 60, title, "", { width: 480, height: 240, color: "slate" }),
+      kind: "table",
+      data: {
+        columns: columns.map(([id, name, type]) => ({ id, name, type })),
+        rows: rows.map((cells, i) => ({ id: `r${i + 1}`, cells: Object.fromEntries(columns.map(([id], c) => [id, cells[c] ?? ""])) })),
+      },
+    } as PlanningCanvasItemInput,
   ];
 }
-
-const keysOf = (rows: Array<[string, string, string]>) => rows.map(([key]) => key);
 
 const SPRINT_COMMITTED: Array<[string, string, string]> = [
   ["story-1", "Story 1", "As a user, I can ... so that ...\nAcceptance: ..."],
@@ -153,9 +144,35 @@ const AGENT_STEPS: Array<[string, string, string]> = [
   ["step-review", "Review", "Reviewer agent checks the result against the brief."],
 ];
 
+const AI_PILOT: Array<[string, string, string]> = [
+  ["ai-pilot-scope", "Scope the pilot", "One team, one workflow, a start and end date."],
+  ["ai-pilot-eval", "Build the evaluation set", "20 real examples with the answer a person would give."],
+  ["ai-pilot-guardrails", "Set guardrails and human review", "What the AI may do alone, and what a person approves."],
+  ["ai-pilot-decision", "Go or no-go review", "Compare the pilot with the success metric. Decide to roll out, change or stop."],
+];
+const TSD_NEXT: Array<[string, string, string]> = [
+  ["tsd-spike", "Spike the riskiest part", "Prove or kill the hardest assumption first."],
+  ["tsd-plan", "Break into build tasks", "Slice the chosen option into tasks of a day or two."],
+  ["tsd-rollout", "Rollout and rollback plan", "Flag, migration steps and how to undo them."],
+  ["tsd-tests", "Test plan", "What we test, where, and what counts as done."],
+];
+const UX_NEXT: Array<[string, string, string]> = [
+  ["ux-recruit", "Recruit participants", "5 to 8 people from the target segment."],
+  ["ux-sessions", "Run the sessions", "One script, one note taker, record with consent."],
+  ["ux-synthesis", "Synthesise findings", "Group notes into themes and rank by how many people hit them."],
+  ["ux-readout", "Share the readout", "Top 3 insights and the change each one asks for."],
+];
+const ORG_NEXT: Array<[string, string, string]> = [
+  ["org-draft", "Draft the structure", "Teams, leads and reporting lines for review."],
+  ["org-hiring", "Open the hires", "Write the role briefs for each open role."],
+  ["org-comms", "Announce the change", "Tell each person who is affected before it is public."],
+  ["org-review", "Review after 90 days", "Is the structure doing what we set out to fix?"],
+];
+
 export const PLANNING_CANVAS_BLUEPRINTS: readonly PlanningCanvasBlueprint[] = [
   {
     id: "sprint_plan",
+    category: "blueprint",
     title: "Sprint plan",
     description: "Sprint goal, committed stories, backlog and risks. Committed stories become issues.",
     items: [
@@ -171,6 +188,7 @@ export const PLANNING_CANVAS_BLUEPRINTS: readonly PlanningCanvasBlueprint[] = [
   },
   {
     id: "okr_workshop",
+    category: "blueprint",
     title: "OKR workshop",
     description: "One objective, three key results and an initiative for each. Initiatives become issues.",
     items: [
@@ -186,6 +204,7 @@ export const PLANNING_CANVAS_BLUEPRINTS: readonly PlanningCanvasBlueprint[] = [
   },
   {
     id: "roadmap",
+    category: "blueprint",
     title: "Roadmap",
     description: "Now, next and later. The bets in Now become issues.",
     items: [
@@ -200,6 +219,7 @@ export const PLANNING_CANVAS_BLUEPRINTS: readonly PlanningCanvasBlueprint[] = [
   },
   {
     id: "retro",
+    category: "blueprint",
     title: "Retro",
     description: "What went well, what to improve, and action items. Action items become issues.",
     items: [
@@ -211,6 +231,7 @@ export const PLANNING_CANVAS_BLUEPRINTS: readonly PlanningCanvasBlueprint[] = [
   },
   {
     id: "launch_checklist",
+    category: "blueprint",
     title: "Launch checklist",
     description: "Before launch, launch day and after. Every checklist item becomes an issue.",
     items: [
@@ -222,6 +243,7 @@ export const PLANNING_CANVAS_BLUEPRINTS: readonly PlanningCanvasBlueprint[] = [
   },
   {
     id: "agent_workflow_map",
+    category: "blueprint",
     title: "Agent workflow map",
     description: "Trigger, agent steps, a person's approval and the outcome. Agent steps become issues to assign.",
     items: [
@@ -239,6 +261,7 @@ export const PLANNING_CANVAS_BLUEPRINTS: readonly PlanningCanvasBlueprint[] = [
   },
   {
     id: "ninety_day_sprint",
+    category: "blueprint",
     title: "90-day sprint",
     description: "Playbook 90-day Growth Partner sprint: baseline and goals, funnel fixes, traffic, Week 1-13 priorities. Day 30/60/90 reviews become issues.",
     items: [
@@ -255,6 +278,117 @@ export const PLANNING_CANVAS_BLUEPRINTS: readonly PlanningCanvasBlueprint[] = [
     ],
     issueKeys: keysOf(SPRINT_REVIEWS),
   },
+  {
+    id: "ai_initiative_plan",
+    category: "blueprint",
+    title: "AI initiative plan",
+    description: "Use case, value, data readiness, risks and a pilot to go or no-go. Pilot steps become issues.",
+    items: [
+      ...column("ai-case", 0, 0, "Use case and value", "yellow", [
+        ["ai-problem", "Problem", "What slow, costly or error-prone work is this for?"],
+        ["ai-users", "Who uses it", "The team or customer, and how often."],
+        ["ai-value", "Expected value", "Hours saved, revenue or quality gained."],
+        ["ai-metric", "Success metric", "One number: baseline, target, date."],
+      ]),
+      ...tableFrame("ai-data", 540, 0, "Data and model readiness", [["item", "Item", "text"], ["status", "Status", "status"], ["owner", "Owner", "person"]], [
+        ["Data source identified", "Not started", ""],
+        ["Privacy and consent review", "Not started", ""],
+        ["Evaluation set ready", "Not started", ""],
+        ["Human review step defined", "Not started", ""],
+      ]),
+      ...column("ai-pilot", 0, 400, "Pilot to decision", "emerald", AI_PILOT),
+      ...column("ai-risks", 540, 400, "Risks", "rose", [
+        ["ai-risk-1", "Wrong or made-up answers", "How we catch it and who is told."],
+        ["ai-risk-2", "Data leaves our control", "What we send, to whom, and what we never send."],
+      ]),
+    ],
+    issueKeys: keysOf(AI_PILOT),
+  },
+  {
+    id: "technical_solution_design",
+    category: "blueprint",
+    title: "Technical solution design",
+    description: "Context, goals, options with a decision, a sketch of the parts and the next steps. Next steps become issues.",
+    items: [
+      ...column("tsd-context", 0, 0, "Context and goals", "blue", [
+        ["tsd-context-1", "Context", "What exists today and why it must change."],
+        ["tsd-goal", "Goals", "What must be true when this ships."],
+        ["tsd-nongoal", "Non-goals", "What we will not do in this design."],
+        ["tsd-constraints", "Constraints", "Deadline, budget, stack, compliance."],
+      ]),
+      ...tableFrame("tsd-options", 540, 0, "Options and decision", [["option", "Option", "text"], ["pros", "Pros", "text"], ["cons", "Cons", "text"], ["decision", "Decision", "status"]], [
+        ["Option A", "", "", "Proposed"],
+        ["Option B", "", "", "Proposed"],
+        ["Do nothing", "", "", "Proposed"],
+      ]),
+      node("frame", "tsd-sketch", 0, 400, "Sketch of the parts", "", { width: 1060, height: 260 }),
+      node("shape", "tsd-client", 40, 480, "Client", "Who or what calls it.", { shape: "pill", color: "slate", width: 220 }),
+      node("shape", "tsd-service", 400, 480, "Service", "The new or changed part.", { shape: "pill", color: "blue", width: 220 }),
+      node("shape", "tsd-store", 780, 480, "Data store", "What it reads and writes.", { shape: "pill", color: "emerald", width: 220 }),
+      edge("tsd-e1", "tsd-client", "tsd-service", "request"),
+      edge("tsd-e2", "tsd-service", "tsd-store", "reads and writes"),
+      ...column("tsd-next", 0, 700, "Next steps", "emerald", TSD_NEXT),
+      ...column("tsd-open", 540, 700, "Open questions and risks", "rose", [
+        ["tsd-q1", "Open question", "What we still need to find out, and who answers it."],
+        ["tsd-risk", "Risk", "What could break, and what we do about it."],
+      ]),
+    ],
+    issueKeys: keysOf(TSD_NEXT),
+  },
+  {
+    id: "ux_research",
+    category: "blueprint",
+    title: "UX research",
+    description: "Research questions, participants, findings and insights. Next steps become issues.",
+    items: [
+      ...column("ux-questions", 0, 0, "Research questions", "blue", [
+        ["ux-q1", "What do we need to learn?", "One question per sticky."],
+        ["ux-q2", "What do we need to learn?", "One question per sticky."],
+        ["ux-q3", "What decision will this inform?", "The product choice that waits on the answer."],
+      ]),
+      ...tableFrame("ux-participants", 540, 0, "Participants", [["name", "Participant", "text"], ["segment", "Segment", "text"], ["date", "Session date", "date"], ["status", "Status", "status"]], [
+        ["P1", "", "", "Not started"],
+        ["P2", "", "", "Not started"],
+        ["P3", "", "", "Not started"],
+        ["P4", "", "", "Not started"],
+        ["P5", "", "", "Not started"],
+      ]),
+      ...column("ux-findings", 0, 400, "Findings (what we saw)", "yellow", [
+        ["ux-finding-1", "Theme", "What happened, and how many people it happened to."],
+        ["ux-finding-2", "Theme", "What happened, and how many people it happened to."],
+        ["ux-finding-3", "Theme", "What happened, and how many people it happened to."],
+        ["ux-quote", "Quote", "A line in the participant's own words."],
+      ]),
+      ...column("ux-insights", 540, 400, "Insights and next steps", "emerald", UX_NEXT),
+    ],
+    issueKeys: keysOf(UX_NEXT),
+  },
+  {
+    id: "org_plan",
+    category: "blueprint",
+    title: "Org plan",
+    description: "Goals, a sketch of the structure, roles to fill and the change steps. Change steps become issues.",
+    items: [
+      ...column("org-goals", 0, 0, "Why change", "blue", [
+        ["org-problem", "What is not working", "Slow decisions, unclear owners, overload."],
+        ["org-goal", "What good looks like", "Who owns what, and how fast we decide."],
+      ]),
+      node("frame", "org-chart", 540, 0, "Structure sketch", "", { width: 760, height: 300 }),
+      node("shape", "org-lead", 790, 60, "Lead", "Name and role.", { shape: "pill", color: "violet", width: 240, height: 80 }),
+      node("shape", "org-team-a", 560, 190, "Team A", "Lead and size.", { shape: "pill", color: "blue", width: 220, height: 80 }),
+      node("shape", "org-team-b", 1040, 190, "Team B", "Lead and size.", { shape: "pill", color: "emerald", width: 220, height: 80 }),
+      edge("org-e1", "org-lead", "org-team-a"),
+      edge("org-e2", "org-lead", "org-team-b"),
+      ...tableFrame("org-roles", 0, 340, "Roles to fill", [["role", "Role", "text"], ["team", "Team", "text"], ["owner", "Hiring owner", "person"], ["status", "Status", "status"], ["start", "Start date", "date"]], [
+        ["Role 1", "Team A", "", "Not started", ""],
+        ["Role 2", "Team B", "", "Not started", ""],
+        ["Role 3", "", "", "Not started", ""],
+      ]),
+      ...column("org-next", 540, 340, "Change steps", "emerald", ORG_NEXT),
+    ],
+    issueKeys: keysOf(ORG_NEXT),
+  },
+  ...PLANNING_CANVAS_PLAYBOOKS,
 ];
 
 export function planningCanvasBlueprint(id: string): PlanningCanvasBlueprint | null {

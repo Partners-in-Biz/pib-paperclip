@@ -7,16 +7,19 @@
 import { AdsError } from "../domain.js";
 import { ProviderError } from "./http.js";
 import type { StoredPlatform } from "../platforms.js";
-import type { AccountCaps, AccountRef, AddKeywordsRequest, AdPolicyRow, AdsProvider, CampaignHealth, CampaignInfo, CreateAdCreativeRequest, CreateAdGroupRequest, CreateAdRequest, CreateCampaignRequest, CreateResponsiveSearchAdRequest, InsightRow, ProviderAdAccount, TokenBundle } from "./types.js";
+import type { AccountCaps, AccountRef, ChildActivation, AddKeywordsRequest, AdPolicyRow, AdsProvider, CampaignHealth, CampaignInfo, CreateAdCreativeRequest, CreateAdGroupRequest, CreateAdRequest, CreateCampaignRequest, CreateResponsiveSearchAdRequest, InsightRow, ProviderAdAccount, TokenBundle } from "./types.js";
 
 export interface MockWrite {
-  op: "create" | "status" | "budget" | "upload_image" | "upload_video" | "create_adset" | "create_ad_creative" | "create_ad" | "adGroup" | "keywords" | "responsive_search_ad";
+  op: "create" | "status" | "budget" | "upload_image" | "upload_video" | "create_adset" | "create_ad_creative" | "create_ad" | "adGroup" | "keywords" | "responsive_search_ad" | "activate_children";
   accountExternalId: string;
   campaignExternalId?: string;
   adGroupExternalId?: string;
   status?: "active" | "paused";
   dailyBudgetMinor?: number;
-  lifetimeBudgetMinor?: number;
+  lifetimeBudgetMinor?: number | null;
+  promotedObject?: unknown;
+  activatedAdSets?: string[];
+  activatedAds?: string[];
   name?: string;
   objective?: string;
   app?: unknown;
@@ -64,6 +67,8 @@ export class MockAdsProvider implements AdsProvider {
   /** Fixed rows per account (tests). An account without any gets generated demo numbers. */
   insightRows: Record<string, InsightRow[]> = {};
   ads: AdPolicyRow[] = [];
+  /** Per campaign: the paused ad sets and ads a resume switches on (tests). */
+  children: Record<string, ChildActivation> = {};
   accountCapsData: Record<string, AccountCaps> = {};
   disapproved: Record<string, Record<string, number>> = {};
   writes: MockWrite[] = [];
@@ -71,7 +76,7 @@ export class MockAdsProvider implements AdsProvider {
   createStatuses: Array<{ op: string; status: string | undefined }> = [];
   reads: string[] = [];
   /** Set to make the next call of that kind throw. */
-  failNext: Partial<Record<"insights" | "listAccounts" | "listCampaigns" | "listAds" | "create" | "status" | "budget" | "refresh" | "caps" | "health" | "adGroup" | "keywords" | "responsiveSearchAd", ProviderError | AdsError>> = {};
+  failNext: Partial<Record<"insights" | "listAccounts" | "listCampaigns" | "listAds" | "create" | "status" | "budget" | "refresh" | "caps" | "health" | "adGroup" | "keywords" | "responsiveSearchAd" | "children", ProviderError | AdsError>> = {};
   refreshed = 0;
   /** The clock the demo token expiry follows (tests move it). */
   clock: () => Date = () => new Date();
@@ -172,6 +177,13 @@ export class MockAdsProvider implements AdsProvider {
     }
   }
 
+  async activateCampaignChildren(_env: unknown, _token: TokenBundle, account: AccountRef, campaignExternalId: string): Promise<ChildActivation> {
+    this.maybeFail("children");
+    const found = this.children[campaignExternalId] ?? { adSets: [], ads: [] };
+    this.writes.push({ op: "activate_children", accountExternalId: account.externalId, campaignExternalId, activatedAdSets: found.adSets, activatedAds: found.ads });
+    return { adSets: [...found.adSets], ads: [...found.ads] };
+  }
+
   async setCampaignBudget(_env: unknown, _token: TokenBundle, account: AccountRef, campaignExternalId: string, dailyBudgetMinor: number) {
     this.maybeFail("budget");
     this.writes.push({ op: "budget", accountExternalId: account.externalId, campaignExternalId, dailyBudgetMinor });
@@ -194,7 +206,7 @@ export class MockAdsProvider implements AdsProvider {
   async createAdSet(_env: unknown, _token: TokenBundle, account: AccountRef, request: any) {
     this.createStatuses.push({ op: "create_adset", status: request.status });
     const externalId = `mock-adset-${(this.seq += 1)}`;
-    this.writes.push({ op: "create_adset", accountExternalId: account.externalId, campaignExternalId: request.campaignExternalId, name: request.name, lifetimeBudgetMinor: request.lifetimeBudgetMinor, status: "paused" });
+    this.writes.push({ op: "create_adset", accountExternalId: account.externalId, campaignExternalId: request.campaignExternalId, name: request.name, lifetimeBudgetMinor: request.lifetimeBudgetMinor, ...(request.promotedObject ? { promotedObject: request.promotedObject } : {}), status: "paused" });
     return { externalId, name: request.name };
   }
 

@@ -4,7 +4,7 @@
  * agent tools.
  */
 import type { PluginContext, ToolRunContext, ToolResult } from "@paperclipai/plugin-sdk";
-import { emptySnapshot, isModuleEnabled, TEAM_ROLES, toolFail, toolOk, type SetupStatus } from "@partnersinbiz/pib-plugin-kit";
+import { emptySnapshot, isModuleEnabled, TEAM_ROLES, toolFail, toolOk, withholdInstructionLikeResult, type SetupStatus } from "@partnersinbiz/pib-plugin-kit";
 import { formatAmount } from "./activity.js";
 import { askWaitingItem, type AskView } from "./ask-model.js";
 import { openAskViews } from "./asks.js";
@@ -718,7 +718,23 @@ function params(value: unknown): Record<string, unknown> {
   return value && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : {};
 }
 
+/**
+ * The read tools that echo snippets from other plugins, asks and activity.
+ * Their results always carry `withheldForSafety` (PAR-20533).
+ */
+const SNIPPET_READ_TOOLS: ReadonlySet<string> = new Set([TOOL_NAMES.brief, TOOL_NAMES.health, TOOL_NAMES.waiting, TOOL_NAMES.scorecards]);
+
+/**
+ * Run a Cockpit tool. Snippet text that reads like an instruction to an AI is
+ * withheld field by field, so the gateway's prompt-injection block cannot take
+ * the whole brief or waiting list down because of one quoted post or email.
+ */
 export async function runTool(env: Env, name: string, raw: unknown, run: ToolRunContext): Promise<ToolResult> {
+  const result = await runToolUnguarded(env, name, raw, run);
+  return withholdInstructionLikeResult(result, { alwaysCount: SNIPPET_READ_TOOLS.has(name) && !result.error });
+}
+
+async function runToolUnguarded(env: Env, name: string, raw: unknown, run: ToolRunContext): Promise<ToolResult> {
   const companyId = run.companyId;
   const p = params(raw);
   try {

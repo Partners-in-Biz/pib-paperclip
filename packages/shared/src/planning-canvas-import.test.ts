@@ -61,7 +61,7 @@ describe("mermaid flowchart import", () => {
       't-sub-S-1: frame "Group" @840,0',
       't-n-A: sticky "Start" @30,70',
       't-n-B: shape/diamond "Ok?" @310,70',
-      't-n-C: shape/pill "Done" @590,70',
+      't-n-C: shape/circle "Done" @590,70',
       't-n-D: shape/pill "Round" @870,70',
       "t-e1: t-n-A->t-n-B",
       "t-e2: t-n-B->t-n-C [yes]",

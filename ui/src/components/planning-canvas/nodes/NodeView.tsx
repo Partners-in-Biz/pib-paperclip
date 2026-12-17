@@ -1,4 +1,4 @@
-import { memo, useRef } from "react";
+import { memo, useMemo, useRef } from "react";
 import { CANVAS_COLOR_THEMES } from "@/lib/planning-canvas-helpers";
 import { cn } from "@/lib/utils";
 import type { CanvasNode, PersonalNote } from "@paperclipai/shared";
@@ -10,6 +10,8 @@ import { AgentNode } from "@/components/planning-canvas/nodes/AgentNode";
 import { GoalNode } from "@/components/planning-canvas/nodes/GoalNode";
 import { IssueNode } from "@/components/planning-canvas/nodes/IssueNode";
 import { ProjectNode } from "@/components/planning-canvas/nodes/ProjectNode";
+import { MadeFromButton } from "@/components/planning-canvas/nodes/MadeFromButton";
+import { buildMadeFromIndex, madeFromKeys, madeIntoKeys, type MadeFromIndex } from "@/components/planning-canvas/nodes/view-switch";
 import { NodeLinks } from "@/components/planning-canvas/nodes/NodeLinks";
 import { TableNode } from "@/components/planning-canvas/nodes/TableNode";
 import { EmbedNode } from "@/components/planning-canvas/nodes/EmbedNode";
@@ -94,6 +96,8 @@ type NodeViewProps = {
   chartTable?: PlanningCanvasTableData;
   /** Below zoom 0.4 (C17): a plain card in the node's colours, no content, handles or queries. */
   lowDetail: boolean;
+  /** Stickies and cards linked on this board; only given to an issue card, a kanban or a sticky. */
+  made?: MadeFromIndex;
 };
 
 /**
@@ -111,6 +115,7 @@ const NodeView = memo(function NodeView({
   typed,
   chartTable,
   lowDetail,
+  made,
 }: NodeViewProps) {
   const latest = useLatestCanvas();
   const theme = CANVAS_COLOR_THEMES[node.color] ?? CANVAS_COLOR_THEMES.yellow;
@@ -165,7 +170,7 @@ const NodeView = memo(function NodeView({
       ) : typed?.kind === "markdown" ? (
         <MarkdownNode nodeKey={node.id} data={typed.data} title={cardTitle(node.title)} />
       ) : typed?.kind === "kanban" ? (
-        <KanbanNode nodeKey={node.id} data={typed.data} title={cardTitle(node.title)} />
+        <KanbanNode nodeKey={node.id} data={typed.data} title={cardTitle(node.title)} made={made} />
       ) : typed?.kind === "embed" ? (
         <EmbedNode nodeKey={node.id} data={typed.data} isSelected={isSelected} />
       ) : typed?.kind === "timeline" ? (
@@ -182,6 +187,11 @@ const NodeView = memo(function NodeView({
         <Render node={node} isEditing={isEditing} theme={theme} linkedNote={linkedNote} c={latest.current} />
       )}
       <NodeLinks issueIds={extraLinks} />
+      {RefRender && link?.refKind === "issue" && link.refId ? (
+        <div className="pointer-events-auto absolute bottom-full right-0 mb-1"><MadeFromButton keys={madeFromKeys(made, link.refId)} label="from" /></div>
+      ) : node.kind === "sticky" && link ? (
+        <div className="pointer-events-auto absolute bottom-full right-0 mb-1"><MadeFromButton keys={madeIntoKeys(made, link.links)} label="into" /></div>
+      ) : null}
       <NodeHandles node={node} isSelected={isSelected} isEditing={isEditing} showConnectHandles={showConnectHandles} />
     </div>
   );
@@ -193,10 +203,18 @@ type NodesLayerProps = Pick<CanvasController, "selectedNodeIds" | "editingNodeId
   linkMeta: CanvasController["opStore"]["linkMeta"];
   typedMeta: CanvasController["opStore"]["typedMeta"];
   lowDetail: boolean;
+  /** Every node on the board (not just the culled ones), for "made from". */
+  allNodes: CanvasNode[];
 };
 
 /** Memoized: a pan that keeps the same culled set re-renders nothing here. */
-export const NodesLayer = memo(function NodesLayer({ nodes, selectedNodeIds, editingNodeId, connectFromId, notesById, linkMeta, typedMeta, lowDetail }: NodesLayerProps) {
+export const NodesLayer = memo(function NodesLayer({ nodes, selectedNodeIds, editingNodeId, connectFromId, notesById, linkMeta, typedMeta, lowDetail, allNodes }: NodesLayerProps) {
+  const indexed = allNodes;
+  const built = useMemo(() => buildMadeFromIndex(indexed, linkMeta), [indexed, linkMeta]);
+  // Keep one identity while the links are unchanged, so a drag does not re-render every card.
+  const stable = useRef(built);
+  if (stable.current.signature !== built.signature) stable.current = built;
+  const made = stable.current;
   return (
     <>
       {nodes.map((node) => {
@@ -217,6 +235,7 @@ export const NodesLayer = memo(function NodesLayer({ nodes, selectedNodeIds, edi
             typed={typed}
             chartTable={source?.kind === "table" ? source.data : undefined}
             lowDetail={lowDetail && !isEditing}
+            made={node.kind === "sticky" || typed?.kind === "kanban" || linkMeta.get(node.id)?.refKind === "issue" ? made : undefined}
           />
         );
       })}

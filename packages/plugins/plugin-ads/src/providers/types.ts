@@ -6,7 +6,7 @@
  *
  * Rules every adapter keeps:
  * - Off until its app credentials exist and the owner switched it on (`providerState` in `../config.ts`).
- * - Reading is the default. The three write calls (`createCampaign`, `setCampaignStatus`, `setCampaignBudget`) are reachable only
+ * - Reading is the default. The campaign write calls (`createCampaign`, `setCampaignStatus`, `setCampaignBudget`, `activateCampaignChildren`) are reachable only
  *   through `execute.ts`, which has checked an approval, the scope's switch and the cap. A created campaign is always PAUSED.
  * - Tokens never leave the worker and never appear in an error message.
  * - Money is integer minor units of the account's currency.
@@ -118,12 +118,24 @@ export interface CreateCampaignRequest {
   status?: "PAUSED";
 }
 
+/** Meta `promoted_object` for a website conversion: the pixel and its standard event (`SCHEDULE`, `LEAD`...). */
+export interface PromotedObject {
+  pixelId: string;
+  customEventType: string;
+}
+
 export interface CreateAdSetRequest {
   campaignExternalId: string;
   name: string;
-  lifetimeBudgetMinor: number;
-  startDate: string; // YYYY-MM-DD
-  endDate: string; // YYYY-MM-DD
+  /**
+   * The ad set's own lifetime budget, only when the campaign has none (no CBO). Null under a campaign with its own budget (CBO): Meta refuses
+   * an ad-set budget there, and the campaign's budget and cap bound the spend (PAR-20655).
+   */
+  lifetimeBudgetMinor: number | null;
+  /** YYYY-MM-DD. Required with a lifetime budget; optional under CBO (Meta starts it when it is switched on). */
+  startDate: string | null;
+  /** YYYY-MM-DD. Required with a lifetime budget; optional under CBO (no end date). */
+  endDate: string | null;
   optimizationGoal: string;
   billingEvent: string;
   targeting: {
@@ -133,6 +145,8 @@ export interface CreateAdSetRequest {
     interests?: Array<{ id: string; name: string }>;
   };
   publisherPlatforms?: string[];
+  /** Required with OFFSITE_CONVERSIONS: which pixel event the ad set optimises for. */
+  promotedObject?: PromotedObject;
   /** Always "PAUSED": execute.ts passes it explicitly on every create (PAR-6684). */
   status?: "PAUSED";
 }
@@ -143,8 +157,12 @@ export interface CreateAdCreativeRequest {
   imageHash?: string;
   videoId?: string;
   link: string;
+  /** The bold line under the image (Meta `name` / video `title`). */
   headline: string;
+  /** The primary text above the image (Meta `message`). */
   body: string;
+  /** Optional display URL / caption shown instead of the link's domain. Sent only when given. */
+  caption?: string;
   cta: string;
 }
 
@@ -194,6 +212,14 @@ export interface AdSetCap {
   externalId: string;
   campaignExternalId: string;
   lifetimeBudgetMinor: number | null;
+  /** True when the ad set's campaign carries its own budget (CBO), read fresh from the platform. Missing counts as false (fail closed). */
+  campaignBudget?: boolean;
+}
+
+/** What `activateCampaignChildren` switched on. */
+export interface ChildActivation {
+  adSets: string[];
+  ads: string[];
 }
 
 export interface AccountCaps {
@@ -239,6 +265,12 @@ export interface AdsProvider {
   createCampaign(env: ProviderEnv, token: TokenBundle, account: AccountRef, request: CreateCampaignRequest): Promise<{ externalId: string; name: string }>;
   /** Write: ACTIVE or PAUSED. */
   setCampaignStatus(env: ProviderEnv, token: TokenBundle, account: AccountRef, campaignExternalId: string, status: "active" | "paused"): Promise<void>;
+  /**
+   * Write: switch the campaign's paused ad sets and ads ACTIVE (ads first, then ad sets), leaving archived and deleted ones alone. Called only by
+   * an approved resume_campaign, before the campaign itself is switched on, so a failure part-way leaves the campaign paused. Optional: a
+   * platform without it resumes the campaign only.
+   */
+  activateCampaignChildren?(env: ProviderEnv, token: TokenBundle, account: AccountRef, campaignExternalId: string): Promise<ChildActivation>;
   /** Write: the campaign's daily budget. Refuses a budget shared with other campaigns, or set on ad sets. */
   setCampaignBudget(env: ProviderEnv, token: TokenBundle, account: AccountRef, campaignExternalId: string, dailyBudgetMinor: number): Promise<void>;
   /** Write: upload an image for ads. Returns the image hash. */

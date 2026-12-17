@@ -87,6 +87,42 @@ export interface ImprintRecord {
   updatedAt: string;
 }
 
+export type PenNameStatus = "active" | "archived";
+
+export interface PenNameSocial {
+  platform: string;
+  url: string;
+}
+
+/** The author on the cover (KDP "Author"), with a profile. Not the imprint (KDP "Publisher"). */
+export interface PenNameRecord {
+  id: string;
+  companyId: string;
+  imprintId: string | null;
+  name: string;
+  status: PenNameStatus;
+  archivedAt: string | null;
+  tagline: string;
+  bioShort: string;
+  bioLong: string;
+  aboutTheAuthor: string;
+  genres: string[];
+  voiceGuide: string;
+  styleNotes: string;
+  headshotAssetId: string | null;
+  logoAssetId: string | null;
+  websiteUrl: string | null;
+  /** Amazon Author Central URL by marketplace code (US, UK, DE, ...). */
+  authorCentralUrls: Record<string, string>;
+  mailingListUrl: string | null;
+  socials: PenNameSocial[];
+  clientKind: string | null;
+  clientRef: string | null;
+  clientName: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
 export interface SeriesRecord {
   id: string;
   companyId: string;
@@ -116,6 +152,9 @@ export interface BookRecord {
   seriesOrder: number | null;
   title: string;
   subtitle: string;
+  /** The linked pen name. When set, `authorName` is that pen name's name, resolved at read time. */
+  penNameId: string | null;
+  /** Read: the linked pen name's name, else the stored free-text author. Ignored on write when a pen name is linked. */
   authorName: string;
   format: BookFormat;
   status: BookStatus;

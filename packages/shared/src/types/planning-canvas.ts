@@ -397,7 +397,51 @@ export interface PlanningCanvasChartData {
   title?: string;
 }
 
-export const PLANNING_CANVAS_FLOW_LIMITS = { stepsMax: 20, stepMaxLength: 2000 } as const;
+export const PLANNING_CANVAS_FLOW_LIMITS = {
+  stepsMax: 20,
+  stepMaxLength: 2000,
+  /** Runs one person starts in the rolling hour, over every board of the company (PAR-20550). */
+  runsPerPersonPerHour: 5,
+  /** Runs started on one board in the rolling hour, by anyone. */
+  runsPerBoardPerHour: 10,
+} as const;
+
+/** Refusal codes of the flow run route (PAR-14257 C "Flows", D 6). */
+export const PLANNING_CANVAS_FLOW_ERROR_CODES = {
+  /** `PLANNING_CANVAS_FLOWS` is off, or reading it failed. */
+  disabled: "canvas_flow_disabled",
+  agentCaller: "canvas_flow_agent_caller",
+  personRequired: "canvas_flow_person_required",
+  /** The item is not a live flow node of this board. */
+  notFlow: "canvas_flow_not_found",
+  /** The stored flow no longer validates (no steps). */
+  invalid: "canvas_flow_invalid",
+  /** The flow's steps or agent changed after the version the runner confirmed. */
+  changed: "flow_changed",
+  /** Neither the node nor the body names an agent. */
+  agentRequired: "canvas_flow_agent_required",
+  unknownAgent: "canvas_flow_unknown_agent",
+  /** 5 runs per person or 10 per board in the rolling hour. */
+  rateLimited: "canvas_flow_rate_limited",
+} as const;
+
+/** Answer of `POST .../flows/:itemKey/run`. The run is an ordinary issue. */
+export interface PlanningCanvasFlowRunResult {
+  runIssueId: string;
+  runIdentifier: string | null;
+  agentId: string;
+  /** True when `clientRequestId` was seen before: nothing new was written. */
+  repeat: boolean;
+}
+
+/** One row of `GET .../flows/:itemKey/runs`: only run issues the caller may read. Cost: `GET /issues/:id/cost-summary`. */
+export interface PlanningCanvasFlowRunRow {
+  issueId: string;
+  identifier: string | null;
+  status: string;
+  runnerUserId: string | null;
+  createdAt: string;
+}
 
 /** A flow card: an ordered list of steps an agent may run (wave 3). */
 export interface PlanningCanvasFlowData {

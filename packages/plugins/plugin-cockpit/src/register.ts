@@ -11,6 +11,7 @@ import {
   linkAgent,
   listCompanyAgents,
   normalizeToolResult,
+  withholdInstructionLikeResult,
   PIB_PLUGINS,
   pluginEvent,
   registerAskEffectResults,
@@ -821,7 +822,10 @@ export function registerCockpit(ctx: PluginContext, env: Env = createEnv(ctx)): 
           ctx.logger.info("Paper: the brief was not turned into an edition", { companyId: run.companyId, error: message(error) });
         }
       }
-      return normalizeToolResult(result);
+      // Every Cockpit tool: text that reads like an instruction to an AI is withheld
+      // field by field (count in `withheldForSafety`), so the gateway's block never
+      // drops a whole result for one quoted snippet (PAR-20533).
+      return withholdInstructionLikeResult(normalizeToolResult(result));
     });
   }
   return env;

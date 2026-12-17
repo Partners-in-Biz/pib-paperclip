@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type { PluginContext } from "@paperclipai/plugin-sdk";
 import {
+  KDP_MARKETPLACES,
   countWords,
   type AiDisclosure,
   type BibleEntryRecord,
@@ -15,6 +16,8 @@ import {
   type KdpDraftRunRecord,
   type KdpMarketplace,
   type KdpPaperStock,
+  type PenNameRecord,
+  type PenNameSocial,
   type RankSnapshotRecord,
   type ResearchRecord,
   type RoyaltyRowRecord,
@@ -106,7 +109,9 @@ function mapBook(r: Row): BookRecord {
     seriesOrder: numOrNull(r.series_order),
     title: String(r.title),
     subtitle: String(r.subtitle ?? ""),
-    authorName: String(r.author_name ?? ""),
+    penNameId: r.pen_name_id ? String(r.pen_name_id) : null,
+    // Q4: a linked book's author is its pen name, resolved at read time; `author_name` is only a cache.
+    authorName: String(r.pen_name_id && typeof r.pen_name_resolved === "string" ? r.pen_name_resolved : (r.author_name ?? "")),
     format: String(r.format ?? "comic") as BookFormat,
     status: String(r.status ?? "idea") as BookStatus,
     language: String(r.language ?? "en"),
@@ -256,7 +261,7 @@ export async function createImprint(
   ctx: PluginContext,
   companyId: string,
   input: Partial<ImprintRecord> & { name: string },
-): Promise<ImprintRecord> {
+): Promise<ImprintRecord & { penNameId: string | null }> {
   const id = randomUUID();
   await ctx.db.execute(
     `INSERT INTO ${tbl(ctx, "imprints")} (id, company_id, name, pen_name, tagline, bio, brand_kit_id, default_marketplace, default_currency, client_kind, client_ref, client_name)
@@ -277,7 +282,419 @@ export async function createImprint(
     ],
   );
   const [row] = await ctx.db.query<Row>(`SELECT * FROM ${tbl(ctx, "imprints")} WHERE id = $1`, [id]);
-  return mapImprint(row!);
+  const imprint = mapImprint(row!);
+  // An imprint with a pen name string also creates (or links to) the matching pen name, so no new imprint leaves an
+  // orphan string. Same INSERT ... ON CONFLICT DO NOTHING shape as the backfill: an active pen name with that name wins.
+  let penNameId: string | null = null;
+  if (imprint.penName) {
+    await ctx.db.execute(
+      `INSERT INTO ${tbl(ctx, "pen_names")} (id, company_id, imprint_id, name, bio_long, client_kind, client_ref, client_name)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT DO NOTHING`,
+      [randomUUID(), companyId, imprint.id, imprint.penName, imprint.bio, imprint.clientKind, imprint.clientRef, imprint.clientName],
+    );
+    penNameId = (await activePenNameByName(ctx, companyId, imprint.penName))?.id ?? null;
+  }
+  return { ...imprint, penNameId };
+}
+
+// --- Pen names ---
+
+/** Thrown with a stable code first in the message (`name_taken: ...`), so the UI and agents can branch on it. */
+export class PenNameError extends Error {
+  constructor(readonly code: "name_taken" | "pen_name_not_found" | "pen_name_archived" | "unknown_field" | "invalid_value", detail: string) {
+    super(`${code}: ${detail}`);
+    this.name = "PenNameError";
+  }
+}
+
+const NAME_TAKEN = "Another active pen name in this company already uses this name.";
+const PEN_NAME_FIELDS = [
+  "name", "imprintId", "tagline", "bioShort", "bioLong", "aboutTheAuthor", "genres", "voiceGuide", "styleNotes",
+  "headshotAssetId", "logoAssetId", "websiteUrl", "authorCentralUrls", "mailingListUrl", "socials",
+] as const;
+type PenNameField = (typeof PEN_NAME_FIELDS)[number];
+export type PenNameInput = Partial<Pick<PenNameRecord, PenNameField>>;
+const TEXT_CAPS: Record<"name" | "tagline" | "bioShort" | "bioLong" | "aboutTheAuthor" | "voiceGuide" | "styleNotes", number> = {
+  name: 120, tagline: 200, bioShort: 400, bioLong: 10_000, aboutTheAuthor: 5_000, voiceGuide: 5_000, styleNotes: 5_000,
+};
+const ASSET_ID = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/;
+
+function mapPenName(r: Row): PenNameRecord {
+  return {
+    id: String(r.id),
+    companyId: String(r.company_id),
+    imprintId: r.imprint_id ? String(r.imprint_id) : null,
+    name: String(r.name),
+    status: r.status === "archived" ? "archived" : "active",
+    archivedAt: r.archived_at ? iso(r.archived_at) : null,
+    tagline: String(r.tagline ?? ""),
+    bioShort: String(r.bio_short ?? ""),
+    bioLong: String(r.bio_long ?? ""),
+    aboutTheAuthor: String(r.about_the_author ?? ""),
+    genres: asStrArr(r.genres),
+    voiceGuide: String(r.voice_guide ?? ""),
+    styleNotes: String(r.style_notes ?? ""),
+    headshotAssetId: r.headshot_asset_id ? String(r.headshot_asset_id) : null,
+    logoAssetId: r.logo_asset_id ? String(r.logo_asset_id) : null,
+    websiteUrl: r.website_url ? String(r.website_url) : null,
+    authorCentralUrls: asJson<Record<string, string>>(r.author_central_urls, {}),
+    mailingListUrl: r.mailing_list_url ? String(r.mailing_list_url) : null,
+    socials: asJson<PenNameSocial[]>(r.socials, []),
+    clientKind: r.client_kind ? String(r.client_kind) : null,
+    clientRef: r.client_ref ? String(r.client_ref) : null,
+    clientName: r.client_name ? String(r.client_name) : null,
+    createdAt: iso(r.created_at),
+    updatedAt: iso(r.updated_at),
+  };
+}
+
+function httpUrl(field: string, v: unknown): string | null {
+  if (v === null || v === undefined || v === "") return null;
+  if (typeof v !== "string" || v.length > 500) throw new PenNameError("invalid_value", `${field} must be an http(s) URL of at most 500 characters.`);
+  let url: URL;
+  try {
+    url = new URL(v.trim());
+  } catch {
+    throw new PenNameError("invalid_value", `${field} must be an http(s) URL.`);
+  }
+  if (url.protocol !== "http:" && url.protocol !== "https:") throw new PenNameError("invalid_value", `${field} must be an http(s) URL.`);
+  return url.toString();
+}
+
+/**
+ * Checks and normalises pen-name fields: an allowlist (an unknown key is refused, never dropped), length caps, http(s)
+ * URLs only, at most 12 socials and 12 genres, Author Central keys from the KDP marketplaces, asset ids format-checked
+ * only (Studio re-checks scope on every use).
+ */
+export function cleanPenNameInput(raw: Record<string, unknown>, allowExtra: readonly string[] = []): PenNameInput {
+  const out: PenNameInput = {};
+  for (const key of Object.keys(raw)) {
+    if (allowExtra.includes(key)) continue;
+    if (!(PEN_NAME_FIELDS as readonly string[]).includes(key)) throw new PenNameError("unknown_field", `${key} is not a pen-name field.`);
+  }
+  for (const key of Object.keys(TEXT_CAPS) as Array<keyof typeof TEXT_CAPS>) {
+    if (!(key in raw)) continue;
+    const v = raw[key] ?? "";
+    if (typeof v !== "string") throw new PenNameError("invalid_value", `${key} must be text.`);
+    const t = v.trim();
+    if (t.length > TEXT_CAPS[key]) throw new PenNameError("invalid_value", `${key} is longer than ${TEXT_CAPS[key]} characters.`);
+    out[key] = t;
+  }
+  if ("name" in raw && !out.name) throw new PenNameError("invalid_value", "name is required.");
+  if ("imprintId" in raw) {
+    const v = raw.imprintId;
+    if (v !== null && v !== "" && typeof v !== "string") throw new PenNameError("invalid_value", "imprintId must be an id or null.");
+    out.imprintId = typeof v === "string" && v.trim() ? v.trim() : null;
+  }
+  for (const key of ["headshotAssetId", "logoAssetId"] as const) {
+    if (!(key in raw)) continue;
+    const v = raw[key];
+    if (v === null || v === "") out[key] = null;
+    else if (typeof v === "string" && ASSET_ID.test(v.trim())) out[key] = v.trim();
+    else throw new PenNameError("invalid_value", `${key} is not a valid asset id.`);
+  }
+  if ("websiteUrl" in raw) out.websiteUrl = httpUrl("websiteUrl", raw.websiteUrl);
+  if ("mailingListUrl" in raw) out.mailingListUrl = httpUrl("mailingListUrl", raw.mailingListUrl);
+  if ("genres" in raw) {
+    const v = raw.genres;
+    if (!Array.isArray(v) || v.length > 12 || v.some((g) => typeof g !== "string" || g.trim().length > 60)) {
+      throw new PenNameError("invalid_value", "genres must be at most 12 texts of at most 60 characters.");
+    }
+    out.genres = [...new Set((v as string[]).map((g) => g.trim()).filter(Boolean))];
+  }
+  if ("authorCentralUrls" in raw) {
+    const v = raw.authorCentralUrls ?? {};
+    if (typeof v !== "object" || Array.isArray(v)) throw new PenNameError("invalid_value", "authorCentralUrls must map a marketplace code to a URL.");
+    const urls: Record<string, string> = {};
+    for (const [code, url] of Object.entries(v as Record<string, unknown>)) {
+      if (!(KDP_MARKETPLACES as readonly string[]).includes(code)) throw new PenNameError("invalid_value", `authorCentralUrls: ${code} is not a KDP marketplace (${KDP_MARKETPLACES.join(", ")}).`);
+      const clean = httpUrl(`authorCentralUrls.${code}`, url);
+      if (clean) urls[code] = clean;
+    }
+    out.authorCentralUrls = urls;
+  }
+  if ("socials" in raw) {
+    const v = raw.socials ?? [];
+    if (!Array.isArray(v) || v.length > 12) throw new PenNameError("invalid_value", "socials must be a list of at most 12 { platform, url }.");
+    out.socials = v.map((item, i) => {
+      const o = item && typeof item === "object" && !Array.isArray(item) ? (item as Record<string, unknown>) : {};
+      const platform = typeof o.platform === "string" ? o.platform.trim() : "";
+      if (!platform || platform.length > 40) throw new PenNameError("invalid_value", `socials[${i}].platform must be 1 to 40 characters.`);
+      const url = httpUrl(`socials[${i}].url`, o.url);
+      if (!url) throw new PenNameError("invalid_value", `socials[${i}].url is required.`);
+      return { platform, url };
+    });
+  }
+  return out;
+}
+
+async function activePenNameByName(ctx: PluginContext, companyId: string, name: string): Promise<PenNameRecord | null> {
+  const rows = await ctx.db.query<Row>(
+    `SELECT * FROM ${tbl(ctx, "pen_names")} WHERE company_id = $1 AND status = 'active' AND lower(trim(name)) = lower(trim($2::text))`,
+    [companyId, name],
+  );
+  return rows[0] ? mapPenName(rows[0]) : null;
+}
+
+async function requireImprint(ctx: PluginContext, companyId: string, imprintId: string): Promise<ImprintRecord> {
+  const rows = await ctx.db.query<Row>(`SELECT * FROM ${tbl(ctx, "imprints")} WHERE company_id = $1 AND id = $2`, [companyId, imprintId]);
+  if (!rows[0]) throw new PenNameError("invalid_value", "imprintId is not an imprint of this company.");
+  return mapImprint(rows[0]);
+}
+
+async function requireLinkablePenName(ctx: PluginContext, companyId: string, penNameId: string, opts: { allowArchivedPenName?: boolean } = {}): Promise<PenNameRecord> {
+  const pen = await getPenName(ctx, companyId, penNameId);
+  if (!pen) throw new PenNameError("pen_name_not_found", "No pen name with this id in this company.");
+  if (pen.status !== "active" && !opts.allowArchivedPenName) throw new PenNameError("pen_name_archived", "Restore the pen name before linking books to it.");
+  return pen;
+}
+
+const isUniqueViolation = (err: unknown): boolean => /duplicate key|unique constraint|23505/i.test(err instanceof Error ? err.message : String(err));
+
+export async function getPenName(ctx: PluginContext, companyId: string, id: string): Promise<PenNameRecord | null> {
+  const rows = await ctx.db.query<Row>(`SELECT * FROM ${tbl(ctx, "pen_names")} WHERE company_id = $1 AND id = $2`, [companyId, id]);
+  return rows[0] ? mapPenName(rows[0]) : null;
+}
+
+export interface PenNameListItem extends PenNameRecord {
+  bookCount: number;
+  /** Lifetime net (royalty + KENP payout - ad spend) per currency; same definitions as the Books P&L, no FX. */
+  lifetimeNetByCurrency: Record<string, number>;
+}
+
+export async function listPenNames(ctx: PluginContext, companyId: string, opts: { includeArchived?: boolean } = {}): Promise<PenNameListItem[]> {
+  const rows = await ctx.db.query<Row>(
+    `SELECT p.*,
+       (SELECT count(*)::int FROM ${tbl(ctx, "books")} b WHERE b.company_id = p.company_id AND b.pen_name_id = p.id) AS book_count,
+       (SELECT COALESCE(json_object_agg(x.currency, x.net), '{}'::json) FROM (
+          SELECT r.currency, sum(r.royalty_cents + r.kenp_payout_cents - r.ad_spend_cents)::bigint AS net
+          FROM ${tbl(ctx, "kdp_royalties")} r JOIN ${tbl(ctx, "books")} rb ON rb.id = r.book_id AND rb.company_id = r.company_id
+          WHERE r.company_id = p.company_id AND rb.pen_name_id = p.id GROUP BY r.currency) x) AS net_by_currency
+     FROM ${tbl(ctx, "pen_names")} p
+     WHERE p.company_id = $1 AND ($2::boolean OR p.status = 'active')
+     ORDER BY p.status, lower(p.name), p.id`,
+    [companyId, Boolean(opts.includeArchived)],
+  );
+  return rows.map((r) => {
+    const nets = asJson<Record<string, unknown>>(r.net_by_currency, {});
+    return {
+      ...mapPenName(r),
+      bookCount: num(r.book_count, 0),
+      lifetimeNetByCurrency: Object.fromEntries(Object.entries(nets).map(([c, v]) => [c, num(v, 0)])),
+    };
+  });
+}
+
+export async function createPenName(
+  ctx: PluginContext,
+  companyId: string,
+  raw: Record<string, unknown>,
+): Promise<PenNameRecord> {
+  const input = cleanPenNameInput(raw);
+  if (!input.name) throw new PenNameError("invalid_value", "name is required.");
+  // Client scope follows the imprint, like books do; no client fields are taken from the caller.
+  const imprint = input.imprintId ? await requireImprint(ctx, companyId, input.imprintId) : null;
+  const id = randomUUID();
+  // The partial unique index on (company_id, lower(trim(name))) for active rows decides: nothing inserted = name_taken.
+  const res = await ctx.db.execute(
+    `INSERT INTO ${tbl(ctx, "pen_names")} (
+       id, company_id, imprint_id, name, tagline, bio_short, bio_long, about_the_author, genres, voice_guide, style_notes,
+       headshot_asset_id, logo_asset_id, website_url, author_central_urls, mailing_list_url, socials, client_kind, client_ref, client_name
+     ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9::jsonb,$10,$11,$12,$13,$14,$15::jsonb,$16,$17::jsonb,$18,$19,$20)
+     ON CONFLICT DO NOTHING`,
+    [
+      id, companyId, imprint?.id ?? null, input.name, input.tagline ?? "", input.bioShort ?? "", input.bioLong ?? "",
+      input.aboutTheAuthor ?? "", JSON.stringify(input.genres ?? []), input.voiceGuide ?? "", input.styleNotes ?? "",
+      input.headshotAssetId ?? null, input.logoAssetId ?? null, input.websiteUrl ?? null, JSON.stringify(input.authorCentralUrls ?? {}),
+      input.mailingListUrl ?? null, JSON.stringify(input.socials ?? []), imprint?.clientKind ?? null, imprint?.clientRef ?? null,
+      imprint?.clientName ?? null,
+    ],
+  );
+  if (!res.rowCount) throw new PenNameError("name_taken", NAME_TAKEN);
+  return (await getPenName(ctx, companyId, id))!;
+}
+
+export async function updatePenName(
+  ctx: PluginContext,
+  companyId: string,
+  id: string,
+  raw: Record<string, unknown>,
+): Promise<PenNameRecord> {
+  const patch = cleanPenNameInput(raw);
+  const existing = await getPenName(ctx, companyId, id);
+  if (!existing) throw new PenNameError("pen_name_not_found", "No pen name with this id in this company.");
+  if (patch.imprintId) await requireImprint(ctx, companyId, patch.imprintId);
+  const next: PenNameRecord = { ...existing, ...patch };
+  const renamed = next.name !== existing.name;
+  // One UPDATE. A rename of an active pen name onto another active one updates nothing (name_taken); the unique index
+  // still guards two renames racing, which the catch below turns into the same code.
+  let res: { rowCount: number };
+  try {
+    res = await ctx.db.execute(
+      `UPDATE ${tbl(ctx, "pen_names")} t
+       SET imprint_id=$3, name=$4, tagline=$5, bio_short=$6, bio_long=$7, about_the_author=$8, genres=$9::jsonb, voice_guide=$10,
+           style_notes=$11, headshot_asset_id=$12, logo_asset_id=$13, website_url=$14, author_central_urls=$15::jsonb,
+           mailing_list_url=$16, socials=$17::jsonb, updated_at=now()
+       WHERE t.company_id=$1 AND t.id=$2
+         AND (t.status <> 'active' OR NOT EXISTS (
+           SELECT 1 FROM ${tbl(ctx, "pen_names")} o
+           WHERE o.company_id = t.company_id AND o.status = 'active' AND o.id <> t.id AND lower(trim(o.name)) = lower(trim($4::text))))`,
+      [
+        companyId, id, next.imprintId, next.name, next.tagline, next.bioShort, next.bioLong, next.aboutTheAuthor, JSON.stringify(next.genres),
+        next.voiceGuide, next.styleNotes, next.headshotAssetId, next.logoAssetId, next.websiteUrl, JSON.stringify(next.authorCentralUrls),
+        next.mailingListUrl, JSON.stringify(next.socials),
+      ],
+    );
+  } catch (err) {
+    if (isUniqueViolation(err)) throw new PenNameError("name_taken", NAME_TAKEN);
+    throw err;
+  }
+  if (!res.rowCount) {
+    if (!(await getPenName(ctx, companyId, id))) throw new PenNameError("pen_name_not_found", "No pen name with this id in this company.");
+    throw new PenNameError("name_taken", NAME_TAKEN);
+  }
+  // Q5: the cached author on linked books follows a rename in one UPDATE. Reads resolve the pen name anyway (Q4).
+  if (renamed) {
+    await ctx.db.execute(`UPDATE ${tbl(ctx, "books")} SET author_name = $3 WHERE company_id = $1 AND pen_name_id = $2`, [companyId, id, next.name]);
+  }
+  return (await getPenName(ctx, companyId, id))!;
+}
+
+/** Archive keeps linked books linked (their author still reads as this pen name); it frees the name for a new one. */
+export async function archivePenName(ctx: PluginContext, companyId: string, id: string): Promise<PenNameRecord> {
+  await ctx.db.execute(
+    `UPDATE ${tbl(ctx, "pen_names")} SET status = 'archived', archived_at = now(), updated_at = now() WHERE company_id = $1 AND id = $2 AND status = 'active'`,
+    [companyId, id],
+  );
+  const pen = await getPenName(ctx, companyId, id);
+  if (!pen) throw new PenNameError("pen_name_not_found", "No pen name with this id in this company.");
+  return pen;
+}
+
+export async function restorePenName(ctx: PluginContext, companyId: string, id: string): Promise<PenNameRecord> {
+  let res: { rowCount: number };
+  try {
+    res = await ctx.db.execute(
+      `UPDATE ${tbl(ctx, "pen_names")} t SET status = 'active', archived_at = NULL, updated_at = now()
+       WHERE t.company_id = $1 AND t.id = $2 AND t.status = 'archived'
+         AND NOT EXISTS (
+           SELECT 1 FROM ${tbl(ctx, "pen_names")} o
+           WHERE o.company_id = t.company_id AND o.status = 'active' AND o.id <> t.id AND lower(trim(o.name)) = lower(trim(t.name)))`,
+      [companyId, id],
+    );
+  } catch (err) {
+    if (isUniqueViolation(err)) throw new PenNameError("name_taken", NAME_TAKEN);
+    throw err;
+  }
+  const pen = await getPenName(ctx, companyId, id);
+  if (!pen) throw new PenNameError("pen_name_not_found", "No pen name with this id in this company.");
+  if (!res.rowCount && pen.status !== "active") throw new PenNameError("name_taken", `${NAME_TAKEN} Rename one of them first.`);
+  return pen;
+}
+
+/**
+ * Links a book to a pen name (one UPDATE: the pen name must be this company's and active; the cache is written in the
+ * same statement) or unlinks it (`null`: the cached author stays as the free-text author).
+ */
+export async function setBookPenName(ctx: PluginContext, companyId: string, bookId: string, penNameId: string | null): Promise<void> {
+  if (penNameId === null) {
+    const res = await ctx.db.execute(`UPDATE ${tbl(ctx, "books")} SET pen_name_id = NULL, updated_at = now() WHERE company_id = $1 AND id = $2`, [companyId, bookId]);
+    if (!res.rowCount) throw new Error("Book not found.");
+    return;
+  }
+  const res = await ctx.db.execute(
+    `UPDATE ${tbl(ctx, "books")} b SET pen_name_id = p.id, author_name = p.name, updated_at = now()
+     FROM ${tbl(ctx, "pen_names")} p
+     WHERE b.company_id = $1 AND b.id = $2 AND p.company_id = $1 AND p.id = $3 AND p.status = 'active'`,
+    [companyId, bookId, penNameId],
+  );
+  if (!res.rowCount) {
+    await requireLinkablePenName(ctx, companyId, penNameId);
+    throw new Error("Book not found.");
+  }
+}
+
+export interface PenNameMoney {
+  royaltyCents: number;
+  kenpPayoutCents: number;
+  adSpendCents: number;
+  /** royalty + KENP payout - KDP report ad spend (summarizePnl). */
+  netCents: number;
+  units: number;
+  kenpRead: number;
+}
+
+export interface PenNameProfile {
+  penName: PenNameRecord;
+  books: Array<{ id: string; title: string; status: string; format: string; asin: string | null; seriesId: string | null; seriesOrder: number | null }>;
+  series: Array<{ id: string; title: string }>;
+  /** Per currency, no FX. `last90Days` compares `period_date` as text against today minus 90 days (YYYY-MM-DD). */
+  royalties: Array<{ currency: string; lifetime: PenNameMoney; last90Days: PenNameMoney }>;
+  /** "Ads campaigns, lifetime (synced)": `amazon_ad_campaigns.spend_cents` per currency. Not in net (no double count). */
+  adCampaignsLifetime: Array<{ currency: string; spendCents: number; salesCents: number; campaigns: number }>;
+  /** Company royalty rows with no book: they cannot be put on any pen name. */
+  unattributedRoyaltyRows: number;
+}
+
+/** One SELECT, so the pen name, its books, series and money are one snapshot. */
+export async function penNameProfile(ctx: PluginContext, companyId: string, id: string): Promise<PenNameProfile | null> {
+  const books = tbl(ctx, "books");
+  const recent = `left(r.period_date, 10) >= to_char(current_date - 90, 'YYYY-MM-DD')`;
+  const money = (filter: string) =>
+    `'royaltyCents', COALESCE(sum(r.royalty_cents) ${filter}, 0), 'kenpPayoutCents', COALESCE(sum(r.kenp_payout_cents) ${filter}, 0),
+     'adSpendCents', COALESCE(sum(r.ad_spend_cents) ${filter}, 0),
+     'netCents', COALESCE(sum(r.royalty_cents + r.kenp_payout_cents - r.ad_spend_cents) ${filter}, 0),
+     'units', COALESCE(sum(r.units_sold) ${filter}, 0), 'kenpRead', COALESCE(sum(r.kenp_read) ${filter}, 0)`;
+  const rows = await ctx.db.query<Row>(
+    `SELECT p.*,
+       (SELECT COALESCE(json_agg(json_build_object('id', b.id, 'title', b.title, 'status', b.status, 'format', b.format, 'asin', b.asin,
+          'seriesId', b.series_id, 'seriesOrder', b.series_order) ORDER BY b.updated_at DESC, b.id), '[]'::json)
+        FROM ${books} b WHERE b.company_id = p.company_id AND b.pen_name_id = p.id) AS books_json,
+       (SELECT COALESCE(json_agg(json_build_object('id', s.id, 'title', s.title) ORDER BY s.title, s.id), '[]'::json)
+        FROM ${tbl(ctx, "series")} s WHERE s.company_id = p.company_id
+          AND s.id IN (SELECT sb.series_id FROM ${books} sb WHERE sb.company_id = p.company_id AND sb.pen_name_id = p.id)) AS series_json,
+       (SELECT COALESCE(json_agg(x.item ORDER BY x.currency), '[]'::json) FROM (
+          SELECT r.currency, json_build_object('currency', r.currency,
+            'lifetime', json_build_object(${money("")}),
+            'last90Days', json_build_object(${money(`FILTER (WHERE ${recent})`)})) AS item
+          FROM ${tbl(ctx, "kdp_royalties")} r JOIN ${books} rb ON rb.id = r.book_id AND rb.company_id = r.company_id
+          WHERE r.company_id = p.company_id AND rb.pen_name_id = p.id
+          GROUP BY r.currency) x) AS royalties_json,
+       (SELECT COALESCE(json_agg(y.item ORDER BY y.currency), '[]'::json) FROM (
+          SELECT c.currency, json_build_object('currency', c.currency, 'spendCents', sum(c.spend_cents), 'salesCents', sum(c.sales_cents),
+            'campaigns', count(*)) AS item
+          FROM ${tbl(ctx, "amazon_ad_campaigns")} c JOIN ${books} cb ON cb.id = c.book_id AND cb.company_id = c.company_id
+          WHERE c.company_id = p.company_id AND cb.pen_name_id = p.id
+          GROUP BY c.currency) y) AS campaigns_json,
+       (SELECT count(*)::int FROM ${tbl(ctx, "kdp_royalties")} u WHERE u.company_id = p.company_id AND u.book_id IS NULL) AS unattributed_rows
+     FROM ${tbl(ctx, "pen_names")} p
+     WHERE p.company_id = $1 AND p.id = $2`,
+    [companyId, id],
+  );
+  const r = rows[0];
+  if (!r) return null;
+  const toMoney = (m: unknown): PenNameMoney => {
+    const o = asJson<Record<string, unknown>>(m, {});
+    return {
+      royaltyCents: num(o.royaltyCents), kenpPayoutCents: num(o.kenpPayoutCents), adSpendCents: num(o.adSpendCents),
+      netCents: num(o.netCents), units: num(o.units), kenpRead: num(o.kenpRead),
+    };
+  };
+  return {
+    penName: mapPenName(r),
+    books: asJson<Array<Record<string, unknown>>>(r.books_json, []).map((b) => ({
+      id: String(b.id), title: String(b.title ?? ""), status: String(b.status ?? ""), format: String(b.format ?? ""),
+      asin: b.asin ? String(b.asin) : null, seriesId: b.seriesId ? String(b.seriesId) : null, seriesOrder: numOrNull(b.seriesOrder),
+    })),
+    series: asJson<Array<Record<string, unknown>>>(r.series_json, []).map((s) => ({ id: String(s.id), title: String(s.title ?? "") })),
+    royalties: asJson<Array<Record<string, unknown>>>(r.royalties_json, []).map((x) => ({
+      currency: String(x.currency), lifetime: toMoney(x.lifetime), last90Days: toMoney(x.last90Days),
+    })),
+    adCampaignsLifetime: asJson<Array<Record<string, unknown>>>(r.campaigns_json, []).map((c) => ({
+      currency: String(c.currency), spendCents: num(c.spendCents), salesCents: num(c.salesCents), campaigns: num(c.campaigns),
+    })),
+    unattributedRoyaltyRows: num(r.unattributed_rows, 0),
+  };
 }
 
 // --- Series ---
@@ -334,42 +751,54 @@ export async function createSeries(
 
 // --- Books ---
 
+/**
+ * The one book read shape: `books.*` plus the linked pen name under its own alias (never `SELECT *` over the join: both
+ * tables have `id`, `name`, `status`, ...). Callers add `WHERE` on `b.` / `p.` columns.
+ */
+function bookSelect(ctx: PluginContext): string {
+  return `SELECT b.*, p.name AS pen_name_resolved FROM ${tbl(ctx, "books")} b LEFT JOIN ${tbl(ctx, "pen_names")} p ON p.id = b.pen_name_id AND p.company_id = b.company_id`;
+}
+
 export async function listBooks(
   ctx: PluginContext,
   companyId: string,
-  filters?: { status?: string; format?: string; seriesId?: string; imprintId?: string },
+  filters?: { status?: string; format?: string; seriesId?: string; imprintId?: string; penNameId?: string },
 ): Promise<BookRecord[]> {
-  const where = ["company_id = $1"];
+  const where = ["b.company_id = $1"];
   const params: unknown[] = [companyId];
   if (filters?.status) {
     params.push(filters.status);
-    where.push(`status = $${params.length}`);
+    where.push(`b.status = $${params.length}`);
   }
   if (filters?.format) {
     params.push(filters.format);
-    where.push(`format = $${params.length}`);
+    where.push(`b.format = $${params.length}`);
   }
   if (filters?.seriesId) {
     params.push(filters.seriesId);
-    where.push(`series_id = $${params.length}`);
+    where.push(`b.series_id = $${params.length}`);
   }
   if (filters?.imprintId) {
     params.push(filters.imprintId);
-    where.push(`imprint_id = $${params.length}`);
+    where.push(`b.imprint_id = $${params.length}`);
   }
-  const rows = await ctx.db.query<Row>(`SELECT * FROM ${tbl(ctx, "books")} WHERE ${where.join(" AND ")} ORDER BY updated_at DESC`, params);
+  if (filters?.penNameId) {
+    params.push(filters.penNameId);
+    where.push(`b.pen_name_id = $${params.length}`);
+  }
+  const rows = await ctx.db.query<Row>(`${bookSelect(ctx)} WHERE ${where.join(" AND ")} ORDER BY b.updated_at DESC`, params);
   return rows.map(mapBook);
 }
 
 export async function getBook(ctx: PluginContext, companyId: string, id: string): Promise<BookRecord | null> {
-  const rows = await ctx.db.query<Row>(`SELECT * FROM ${tbl(ctx, "books")} WHERE company_id = $1 AND id = $2`, [companyId, id]);
+  const rows = await ctx.db.query<Row>(`${bookSelect(ctx)} WHERE b.company_id = $1 AND b.id = $2`, [companyId, id]);
   return rows[0] ? mapBook(rows[0]) : null;
 }
 
 export async function searchBooks(ctx: PluginContext, companyId: string, q: string, limit = 20): Promise<BookRecord[]> {
   const like = `%${q.trim().toLowerCase()}%`;
   const rows = await ctx.db.query<Row>(
-    `SELECT * FROM ${tbl(ctx, "books")} WHERE company_id = $1 AND (LOWER(title) LIKE $2 OR LOWER(subtitle) LIKE $2 OR LOWER(author_name) LIKE $2 OR LOWER(COALESCE(asin,'')) LIKE $2) ORDER BY updated_at DESC LIMIT $3`,
+    `${bookSelect(ctx)} WHERE b.company_id = $1 AND (LOWER(b.title) LIKE $2 OR LOWER(b.subtitle) LIKE $2 OR LOWER(b.author_name) LIKE $2 OR LOWER(COALESCE(p.name,'')) LIKE $2 OR LOWER(COALESCE(b.asin,'')) LIKE $2) ORDER BY b.updated_at DESC LIMIT $3`,
     [companyId, like, Math.min(50, Math.max(1, limit))],
   );
   return rows.map(mapBook);
@@ -379,9 +808,12 @@ export async function createBook(
   ctx: PluginContext,
   companyId: string,
   input: Partial<BookRecord> & { title: string },
+  opts: { allowArchivedPenName?: boolean } = {},
 ): Promise<BookRecord> {
   const id = randomUUID();
   const fmt = input.format ?? "comic";
+  // Q5: a linked book stores its pen name as the cached author; a sent `authorName` is ignored.
+  const pen = input.penNameId ? await requireLinkablePenName(ctx, companyId, input.penNameId, opts) : null;
   const defaultTrim = fmt === "illustrated" ? "8.5x8.5" : fmt === "comic" ? "6.625x10.25" : fmt === "workbook" ? "8.5x11" : "6x9";
   const defaultPaper: KdpPaperStock = fmt === "comic" || fmt === "illustrated" ? "premium_color" : "white";
   await ctx.db.execute(
@@ -390,13 +822,13 @@ export async function createBook(
        description_html, categories, keywords, trim_size, paper_stock, bleed, target_pages, list_price_cents,
        ebook_price_cents, currency, ai_disclosure, cover_asset_id, wrap_cover_asset_id, aplus_asset_ids,
        bundle_book_ids, asin, isbn, kdp_url, kdp_select_enrolled, canvas_board_id, project_id, pipeline_issue_ids,
-       client_kind, client_ref, client_name
+       client_kind, client_ref, client_name, pen_name_id
      ) VALUES (
        $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,
        $12,$13::jsonb,$14::jsonb,$15,$16,$17,$18,$19,
        $20,$21,$22::jsonb,$23,$24,$25::jsonb,
        $26::jsonb,$27,$28,$29,$30,$31,$32,$33::jsonb,
-       $34,$35,$36
+       $34,$35,$36,$37
      )`,
     [
       id,
@@ -406,7 +838,7 @@ export async function createBook(
       input.seriesOrder ?? null,
       input.title.trim(),
       (input.subtitle ?? "").trim(),
-      (input.authorName ?? "").trim(),
+      pen ? pen.name : (input.authorName ?? "").trim(),
       fmt,
       input.status ?? "idea",
       input.language ?? "en",
@@ -435,6 +867,7 @@ export async function createBook(
       input.clientKind ?? null,
       input.clientRef ?? null,
       input.clientName ?? null,
+      pen ? pen.id : null,
     ],
   );
   return (await getBook(ctx, companyId, id))!;
@@ -446,11 +879,20 @@ export async function updateBook(
   id: string,
   patch: Partial<BookRecord>,
 ): Promise<BookRecord | null> {
-  const existing = await getBook(ctx, companyId, id);
+  let existing = await getBook(ctx, companyId, id);
   if (!existing) return null;
+  // A changed link is one atomic UPDATE (checks the pen name is this company's and active, writes the cache), then the
+  // row is read again so the full-row SET below keeps it.
+  if (patch.penNameId !== undefined && patch.penNameId !== existing.penNameId) {
+    await setBookPenName(ctx, companyId, id, patch.penNameId);
+    existing = (await getBook(ctx, companyId, id))!;
+  }
   const next: BookRecord = {
     ...existing,
     ...patch,
+    penNameId: existing.penNameId,
+    // Q5: a linked book ignores a sent `authorName`; its read-time author (the pen name) is written back as the cache.
+    authorName: existing.penNameId ? existing.authorName : (patch.authorName ?? existing.authorName),
     categories: (patch.categories ?? existing.categories).slice(0, 3),
     keywords: (patch.keywords ?? existing.keywords).slice(0, 7),
     aiDisclosure: patch.aiDisclosure ? { ...existing.aiDisclosure, ...patch.aiDisclosure } : existing.aiDisclosure,
@@ -1159,6 +1601,7 @@ export async function cloneBookForTranslation(
     title: `${src.title} [${targetLang.toUpperCase()}]`,
     subtitle: src.subtitle,
     authorName: src.authorName,
+    penNameId: src.penNameId,
     format: src.format,
     status: "drafting",
     language: targetLang,
@@ -1175,7 +1618,7 @@ export async function cloneBookForTranslation(
     aiDisclosure: { ...src.aiDisclosure, translations: "ai_assisted" },
     coverAssetId: src.coverAssetId,
     canvasBoardId: src.canvasBoardId,
-  });
+  }, { allowArchivedPenName: true });
   for (const b of bible) {
     await upsertBibleEntry(ctx, companyId, {
       bookId: copy.id,

@@ -107,6 +107,14 @@ describe.skipIf(!available)("the agent's tool surface", () => {
     expect((await tool(w, "execute-ad-change", { proposalId: id, approvalId: detail.approvalId })).error).toMatch(/not approved/);
   });
 
+  it("uploads a real-size image: the base64 is not held to the 2000-character text limit", async () => {
+    const meta = await syncedAccount(w, { platform: "meta", connectionPlatform: "mock", externalId: "meta-1" });
+    const imageBase64 = Buffer.alloc(200_000, 7).toString("base64");
+    const out = await tool(w, "upload-ad-media", { accountId: meta.accountId, mediaType: "image", filename: "ad.png", imageBase64 });
+    expect(out.error).toBeUndefined();
+    expect(out.data).toMatchObject({ imageHash: expect.stringMatching(/^img-/) });
+  });
+
   it("propose, revise and cancel through tools; the check tool never clears copy", async () => {
     const check = await tool(w, "check-ad-creative", { platform: "google", headline: "x".repeat(40), landingUrl: "http://acme.test", bannedWords: ["foo"] });
     expect(check.data).toMatchObject({ ok: false, blockers: 2 });

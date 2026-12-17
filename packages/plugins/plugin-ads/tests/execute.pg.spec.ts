@@ -11,7 +11,8 @@ import { recordReview, recordSignoff, sweepProposals } from "../src/proposals.js
 import { runtimeFromRaw } from "../src/runtime.js";
 import { embeddedAvailable, startPg, type Pg } from "./helpers/pg.js";
 import { ADS_AGENT, COMPANY, NOW, OWNER, REVIEWER, UI_BASE, settings, world, type World } from "./helpers/world.js";
-import { approvalsOf, CREATE, CREATE_AD_SET, CREATE_AD_CREATIVE, CREATE_AD, propose, syncedAccount } from "./helpers/scenario.js";
+import { addAboCampaign, approvalsOf, CREATE, CREATE_AD_SET, CREATE_AD_SET_ABO, CREATE_AD_CREATIVE, CREATE_AD, propose, syncedAccount } from "./helpers/scenario.js";
+import { metaProvider } from "../src/providers/meta.js";
 
 const available = await embeddedAvailable();
 let pg: Pg;
@@ -316,24 +317,119 @@ describe.skipIf(!available)("running an approved ad set", () => {
     expect(c.mock.writes).toEqual([]);
   });
 
-  it("creates the ad set PAUSED with the approved lifetime budget, once, and the approval is used up", async () => {
+  it("creates a CBO ad set PAUSED with no budget of its own, once, and the approval is used up", async () => {
     const { id, approvalId } = await approved(w, CREATE_AD_SET(accountId));
+    expect((await getProposal(w.ctx, COMPANY, id))!.payload).toMatchObject({ budgetMode: "campaign", lifetimeBudgetMinor: null });
     expect(await executeProposal(w.rt(), agent, { proposalId: id, approvalId })).toMatchObject({ status: "executed", results: [{ ok: true, externalId: expect.any(String) }] });
-    expect(w.mock.writes).toEqual([{ op: "create_adset", accountExternalId: "ext-1", campaignExternalId: "c1", name: "Q4 audiences", lifetimeBudgetMinor: 10_000, status: "paused" }]);
+    expect(w.mock.writes).toEqual([{ op: "create_adset", accountExternalId: "ext-1", campaignExternalId: "c1", name: "Q4 audiences", lifetimeBudgetMinor: null, status: "paused" }]);
     expect((await approvalsOf(w, id))[0]!.consumed_at).toEqual(expect.any(String));
     expect(await refusal(executeProposal(w.rt(), agent, { proposalId: id, approvalId }))).toMatchObject({ code: "not_approved" });
     expect(w.mock.writes).toHaveLength(1);
   });
 
-  it("is refused when the numbers changed after the yes, and the lifetime budget counts against the cap", async () => {
+  it("creates an ad set with its own lifetime budget under a campaign with none, and carries the pixel event", async () => {
+    await addAboCampaign(w, accountId);
+    const { id, approvalId } = await approved(w, CREATE_AD_SET_ABO(accountId, { optimizationGoal: "OFFSITE_CONVERSIONS", promotedObject: { pixelId: "2758891631195046", customEventType: "Schedule" } }));
+    expect((await getProposal(w.ctx, COMPANY, id))!.payload).toMatchObject({ budgetMode: "ad_set", lifetimeBudgetMinor: 10_000, promotedObject: { pixelId: "2758891631195046", customEventType: "SCHEDULE" } });
+    await executeProposal(w.rt(), agent, { proposalId: id, approvalId });
+    expect(w.mock.writes).toEqual([{ op: "create_adset", accountExternalId: "ext-1", campaignExternalId: "c4", name: "Q4 audiences", lifetimeBudgetMinor: 10_000, promotedObject: { pixelId: "2758891631195046", customEventType: "SCHEDULE" }, status: "paused" }]);
+  });
+
+  it("is refused when the numbers changed after the yes, and an ad set's lifetime budget counts against the cap", async () => {
     const changed = await approved(w, CREATE_AD_SET(accountId));
     await pg.client.query(`UPDATE ${w.ctx.db.namespace}.proposals SET content_hash = 'changed' WHERE id = $1`, [changed.id]);
     expect(await refusal(executeProposal(w.rt(), agent, { proposalId: changed.id, approvalId: changed.approvalId }))).toMatchObject({ code: "approval_stale" });
     // The lifetime budget counts against the month's cap: a yes without "over the cap" ticked is refused, and nothing runs.
-    const big = await propose(w, CREATE_AD_SET(accountId, { name: "Big", lifetimeBudgetMinor: 400_000 }));
+    await addAboCampaign(w, accountId);
+    const big = await propose(w, CREATE_AD_SET_ABO(accountId, { name: "Big", lifetimeBudgetMinor: 400_000 }));
     await recordReview(w.rt(), { agentId: REVIEWER }, { proposalId: big.id, verdict: "pass" });
     await expect(recordSignoff(w.rt(), { proposalId: big.id, userId: OWNER, role: "owner", decision: "approved", via: "page" })).rejects.toThrow(/over the month's cap/);
     expect(w.mock.writes).toEqual([]);
+  });
+
+  it("a resume switches the campaign's paused ad sets and ads on first, then the campaign, under the same approval", async () => {
+    w.mock.children.c2 = { adSets: ["as-1"], ads: ["ad-1", "ad-2"] };
+    w.mock.accountCapsData["ext-1"] = { spendCapMinor: 1_000_000_00, adSets: [{ externalId: "as-1", campaignExternalId: "c2", lifetimeBudgetMinor: null, campaignBudget: true }] };
+    const resume = await approved(w, { kind: "resume_campaign", scopeKey: "own", targets: [{ accountId, campaignExternalId: "c2" }], reason: "Sale starts" });
+    const result = await executeProposal(w.rt(), agent, { proposalId: resume.id, approvalId: resume.approvalId });
+    expect(result).toMatchObject({ status: "executed", results: [{ ok: true, what: 'Resumed "Campaign c2" with 1 ad set and 2 ads switched on' }] });
+    expect(w.mock.writes.map((x) => [x.op, x.campaignExternalId])).toEqual([["activate_children", "c2"], ["status", "c2"]]);
+    expect(w.mock.writes.at(-1)).toMatchObject({ status: "active" });
+  });
+
+  it("a resume whose ad sets cannot be switched on leaves the campaign paused", async () => {
+    w.mock.children.c2 = { adSets: ["as-1"], ads: ["ad-1"] };
+    w.mock.failNext.children = new ProviderError("Ad is in review", { status: 400 });
+    const resume = await approved(w, { kind: "resume_campaign", scopeKey: "own", targets: [{ accountId, campaignExternalId: "c2" }], reason: "Sale starts" });
+    expect(await executeProposal(w.rt(), agent, { proposalId: resume.id, approvalId: resume.approvalId })).toMatchObject({ status: "failed" });
+    expect(w.mock.writes.filter((x) => x.op === "status")).toEqual([]);
+  });
+
+  it("a CBO ad set without a campaign budget read back from the platform still blocks a resume (fail closed)", async () => {
+    w.mock.accountCapsData["ext-1"] = { spendCapMinor: 1_000_000_00, adSets: [{ externalId: "as-1", campaignExternalId: "c2", lifetimeBudgetMinor: null }] };
+    expect(await refusal(propose(w, { kind: "resume_campaign", scopeKey: "own", targets: [{ accountId, campaignExternalId: "c2" }], reason: "Sale starts" }))).toMatchObject({ code: "adset_no_lifetime_budget" });
+  });
+});
+
+/**
+ * The whole chain on Meta's real adapter against a scripted Graph API (PAR-20655): a CBO campaign, an ad set optimising for a pixel event, a
+ * creative, an ad, then the approved resume. Every request the chain sends is checked: what a delivering ad needs, and nothing that spends
+ * before the resume. Platform reads (sync, caps) stay on the mock; nothing talks to Meta.
+ */
+describe.skipIf(!available)("an approved Meta chain that delivers", () => {
+  let w: World;
+  let accountId: string;
+  beforeEach(async () => {
+    await pg.reset();
+    w = await world(pg);
+    ({ accountId } = await syncedAccount(w, { platform: "meta", connectionPlatform: "mock" }));
+  });
+
+  it("campaign (CBO) -> ad set with the pixel event -> creative -> ad -> resume sends the right Graph calls, in order", async () => {
+    const posts: Array<{ path: string; params: Record<string, string> }> = [];
+    const fetchImpl = (async (input: unknown, init?: RequestInit) => {
+      const url = new URL(String(input));
+      const path = url.pathname.replace(/^\/v[\d.]+/, "");
+      const method = String(init?.method ?? "GET");
+      const reply = (body: unknown) => new Response(JSON.stringify(body), { status: 200 });
+      if (method === "GET" && path === "/c2/ads") return reply({ data: [{ id: "ad-77", status: "PAUSED" }] });
+      if (method === "GET" && path === "/c2/adsets") return reply({ data: [{ id: "as-77", status: "PAUSED" }] });
+      if (method !== "POST") return new Response(JSON.stringify({ error: { message: `unexpected ${method} ${path}` } }), { status: 599 });
+      posts.push({ path, params: Object.fromEntries(new URLSearchParams(String(init?.body ?? ""))) });
+      if (path.endsWith("/adsets")) return reply({ id: "as-77" });
+      if (path.endsWith("/adcreatives")) return reply({ id: "cr-77" });
+      if (path.endsWith("/ads")) return reply({ id: "ad-77" });
+      return reply({ success: true });
+    }) as unknown as typeof fetch;
+    const mock = w.mock;
+    const meta = { ...metaProvider, platform: "mock" as const, accountCaps: mock.accountCaps.bind(mock), listCampaigns: mock.listCampaigns.bind(mock), insights: mock.insights.bind(mock), listAds: mock.listAds.bind(mock), campaignHealth: mock.campaignHealth.bind(mock) };
+    const rt = () => ({ ...w.rt(), provider: () => meta, fetchImpl });
+    const run = async (input: Record<string, unknown>) => {
+      const a = await approved(w, input);
+      const result = await executeProposal(rt(), agent, { proposalId: a.id, approvalId: a.approvalId });
+      expect(result.status, JSON.stringify(result.results)).toBe("executed");
+      return result.results[0]!.externalId!;
+    };
+
+    // c2 is a paused campaign with its own daily budget (CBO), as create_campaign makes it.
+    const adSetId = await run(CREATE_AD_SET(accountId, { campaignExternalId: "c2", name: "Christmas promo leads", startDate: "2026-10-20", endDate: undefined, optimizationGoal: "OFFSITE_CONVERSIONS", promotedObject: { pixelId: "2758891631195046", customEventType: "Schedule" } }));
+    const creativeId = await run(CREATE_AD_CREATIVE(accountId, { headline: "Website 50% off", body: "Book a call before 24 December.", caption: "partnersinbiz.online" }));
+    await run(CREATE_AD(accountId, { adSetExternalId: adSetId, creativeExternalId: creativeId }));
+    expect(posts.every((x) => x.params.status !== "ACTIVE")).toBe(true);
+    mock.accountCapsData["ext-1"] = { spendCapMinor: 1_000_000_00, adSets: [{ externalId: "as-77", campaignExternalId: "c2", lifetimeBudgetMinor: null, campaignBudget: true }] };
+    await run({ kind: "resume_campaign", scopeKey: "own", targets: [{ accountId, campaignExternalId: "c2" }], reason: "Promo goes live" });
+
+    expect(posts.map((x) => x.path)).toEqual(["/act_ext-1/adsets", "/act_ext-1/adcreatives", "/act_ext-1/ads", "/ad-77", "/as-77", "/c2"]);
+    const [adSet, creative, ad, adOn, adSetOn, campaignOn] = posts as [(typeof posts)[number], (typeof posts)[number], (typeof posts)[number], (typeof posts)[number], (typeof posts)[number], (typeof posts)[number]];
+    expect(adSet.params).toMatchObject({ campaign_id: "c2", optimization_goal: "OFFSITE_CONVERSIONS", billing_event: "IMPRESSIONS", status: "PAUSED", start_time: "2026-10-20T00:00:00" });
+    expect(adSet.params).not.toHaveProperty("lifetime_budget");
+    expect(adSet.params).not.toHaveProperty("daily_budget");
+    expect(adSet.params).not.toHaveProperty("bid_strategy");
+    expect(JSON.parse(adSet.params.promoted_object!)).toEqual({ pixel_id: "2758891631195046", custom_event_type: "SCHEDULE" });
+    expect(JSON.parse(creative.params.creative!).object_story_spec.link_data).toMatchObject({ message: "Book a call before 24 December.", name: "Website 50% off", caption: "partnersinbiz.online", link: "https://example.com/offer", image_hash: "abc123hash" });
+    expect(ad.params).toMatchObject({ adset_id: "as-77", status: "PAUSED" });
+    expect(JSON.parse(ad.params.creative!)).toEqual({ creative_id: "cr-77" });
+    expect([adOn.params.status, adSetOn.params.status, campaignOn.params.status]).toEqual(["ACTIVE", "ACTIVE", "ACTIVE"]);
   });
 });
 

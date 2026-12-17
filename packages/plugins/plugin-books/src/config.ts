@@ -10,6 +10,8 @@ import { KDP_MARKETPLACES, type KdpConnectorConfig, type KdpMarketplace } from "
 
 export interface BooksPluginSettings {
   saved: boolean;
+  /** Kill switch for paid Studio generation from the Books page (PAR-20679). Off until the dogfood passes. */
+  studioGenerateFromBooks: boolean;
   kdp: {
     accountLabel: string;
     defaultMarketplace: KdpMarketplace;
@@ -37,6 +39,12 @@ export function instanceConfigSchema(): JsonSchema {
     description:
       "Configure Amazon KDP connector preferences, optional Keepa/Rainforest BSR tracking keys, and optional Amazon Ads LWA credentials for this company. All API keys and OAuth tokens use Paperclip Secrets.",
     properties: {
+      studioGenerateFromBooks: {
+        type: "boolean",
+        title: "Generate in Studio from Books",
+        description: "Lets people start a paid Studio generation (cover, headshot, logo) from a book or pen name. It uses Studio's monthly credit cap and ledger. Off until it has been tested.",
+        default: false,
+      },
       kdp: {
         type: "object",
         title: "Amazon KDP Publishing",
@@ -163,6 +171,7 @@ export async function loadBooksSettings(ctx: PluginContext, companyId?: string):
   const ads = rec(raw?.amazonAds);
   return {
     saved: raw !== null,
+    studioGenerateFromBooks: raw?.studioGenerateFromBooks === true,
     kdp: {
       accountLabel: str(kdp.accountLabel),
       defaultMarketplace: asMarketplace(kdp.defaultMarketplace, "US"),

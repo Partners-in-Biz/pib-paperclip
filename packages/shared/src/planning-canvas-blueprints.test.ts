@@ -7,15 +7,18 @@ import {
   planningCanvasBlueprint,
   planningCanvasFromBlueprintSchema,
 } from "./planning-canvas-blueprints.js";
+import { PLANNING_CANVAS_PLAYBOOK_IDS } from "./planning-canvas-playbooks.js";
 import { importMarkdownOutline } from "./planning-canvas-import.js";
-import { planningCanvasItemInputSchema, planningCanvasNodeFieldsSchema } from "./validators/planning-canvas.js";
+import { planningCanvasFlowDataSchema, planningCanvasItemInputSchema, planningCanvasNodeFieldsSchema } from "./validators/planning-canvas.js";
 
 const AGENT = "11111111-1111-4111-8111-111111111111";
 
 describe("planning canvas blueprints (PAR-13941, C14)", () => {
-  it("has the seven built-ins, one per id", () => {
+  it("has the eleven blueprints and the nine playbooks, one per id", () => {
     expect(PLANNING_CANVAS_BLUEPRINTS.map((blueprint) => blueprint.id)).toEqual([...PLANNING_CANVAS_BLUEPRINT_IDS]);
-    expect(PLANNING_CANVAS_BLUEPRINT_IDS).toEqual(["sprint_plan", "okr_workshop", "roadmap", "retro", "launch_checklist", "agent_workflow_map", "ninety_day_sprint"]);
+    expect(PLANNING_CANVAS_BLUEPRINT_IDS).toEqual(["sprint_plan", "okr_workshop", "roadmap", "retro", "launch_checklist", "agent_workflow_map", "ninety_day_sprint", "ai_initiative_plan", "technical_solution_design", "ux_research", "org_plan", ...PLANNING_CANVAS_PLAYBOOK_IDS]);
+    expect(PLANNING_CANVAS_BLUEPRINTS.filter((blueprint) => blueprint.category === "blueprint")).toHaveLength(11);
+    expect(PLANNING_CANVAS_BLUEPRINTS.filter((blueprint) => blueprint.category === "playbook").map((blueprint) => blueprint.id)).toEqual([...PLANNING_CANVAS_PLAYBOOK_IDS]);
   });
 
   describe.each(PLANNING_CANVAS_BLUEPRINTS.map((blueprint) => [blueprint.id, blueprint] as const))("%s", (_id, blueprint) => {
@@ -89,6 +92,58 @@ describe("planning canvas blueprints (PAR-13941, C14)", () => {
       const titles = (items: typeof blueprint.items) =>
         items.flatMap((item) => (item.itemType === "node" ? [`${item.kind}:${item.title}`] : []));
       expect(titles(importMarkdownOutline(source))).toEqual(titles(blueprint.items));
+    });
+  });
+
+  it.each(["ai_initiative_plan", "technical_solution_design", "ux_research", "org_plan"] as const)("%s has frames, stickies, a table and stays inside the caps", (id) => {
+    const blueprint = planningCanvasBlueprint(id)!;
+    const kinds = new Set(blueprint.items.flatMap((item) => (item.itemType === "node" ? [item.kind] : [])));
+    for (const kind of ["frame", "sticky", "table"]) expect(kinds.has(kind as never), kind).toBe(true);
+    expect(blueprint.items.length).toBeLessThanOrEqual(200);
+    expect(blueprint.issueKeys.length + 1).toBeLessThanOrEqual(PLANNING_CANVAS_BLUEPRINT_ISSUES_PER_CALL_MAX);
+  });
+
+  describe("AI playbooks (PAR-20557)", () => {
+    const playbooks = PLANNING_CANVAS_BLUEPRINTS.filter((blueprint) => blueprint.category === "playbook");
+
+    it("has nine, titled and described", () => {
+      expect(playbooks).toHaveLength(9);
+      for (const playbook of playbooks) {
+        expect(playbook.title).toMatch(/ playbook$/);
+        expect(playbook.description.length).toBeGreaterThan(20);
+      }
+    });
+
+    describe.each(playbooks.map((playbook) => [playbook.id, playbook] as const))("%s", (_id, playbook) => {
+      const flows = playbook.items.flatMap((item) => (item.itemType === "node" && item.kind === "flow" ? [item] : []));
+      const stepsOf = () => flows.flatMap((flow) => ((flow as { data?: { steps?: string[] } }).data?.steps ?? []));
+
+      it("has framed areas, prompt stickies and exactly one flow of 3 to 8 steps with no agentId", () => {
+        const kinds = playbook.items.flatMap((item) => (item.itemType === "node" ? [item.kind] : []));
+        expect(kinds.filter((kind) => kind === "frame").length).toBeGreaterThanOrEqual(5);
+        expect(kinds.filter((kind) => kind === "sticky").length).toBeGreaterThanOrEqual(15);
+        expect(flows).toHaveLength(1);
+        const data = (flows[0] as { data?: unknown }).data;
+        expect(planningCanvasFlowDataSchema.safeParse(data).success).toBe(true);
+        expect(stepsOf().length).toBeGreaterThanOrEqual(3);
+        expect(stepsOf().length).toBeLessThanOrEqual(8);
+        expect(data).not.toHaveProperty("agentId");
+        expect(playbook.items.length).toBeLessThanOrEqual(200);
+      });
+
+      it("keeps every step to board areas and board writes: no agent id, URL, send, email, publish or pay", () => {
+        for (const step of stepsOf()) {
+          expect(step, step).not.toMatch(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i);
+          expect(step, step).not.toMatch(/https?:|www\.|\.(com|org|io|net|app)\b|@/i);
+          expect(step, step).not.toMatch(/send|e-?mail|publish|pay|purchase|\bbuy\b|invoice/i);
+          expect(step, step).not.toMatch(/\b(slack|jira|figma|notion|google|github|salesforce|hubspot)\b/i);
+        }
+      });
+
+      it("names a real area of its own board in every step but the last", () => {
+        const frames = playbook.items.flatMap((item) => (item.itemType === "node" && item.kind === "frame" ? [item.title] : []));
+        for (const step of stepsOf()) expect(frames.some((frame) => step.includes(`"${frame}"`)), step).toBe(true);
+      });
     });
   });
 

@@ -132,7 +132,8 @@ describe.skipIf(!available)("the per-campaign cap", () => {
       expect(await executeProposal(w.rt(), agent, { proposalId: pause.id, approvalId: pause.approvalId })).toMatchObject({ status: "executed" });
       const resume = await approved(w, RESUME(accountId));
       expect(await executeProposal(w.rt(), agent, { proposalId: resume.id, approvalId: resume.approvalId })).toMatchObject({ status: "executed" });
-      expect(w.mock.writes.map((x) => [x.op, x.campaignExternalId])).toEqual([["status", "c1"], ["status", "c2"]]);
+      // A resume switches the campaign's paused children on before the campaign itself (PAR-20655).
+      expect(w.mock.writes.map((x) => [x.op, x.campaignExternalId])).toEqual([["status", "c1"], ["activate_children", "c2"], ["status", "c2"]]);
     });
   });
 });

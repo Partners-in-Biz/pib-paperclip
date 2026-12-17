@@ -169,6 +169,7 @@ export function ToolRail({ c }: { c: CanvasController }) {
           { kind: "markdown", icon: FileText, label: "Add markdown / Mermaid" },
           { kind: "kanban", icon: Columns3, label: "Add kanban from issues" },
           { kind: "timeline", icon: CalendarRange, label: "Add timeline from issues" },
+          { kind: "flow", icon: Workflow, label: "Add flow" },
         ] as const
       ).map(({ kind, icon: Icon, label }) => (
         <button

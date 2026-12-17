@@ -1393,6 +1393,87 @@ describe("issue execution policy transitions", () => {
       });
     });
 
+    it.each([
+      ["completes when the author is the only later reviewer", 1],
+      ["moves past the author's stage to the next independent reviewer", 2],
+    ] as const)("approval %s", (_label, laterStages) => {
+      const agentStage = (type: "review" | "approval", agentId: string) => ({ type, participants: [{ type: "agent" as const, agentId }] });
+      const policy = normalizeIssueExecutionPolicy({
+        stages: [
+          agentStage("review", qaAgentId),
+          agentStage("review", coderAgentId),
+          ...(laterStages === 2 ? [agentStage("review", ctoAgentId)] : []),
+        ],
+      })!;
+      const [first, authorOnly, last] = policy.stages;
+      const result = applyIssueExecutionPolicyTransition({
+        issue: {
+          status: "in_review",
+          assigneeAgentId: qaAgentId,
+          assigneeUserId: null,
+          executionPolicy: policy,
+          executionState: {
+            status: "pending",
+            currentStageId: first!.id,
+            currentStageIndex: 0,
+            currentStageType: "review",
+            currentParticipant: { type: "agent", agentId: qaAgentId },
+            returnAssignee: { type: "agent", agentId: coderAgentId },
+            completedStageIds: [],
+            lastDecisionId: null,
+            lastDecisionOutcome: null,
+          },
+        },
+        policy,
+        requestedStatus: "done",
+        requestedAssigneePatch: {},
+        actor: { agentId: qaAgentId },
+        commentBody: "QA pass",
+      });
+
+      expect(result.decision).toMatchObject({ stageId: first!.id, outcome: "approved" });
+      expect(result.patch.executionState).toMatchObject({
+        status: laterStages === 1 ? "completed" : "pending",
+        currentStageId: last?.id ?? null,
+        completedStageIds: [first!.id, authorOnly!.id],
+        lastDecisionOutcome: "approved",
+      });
+      expect(result.patch.assigneeAgentId).toBe(laterStages === 1 ? undefined : ctoAgentId);
+    });
+
+    it("still refuses approval when the author is the only approver of a later approval stage", () => {
+      const policy = normalizeIssueExecutionPolicy({
+        stages: [
+          { type: "review", participants: [{ type: "agent", agentId: qaAgentId }] },
+          { type: "approval", participants: [{ type: "agent", agentId: coderAgentId }] },
+        ],
+      })!;
+      expect(() => applyIssueExecutionPolicyTransition({
+        issue: {
+          status: "in_review",
+          assigneeAgentId: qaAgentId,
+          assigneeUserId: null,
+          executionPolicy: policy,
+          executionState: {
+            status: "pending",
+            currentStageId: policy.stages[0]!.id,
+            currentStageIndex: 0,
+            currentStageType: "review",
+            currentParticipant: { type: "agent", agentId: qaAgentId },
+            returnAssignee: { type: "agent", agentId: coderAgentId },
+            completedStageIds: [],
+            lastDecisionId: null,
+            lastDecisionOutcome: null,
+          },
+        },
+        policy,
+        requestedStatus: "done",
+        requestedAssigneePatch: {},
+        actor: { agentId: qaAgentId },
+        commentBody: "QA pass",
+      })).toThrow("No eligible approval participant is configured for this issue");
+    });
+
     it("final-stage changes requested still returns to the executor", () => {
       const policy = threeStagePolicy();
       const approvalStageId = policy.stages[2].id;
