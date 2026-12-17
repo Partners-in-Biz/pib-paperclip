@@ -60,6 +60,7 @@ export * from "./drive.js";
 export * from "./drive-transfer.js";
 export * from "./drive-read.js";
 export * from "./brand-kit.js";
+export * from "./studio-bridge.js";
 export * from "./monthly-focus.js";
 export * from "./brand-extract.js";
 export * from "./preferences.js";

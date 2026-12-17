@@ -36,6 +36,7 @@ import { saveAssetToDrive } from "./drive.js";
 import { getTransfer } from "./drive-jobs.js";
 import { importFromDrive, driveThumbs, listDriveFiles } from "./drive-import.js";
 import { registerBrandKitReplies, registerDriveReadReplies } from "@partnersinbiz/pib-plugin-kit";
+import { registerStudioBridge } from "./bridge-route.js";
 import { brandKitFor } from "./brand-kit.js";
 import { deleteTemplate, listSavedTemplates, saveTemplate } from "./prompt-template-store.js";
 import { deleteCanvasTemplate, listCanvasTemplates, saveCanvasTemplate } from "./canvas-template-store.js";
@@ -472,6 +473,8 @@ const plugin = definePlugin({
 
     // The picked client's brand kit from the CRM (PAR-8134). Shown on the card; a person adds it to the prompt.
     registerBrandKitReplies(ctx);
+    // Books' page reads the library for one person over the event bus (PAR-20678, bridge-route.ts).
+    registerStudioBridge(ctx);
     action("brand-kit", async (params, context) => {
       const me = await person(context);
       const requested = scopeInput({ client: objectParams(params).client ?? null });
