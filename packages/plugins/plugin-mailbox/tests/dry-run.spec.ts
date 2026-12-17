@@ -96,6 +96,18 @@ describe("dry run (S10): a canary company sends nothing, another company takes i
     expect(dryRunOutbox(CANARY).sent[0]!.email.from).toBe("nobody@canary.co.za");
   });
 
+  it("fails closed: when the setting cannot be read the send waits for the retry, nothing goes out", async () => {
+    const { env, host, gmail, store } = setup();
+    const get = host.ctx.state.get.bind(host.ctx.state);
+    vi.spyOn(host.ctx.state, "get").mockImplementation(async (key) => {
+      if ((key as { namespace?: string }).namespace === "mailbox-dry-run") throw new Error("state down");
+      return get(key);
+    });
+    expect(await handleSendRequested(env, event(CO, request("campaigns:step:b2")))).toBeNull();
+    expect(gmail.sent).toHaveLength(0);
+    expect(store.sends.get("campaigns:step:b2")?.status).not.toBe("sent");
+  });
+
   it("is off by default and when the stored value is not a dry-run setting", async () => {
     const { host } = setup();
     expect(await readDryRun(host.ctx, CANARY)).toEqual({ dryRun: false, at: null, by: null });
