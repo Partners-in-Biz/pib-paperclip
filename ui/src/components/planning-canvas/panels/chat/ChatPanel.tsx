@@ -18,6 +18,7 @@ import {
   SUMMARISE_INSTRUCTION,
   withFormatPrefix,
 } from "@/components/planning-canvas/panels/chat/CreateChips";
+import { BOARD_TO_DOC_INSTRUCTION, DocActions } from "@/components/planning-canvas/panels/chat/DocActions";
 import type { PlanningCanvasSidekickFormat } from "@paperclipai/shared";
 import { personalRefusalIn } from "@/components/planning-canvas/nodes/source-errors";
 import { useBoardChat } from "@/components/planning-canvas/panels/chat/useBoardChat";
@@ -66,6 +67,7 @@ export function ChatPanel({ c }: { c: CanvasController }) {
   }, [lastId, running, open]);
 
   const stickyKeys = c.selectedNodeIds.filter((k) => nodeById.get(k)?.kind === "sticky");
+  const markdownKeys = c.selectedNodeIds.filter((k) => c.opStore?.typedMeta?.get(k)?.kind === "markdown");
   // The server caps the keys of one message; a larger selection is cut, not refused.
   const contextKeys = (keys: string[]) => keys.slice(0, 50);
 
@@ -126,6 +128,14 @@ export function ChatPanel({ c }: { c: CanvasController }) {
     void chat.send(instruction, { itemKeys: contextKeys(stickyKeys) }, undefined, liveSidekickId);
   };
 
+  // Doc actions (PAR-19778): one message each. Board to doc names the frame when one is a chip, else the whole board.
+  const sendBoardToDoc = () =>
+    void chat.send(BOARD_TO_DOC_INSTRUCTION, liveFrameKey ? { itemKeys: [], frameKey: liveFrameKey } : undefined, undefined, liveSidekickId);
+  const sendDocWrite = (instruction: string) => {
+    if (markdownKeys.length === 0) return;
+    void chat.send(instruction, { itemKeys: contextKeys(markdownKeys) }, undefined, liveSidekickId);
+  };
+
   // Upload a document: 13a's uploader, the file node goes on the board, its key rides as context (no new chat field).
   const handleUpload = async (file: File) => {
     setUploadError(null);
@@ -161,6 +171,13 @@ export function ChatPanel({ c }: { c: CanvasController }) {
         stickyCount={stickyKeys.length}
         onCluster={() => sendFixed(CLUSTER_INSTRUCTION)}
         onSummarise={() => sendFixed(SUMMARISE_INSTRUCTION)}
+      />
+      <DocActions
+        disabled={chat.off || !agentId || chat.sending}
+        markdownCount={markdownKeys.length}
+        frameSelected={Boolean(liveFrameKey)}
+        onBoardToDoc={sendBoardToDoc}
+        onWrite={sendDocWrite}
       />
       {chipsList}
     </>

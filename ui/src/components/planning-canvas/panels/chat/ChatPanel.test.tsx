@@ -64,6 +64,7 @@ const nodeById = new Map([
   ["n1", { id: "n1", kind: "sticky", title: "Secret sticky text" }],
   ["n2", { id: "n2", kind: "sticky", title: "Second" }],
   ["f1", { id: "f1", kind: "frame", title: "Frame one" }],
+  ["m1", { id: "m1", kind: "markdown", title: "Doc one" }],
 ]);
 function controller(memberAccess: string, chatAsk: unknown = null, selectedNodeIds: string[] = []): CanvasController {
   return {
@@ -73,6 +74,7 @@ function controller(memberAccess: string, chatAsk: unknown = null, selectedNodeI
     selectedCompanyId: "c1",
     agents,
     nodeById,
+    opStore: { typedMeta: new Map([["m1", { kind: "markdown", data: { markdown: "x" } }]]) },
     chatAsk,
     activeBoard: { id: "b1", scope: "project", memberAccess },
   } as unknown as CanvasController;
@@ -189,6 +191,35 @@ describe("ChatPanel", () => {
     expect(payload.body).toContain("Cluster the selected stickies");
     expect(payload.context).toEqual({ itemKeys: ["n1", "n2"] });
     expect(JSON.stringify(payload)).not.toContain("Secret sticky text");
+  });
+
+  it("doc actions send one message each: rewrite, translate to Afrikaans, board to doc", async () => {
+    sendChat.mockResolvedValue({ threadIssueId: "t1" });
+    await mount("edit", null, ["m1", "n1"]);
+    await pickAndType("");
+    await settle();
+    await act(async () => { chip("Rewrite").click(); chip("Rewrite").click(); });
+    expect(sendChat).toHaveBeenCalledTimes(1);
+    expect(sendChat.mock.calls[0]![2].body).toContain("Rewrite the selected markdown");
+    expect(sendChat.mock.calls[0]![2].context).toEqual({ itemKeys: ["m1"] });
+    const tr = container.querySelector('select[aria-label="Translate"]') as HTMLSelectElement;
+    await act(async () => { tr.value = "Afrikaans"; tr.dispatchEvent(new Event("change", { bubbles: true })); });
+    expect(sendChat).toHaveBeenCalledTimes(2);
+    expect(sendChat.mock.calls[1]![2].body).toContain("Translate the selected markdown nodes to Afrikaans");
+    await act(async () => { chip("Board to doc").click(); });
+    expect(sendChat).toHaveBeenCalledTimes(3);
+    expect(sendChat.mock.calls[2]![2].body).toContain("one markdown node");
+  });
+
+  it("rewrite is off without a markdown selection; view access gets no doc actions", async () => {
+    await mount("edit", null, ["n1"]);
+    await pickAndType("");
+    await settle();
+    expect(chip("Rewrite").disabled).toBe(true);
+    act(() => root.unmount());
+    root = createRoot(container);
+    await mount("view");
+    expect(container.querySelector('[data-testid="canvas-doc-actions"]')).toBeNull();
   });
 
   it("an upload adds the file key as a context chip and shows a refusal", async () => {
