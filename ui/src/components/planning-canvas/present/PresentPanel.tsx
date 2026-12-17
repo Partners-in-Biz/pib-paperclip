@@ -25,6 +25,7 @@ export function PresentPanel({ c }: { c: CanvasController }) {
           >
             <NodesLayer
               nodes={shown}
+              allNodes={nodes}
               selectedNodeIds={[]}
               editingNodeId={null}
               connectFromId={null}

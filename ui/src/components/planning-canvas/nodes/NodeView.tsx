@@ -204,12 +204,12 @@ type NodesLayerProps = Pick<CanvasController, "selectedNodeIds" | "editingNodeId
   typedMeta: CanvasController["opStore"]["typedMeta"];
   lowDetail: boolean;
   /** Every node on the board (not just the culled ones), for "made from". */
-  allNodes?: CanvasNode[];
+  allNodes: CanvasNode[];
 };
 
 /** Memoized: a pan that keeps the same culled set re-renders nothing here. */
 export const NodesLayer = memo(function NodesLayer({ nodes, selectedNodeIds, editingNodeId, connectFromId, notesById, linkMeta, typedMeta, lowDetail, allNodes }: NodesLayerProps) {
-  const indexed = allNodes ?? nodes;
+  const indexed = allNodes;
   const built = useMemo(() => buildMadeFromIndex(indexed, linkMeta), [indexed, linkMeta]);
   // Keep one identity while the links are unchanged, so a drag does not re-render every card.
   const stable = useRef(built);

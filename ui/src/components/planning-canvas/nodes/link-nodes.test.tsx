@@ -31,6 +31,7 @@ function render(metas: Array<[string, NodeLinkMeta]>, refs: CanvasRefMap, kind =
         <CanvasRefsContext.Provider value={refs}>
           <NodesLayer
             nodes={c.sortedNodes as never}
+            allNodes={c.sortedNodes as never}
             selectedNodeIds={c.selectedNodeIds}
             editingNodeId={c.editingNodeId}
             connectFromId={c.connectFromId}
