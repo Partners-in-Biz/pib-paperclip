@@ -29,6 +29,7 @@ import { dailyCap, utcDay } from "./esp/warmup.js";
 import type { DomainCheckRow } from "./gmail/types.js";
 import { TRIAGE_PURPOSE } from "./gmail/triage.js";
 import { PLUGIN_ID } from "./namespace.js";
+import { DRY_RUN_PROVIDER } from "./dry-run.js";
 import { knownCompanies } from "./setup-status.js";
 
 /** A connected account with no sync for longer than this is bad on the Cockpit. */
@@ -349,8 +350,9 @@ export async function espHealth(ctx: PluginContext, companyId: string, store: Pi
     });
   } else {
     // Sends went through the provider but no delivery event has come back: the webhook is not reaching the Mailbox.
+    // A dry-run send (provider `mock`) never left, so no event can come back for it: not counted.
     const rows = await ctx.db.query<{ sent: string; events: string }>(
-      `SELECT (SELECT count(*) FROM ${t(ctx, "send_requests")} WHERE company_id = $1 AND provider IS NOT NULL AND status = 'sent' AND sent_at >= now() - interval '3 days' AND sent_at < now() - interval '1 hour')::text AS sent,
+      `SELECT (SELECT count(*) FROM ${t(ctx, "send_requests")} WHERE company_id = $1 AND provider IS NOT NULL AND provider <> '${DRY_RUN_PROVIDER}' AND status = 'sent' AND sent_at >= now() - interval '3 days' AND sent_at < now() - interval '1 hour')::text AS sent,
               (SELECT count(*) FROM ${t(ctx, "esp_events")} WHERE company_id = $1 AND received_at >= now() - interval '3 days')::text AS events`,
       [companyId],
     );
