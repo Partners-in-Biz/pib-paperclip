@@ -75,7 +75,7 @@ describe("blueprints", () => {
     });
   const button = (label: string) => [...document.body.querySelectorAll("button")].find((b) => b.textContent?.trim().startsWith(label))!;
 
-  it("lists the eleven blueprints plus the saved templates in one gallery", async () => {
+  it("lists the blueprints and playbooks plus the saved templates in one gallery", async () => {
     await mountDialog();
     expect(radios()).toHaveLength(PLANNING_CANVAS_BLUEPRINTS.length + TEMPLATES.length);
     expect(radios().some((t) => t.includes("Weekly retro") && t.includes("Mine"))).toBe(true);
@@ -88,13 +88,14 @@ describe("blueprints", () => {
     expect(radios()).toHaveLength(11);
     expect(radios().some((t) => t.includes("UX research"))).toBe(true);
     await act(async () => button("Playbooks").click());
-    expect(radios()).toHaveLength(0);
+    expect(radios()).toHaveLength(9);
+    expect(radios().some((t) => t.includes("Brand campaign playbook"))).toBe(true);
     await act(async () => button("Templates").click());
     expect(radios()).toHaveLength(TEMPLATES.length);
     expect(radios().some((t) => t.includes("Weekly retro"))).toBe(true);
     expect(radios().some((t) => t.includes("Client onboarding"))).toBe(true);
     await act(async () => button("All").click());
-    expect(radios()).toHaveLength(11 + TEMPLATES.length);
+    expect(radios()).toHaveLength(20 + TEMPLATES.length);
   });
 
   it("searches name, description and tags, and says when nothing matches", async () => {
@@ -175,11 +176,11 @@ describe("blueprints", () => {
   it("hides Fill with AI when there is no agent to pick", async () => {
     await mountDialog({ agents: [{ id: agentId, name: "Gone", status: "terminated" }] });
     expect(document.body.querySelector("#gallery-fill-prompt")).toBeNull();
-    expect(radios()).toHaveLength(13);
+    expect(radios()).toHaveLength(22);
   });
 
-  it("lays out all eleven built-ins", () => {
-    expect(PLANNING_CANVAS_BLUEPRINTS).toHaveLength(11);
+  it("lays out all twenty built-ins", () => {
+    expect(PLANNING_CANVAS_BLUEPRINTS).toHaveLength(20);
     for (const bp of PLANNING_CANVAS_BLUEPRINTS) {
       const layout = blueprintLayout(bp);
       expect(layout.width).toBeGreaterThan(0);
