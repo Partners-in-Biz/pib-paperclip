@@ -10,6 +10,7 @@ import { agentFacingSummary, COMPANY_SKILL_DESCRIPTION, COMPANY_SKILL_KEY, COMPA
 import { PLUGIN_KEY, SKILL_KEYS, SKILL_SLUGS } from "./constants.js";
 import { OPS_TOOL_NAMES } from "./ops-tool-declarations.js";
 import { PAPER_TOOL_NAMES } from "./paper-tool-declarations.js";
+import { RESEARCHER_DESCRIPTION, RESEARCHER_SKILL_BODY } from "./researcher-skill.js";
 import { ACCEPTANCE_DESCRIPTION, ACCEPTANCE_FILES, ACCEPTANCE_SKILL_BODY } from "./acceptance-skill.js";
 import { CODE_REVIEW_REFERENCE, CODE_REVIEW_REFERENCE_PATH, CREATIVE_BAR_PATH, CREATIVE_BAR_REFERENCE, EVIDENCE_REFERENCE, EVIDENCE_REFERENCE_PATH, OPERATOR_FILES, OPERATOR_REFERENCE_PATHS, OWNER_CHECKS_REFERENCE, OWNER_CHECKS_REFERENCE_PATH } from "./skill-references.js";
 import { SCREENSHOT_REFERENCE, SCREENSHOT_REFERENCE_PATH } from "./screenshots.js";
@@ -60,7 +61,7 @@ The Cockpit plugin (\`${PLUGIN_KEY}\`) collects what every plugin reports each h
 
 \`href\` links lack the company prefix: in comments write \`/<prefix>/issues/<prefix>-12\` (prefix: the brief's \`company.prefix\`).
 
-Everything else goes through the Paperclip API (the \`paperclip\` skill): read issues and comments, create issues, assign, comment, change status, wake agents.
+Everything else goes through the Paperclip API (the \`paperclip\` skill): issues, comments, assignment, status, wake-ups.
 
 ## Who owns what
 
@@ -72,7 +73,7 @@ ${routingMap()}
 
 1. **Read.** Call ${T(TOOL_NAMES.brief)}: \`health\`, \`waiting\`, \`asks\`, \`stuckFlows\`, \`unassigned\`, \`team\`, \`agents\`, \`improvements\`, \`repairs\`, \`goals\`, \`kpis\`. When \`degraded\` lists sections that timed out, those lists are incomplete; check the tools separately for what you can read now.
 2. **Health first.** For every \`bad\` check, then every \`warn\`: follow its \`fix\`. If an agent owns the broken thing, open or reuse an issue for that agent with the check, the detail and the link, and wake it. If only a person can fix it (a key, a login, a setting, money), it goes on the brief once, with the link. How to act on each kind of check: \`${OPERATOR_REFERENCE_PATHS.health}\`; finished code with no proof, outward approvals the Reviewer never saw, failing acceptance journeys and skill evals: \`${OPERATOR_REFERENCE_PATHS.quality}\`; the Skill Coach loop: \`${OPERATOR_REFERENCE_PATHS.coach}\`. A plugin bug goes to the owner with ${T(TOOL_NAMES.askOwner)}, never to a retry. The **System health** issue is kept up to date for you (warnings join it after a day). Comment on it with what you did; it closes itself when all is ok (closing it yourself reopens it).
-3. **Check the team: routines on, roles staffed (Setup → Team), asks answered.** Every role in **Who owns what** that the company uses has a working agent (\`team\`, and health's Operator, Reviewer and role checks): missing or paused, the owner fixes it in Setup → Team, so put it on the brief with \`/<prefix>/setup?section=team\`. Each module's routines are on (setup items and checks say when one is off). \`asks\` are the questions agents put to the owner, oldest first on the brief; answer one yourself from context in a comment and hand the issue back to the agent that asked, which closes it.
+3. **Check the team: routines on, roles staffed (Setup → Team), asks answered.** Every role in **Who owns what** that the company uses has a working agent (\`team\`, and health's Operator, Reviewer and role checks): missing or paused, the owner fixes it in Setup → Team, so put it on the brief with \`/<prefix>/setup?section=team\`. Module routines are on (checks say when one is off). \`asks\` are the questions agents put to the owner, oldest first on the brief; answer one yourself from context in a comment and hand the issue back to the agent that asked, which closes it.
 4. **Route unassigned work.** Each item in \`unassigned\` is an open issue nobody holds: assign it to the agent in the role that owns the work (Who owns what) and wake it, or close it as a duplicate. Never leave work unassigned.
 5. **Unblock agents.** Health lists issues **blocked with no way out** for over a day and issues **in progress with nobody working on them**. For chain_idle, orphan_blocker: \`${OPERATOR_REFERENCE_PATHS.stalls}\`. Read the thread first: answer is often there. Then give every blocked issue a way out: \`PATCH /api/issues/{id}\` with \`blockedByIssueIds\`, \`unblockDescriptor\`, or ${T(TOOL_NAMES.askOwner)}; idle in-progress: comment what to do next or reassign; answer it yourself when possible; save lasting knowledge with ${T(MEMORY_TOOLS.add)}. Put \`company-brief\` → \`blockedUncovered\` in the daily brief as one line (\"Blocked with nobody working it: N, yesterday M\"), where M is the figure in your previous daily brief comment (this week's Daily brief issue, or last week's on a Monday); write \"first reading\" if there is none, never guess; the goal is 0. A blocked issue whose only blocker sits in backlog, has no assignee or is itself blocked with no way out is not covered: fix the blocker.
 6. **Stuck in the flows.** \`stuckFlows\` lists the 5 stages of the company graph where work is stuck, worst first. Waiting on an agent: wake it, or hand it to the role that owns it. Waiting on a person: it goes on the brief. Waiting on a customer: the Account Manager follows up.
@@ -313,6 +314,13 @@ export const SKILLS: PluginManagedSkillDeclaration[] = [
     description: ACCEPTANCE_DESCRIPTION,
     markdown: withFrontmatter({ name: SKILL_SLUGS.acceptance, description: ACCEPTANCE_DESCRIPTION }, ACCEPTANCE_SKILL_BODY),
     files: ACCEPTANCE_FILES,
+  },
+  {
+    skillKey: SKILL_KEYS.researcher,
+    displayName: "Researcher",
+    slug: SKILL_SLUGS.researcher,
+    description: RESEARCHER_DESCRIPTION,
+    markdown: withFrontmatter({ name: SKILL_SLUGS.researcher, description: RESEARCHER_DESCRIPTION }, RESEARCHER_SKILL_BODY),
   },
   {
     skillKey: SKILL_KEYS.decisions,
