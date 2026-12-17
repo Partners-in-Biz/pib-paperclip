@@ -29,6 +29,8 @@ export const QUERY_TABLE_COLUMNS: PlanningCanvasTableData["columns"] = [
   { id: "priority", name: "Priority", type: "text" },
 ];
 
+export const QUERY_TABLE_COLUMN_IDS: ReadonlySet<string> = new Set(QUERY_TABLE_COLUMNS.map((column) => column.id));
+
 /** The `kind` and `data` of one update op that shows the same query as `to`. The query object is passed through untouched. */
 export function switchView(meta: TypedNodeMeta, to: ViewKind): { kind: ViewKind; data: ViewData } | null {
   const query = viewQueryOf(meta);
