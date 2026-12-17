@@ -361,14 +361,6 @@ export const pluginsApi = {
   // Plugin configuration endpoints
   // ===========================================================================
 
-  /**
-   * Fetch the current configuration for a plugin.
-   *
-   * Returns the `PluginConfig` record if one exists, or `null` if the plugin
-   * has not yet been configured.
-   *
-   * @param pluginId - UUID of the plugin.
-   */
   getVoiceRunProfile: (pluginId: string, companyId: string) =>
     api.get<VoiceRunProfileState>(`/plugins/${pluginId}/companies/${companyId}/voice-run-profile`),
 
@@ -384,6 +376,14 @@ export const pluginsApi = {
       `/plugins/${pluginId}/companies/${companyId}/voice-run-profile`,
     ),
 
+  /**
+   * Fetch the current configuration for a plugin.
+   *
+   * Returns the `PluginConfig` record if one exists, or `null` if the plugin
+   * has not yet been configured.
+   *
+   * @param pluginId - UUID of the plugin.
+   */
   getConfig: (pluginId: string, companyId: string) =>
     api.get<PluginConfig | null>(`/plugins/${pluginId}/config?companyId=${encodeURIComponent(companyId)}`),
 
