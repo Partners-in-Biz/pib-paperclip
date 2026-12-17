@@ -12,6 +12,12 @@ const uploadAttachment = vi.fn(async (..._a: unknown[]) => ({ id: "att-1", conte
 vi.mock("@/api/planningCanvases", () => ({ planningCanvasesApi: { sendChat: (...a: unknown[]) => sendChat(...a), readActions: async () => ({ actions: [{ tool: "t", name: "T", description: null, application: null }] }) } }));
 vi.mock("@/api/issues", () => ({ issuesApi: { list: vi.fn(async () => []), listComments: vi.fn(async () => []), uploadAttachment: (...a: unknown[]) => uploadAttachment(...a) } }));
 vi.mock("@/api/assets", () => ({ assetsApi: { uploadImage: (...a: unknown[]) => uploadImage(...a) } }));
+vi.mock("@/api/planning-canvas-sidekicks", () => ({
+  planningCanvasSidekicksApi: {
+    list: async () => ({ sidekicks: [{ id: "planner", builtIn: true, name: "Planner", icon: "compass", instruction: "plan", defaultFormat: "timeline", createdAt: null, updatedAt: null }] }),
+  },
+}));
+vi.mock("@/api/access", () => ({ accessApi: { getCurrentBoardAccess: async () => ({ source: "session", isInstanceAdmin: false, memberships: [] }) } }));
 vi.mock("@/api/auth", () => ({ authApi: { getSession: () => new Promise(() => {}) } }));
 vi.mock("@/api/heartbeats", () => ({ heartbeatsApi: { liveRunsForIssue: vi.fn(async () => []), cancel: vi.fn(async () => null) } }));
 vi.mock("@/components/planning-canvas/panels/sharing/useSessionUserId", () => ({ useSessionUserId: () => "u1" }));
@@ -127,6 +133,25 @@ describe("ChatPanel", () => {
     expect(container.querySelector('[data-testid="canvas-connector-picker"]')).not.toBeNull();
     await act(async () => { sendButton().click(); });
     expect(container.querySelector('[data-testid="canvas-connector-picker"]')).toBeNull();
+  });
+
+  it("sends one sidekickId with the message, and none when no sidekick is picked", async () => {
+    sendChat.mockResolvedValue({ threadIssueId: "t1" });
+    await mount("edit");
+    await pickAndType("first");
+    await act(async () => { await new Promise((r) => setTimeout(r, 0)); });
+    await act(async () => { sendButton().click(); });
+    expect(sendChat.mock.calls[0]![2]).not.toHaveProperty("sidekickId");
+    const select = container.querySelector('select[aria-label="Sidekick"]') as HTMLSelectElement;
+    await act(async () => { select.value = "planner"; select.dispatchEvent(new Event("change", { bubbles: true })); });
+    const ta = container.querySelector("textarea")!;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(ta, "second");
+      ta.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await act(async () => { sendButton().click(); });
+    expect(sendChat).toHaveBeenCalledTimes(2);
+    expect(sendChat.mock.calls[1]![2]).toMatchObject({ sidekickId: "planner", body: "second" });
   });
 
   it("comment access is read-only too", async () => {
