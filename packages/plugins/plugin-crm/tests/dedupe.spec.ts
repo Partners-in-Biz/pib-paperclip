@@ -97,6 +97,24 @@ describe("one record per person and company", () => {
     expect(store.contacts!.find((row) => row.id === nia.id)!.tags).toEqual(["spring", "autumn"]);
   });
 
+  it("import keeps the outreach facts (country, entity_type, icp_id) on custom; bad values are left out, never overwritten (PAR-20821)", async () => {
+    const { harness, store } = await boot();
+    const csv = [
+      "name,emails,phones,tags,source,lawful_basis,country,entity_type,icp_id",
+      "Ada,ada@acme.co.za,,,expo sheet,legitimate_interest,gb,Sole_Trader,icp-9",
+      "Kim Kay,kim@kay.test,,,list b,legitimate_interest, za ,company,icp-1",
+      "Lu Lee,lu@lee.test,,,,,South Africa,partnership,",
+    ].join("\n");
+    expect(await harness.performAction("crm.import-contacts", { csv }, { companyId: CO, actor: BOARD })).toEqual({ created: 2, updated: 1 });
+    const by = (email: string) => store.contacts!.find((row) => (row.emails as string[]).includes(email))!;
+    expect(by("kim@kay.test").custom).toEqual({ import_source: "list b", lawful_basis: "legitimate_interest", country: "ZA", entity_type: "company", icp_id: "icp-1" });
+    expect(by("lu@lee.test").custom).toEqual({});
+    expect(by("ada@acme.co.za").custom).toMatchObject({ country: "GB", entity_type: "sole_trader", icp_id: "icp-9" });
+    // A second import fills nothing that is already there.
+    await harness.performAction("crm.import-contacts", { csv: "name,emails,country,icp_id\nKim Kay,kim@kay.test,US,icp-2" }, { companyId: CO, actor: BOARD });
+    expect(by("kim@kay.test").custom).toMatchObject({ country: "ZA", icp_id: "icp-1" });
+  });
+
   it("create-company with a website we have returns that company", async () => {
     const { harness, store } = await boot();
     const byDomain = await tool(harness, "create-company", { name: "Acme Plumbing (Pty) Ltd", domain: "https://www.acme.co.za/" });

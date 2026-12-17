@@ -10,7 +10,7 @@
  * idempotently and keep the newest `updatedAt`.
  */
 import type { PluginContext } from "@paperclipai/plugin-sdk";
-import type { CrmCompanyEvent, CrmContactEvent } from "@partnersinbiz/pib-plugin-kit";
+import type { CrmCompanyEvent, CrmContactEvent, CrmContactOutreach } from "@partnersinbiz/pib-plugin-kit";
 import { asStringList, table } from "./db.js";
 import { sendHandoff } from "./handoffs.js";
 import { managersEvent } from "./managers.js";
@@ -43,6 +43,8 @@ interface ContactEventRow {
   lifecycle: string | null;
   tags: unknown;
   account_ids: unknown;
+  /** The contact's custom fields; the outreach facts travel only when this was selected. */
+  custom?: unknown;
   updated_at: unknown;
 }
 
@@ -85,6 +87,31 @@ export function contactEvent(row: ContactEventRow): CrmContactEvent {
     tags: asStringList(row.tags),
     accountIds: asStringList(row.account_ids),
     updatedAt: iso(row.updated_at),
+    ...("custom" in row ? { outreach: contactOutreach(row.custom) } : {}),
+  };
+}
+
+/**
+ * The facts Campaigns' email gate needs, from the contact's custom fields (PAR-20821). The kit copy cleans them again;
+ * `basisSource` is where the list came from: `import_source` from an import, else `source` from create-contact.
+ */
+export function contactOutreach(custom: unknown): CrmContactOutreach {
+  let c: unknown = custom;
+  if (typeof c === "string") {
+    try {
+      c = JSON.parse(c);
+    } catch {
+      c = null;
+    }
+  }
+  const v = c && typeof c === "object" && !Array.isArray(c) ? (c as Record<string, unknown>) : {};
+  const str = (x: unknown) => (typeof x === "string" && x.trim() ? x.trim() : null);
+  return {
+    country: str(v.country)?.toUpperCase() ?? null,
+    entityType: str(v.entity_type),
+    lawfulBasis: str(v.lawful_basis),
+    basisSource: str(v.import_source) ?? str(v.source),
+    icpId: str(v.icp_id),
   };
 }
 
@@ -134,7 +161,7 @@ export async function emitChanges(
     }
   }
   const contacts = await ctx.db.query<ContactEventRow>(
-    `SELECT c.id, c.name, c.emails, c.phones, c.lifecycle, c.tags, c.updated_at,
+    `SELECT c.id, c.name, c.emails, c.phones, c.lifecycle, c.tags, c.custom, c.updated_at,
             COALESCE(jsonb_agg(l.account_id) FILTER (WHERE l.account_id IS NOT NULL), '[]'::jsonb) AS account_ids
        FROM ${table(ctx, "contacts")} c
        LEFT JOIN ${table(ctx, "contact_companies")} l ON l.contact_id = c.id

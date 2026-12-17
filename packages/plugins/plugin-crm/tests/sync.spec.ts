@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import type { PluginContext } from "@paperclipai/plugin-sdk";
-import { companyEvent, contactEvent, emitChanges } from "../src/sync.js";
+import { companyEvent, contactEvent, contactOutreach, emitChanges } from "../src/sync.js";
 
 const NO_BILLING = { billing_email: null, phone: null, address: null, vat_number: null, registration_number: null };
 
@@ -66,6 +66,17 @@ describe("CRM change events", () => {
     expect(event.emails).toEqual(["jo@acme.test"]);
     expect(event.accountIds).toEqual(["a"]);
     expect(event.tags).toEqual(["vip"]);
+    expect("outreach" in event).toBe(false);
+  });
+
+  it("carries the outreach facts from custom when custom was read (PAR-20821)", () => {
+    const row = { id: "c", name: "Jo", emails: [], phones: [], lifecycle: "lead", tags: [], account_ids: [], updated_at: "2026-12-17T05:00:00Z" };
+    const custom = { country: "za", entity_type: "company", lawful_basis: "legitimate_interest", import_source: "expo sheet", icp_id: "icp-1", other: "x" };
+    expect(contactEvent({ ...row, custom }).outreach).toEqual({ country: "ZA", entityType: "company", lawfulBasis: "legitimate_interest", basisSource: "expo sheet", icpId: "icp-1" });
+    // create-contact keeps the list's origin as custom.source; a JSON string (some drivers) is read too.
+    expect(contactEvent({ ...row, custom: JSON.stringify({ source: "web form" }) }).outreach).toEqual({ country: null, entityType: null, lawfulBasis: null, basisSource: "web form", icpId: null });
+    expect(contactOutreach({})).toEqual({ country: null, entityType: null, lawfulBasis: null, basisSource: null, icpId: null });
+    expect(contactOutreach("not json").country).toBeNull();
   });
 
   it("emits upserts with the company id and a recent-window filter", async () => {

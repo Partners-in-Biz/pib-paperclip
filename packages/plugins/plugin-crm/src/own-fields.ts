@@ -17,7 +17,7 @@ export const OWN_ALLOWED_FIELDS = Object.freeze({
 } as const);
 
 /** The columns an imported CSV may carry for him (others are ignored, as today). */
-export const OWN_IMPORT_COLUMNS = Object.freeze(["name", "emails", "phones", "lifecycle", "tags", "source", "lawful_basis", "companies"]);
+export const OWN_IMPORT_COLUMNS = Object.freeze(["name", "emails", "phones", "lifecycle", "tags", "source", "lawful_basis", "country", "entity_type", "icp_id", "companies"]);
 
 /** Compared without case, spaces, dashes or underscores: `owner_user_id`, `ownerUserId` and `Owner-User-Id` are one key. */
 const squash = (key: string) => key.toLowerCase().replace(/[^a-z0-9]/g, "");
