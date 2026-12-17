@@ -402,6 +402,22 @@ async function applyUpdate(state: BatchState, op: Extract<PlanningCanvasOp, { op
     });
     return { result: { status: "applied", key: op.key, version: next.version, revision: state.revision }, changes: [next] };
   }
+  // A node whose stored fields no longer validate (a shape variant, column type or other value this build
+  // dropped on rollback): a geometry-only update still applies; any content update stays refused below.
+  if (
+    row.itemType === "node" &&
+    setFields.length > 0 &&
+    setFields.every((field) => UNKNOWN_KIND_EDITABLE.has(field)) &&
+    checkFields("node", row.data) !== null
+  ) {
+    const merged = { ...(row.data as unknown as Record<string, unknown>), ...op.set };
+    if (!unknownKindGeometryValid(merged)) return { result: rejected(op.key, "invalid_item") };
+    const next = state.stamp(row, {
+      data: merged as unknown as PlanningCanvasItemFields,
+      zIndex: typeof merged.zIndex === "number" ? merged.zIndex : row.zIndex,
+    });
+    return { result: { status: "applied", key: op.key, version: next.version, revision: state.revision }, changes: [next] };
+  }
   const contentFields = setFields.filter((field) => !GEOMETRY.has(field));
   if (contentFields.length > 0) {
     if (op.baseVersion === undefined) return { result: rejected(op.key, "base_version_required") };

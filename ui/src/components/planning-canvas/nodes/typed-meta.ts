@@ -1,4 +1,4 @@
-import type { PlanningCanvasEmbedData, PlanningCanvasKanbanData, PlanningCanvasMarkdownData, PlanningCanvasTableData, PlanningCanvasTimelineData, PlanningCanvasWebLinkData, PlanningCanvasFileData, PlanningCanvasChartData } from "@paperclipai/shared";
+import type { PlanningCanvasEmbedData, PlanningCanvasKanbanData, PlanningCanvasMarkdownData, PlanningCanvasTableData, PlanningCanvasTimelineData, PlanningCanvasWebLinkData, PlanningCanvasFileData, PlanningCanvasChartData, PlanningCanvasFlowData } from "@paperclipai/shared";
 import type { StoreItem } from "@/components/planning-canvas/store/canvas-op-store";
 import { isKanbanData, isTimelineData } from "@/components/planning-canvas/nodes/issue-board";
 import { isTableData } from "@/components/planning-canvas/store/table-ops";
@@ -16,7 +16,8 @@ export type TypedNodeMeta =
   | { kind: "embed"; data: PlanningCanvasEmbedData }
   | { kind: "weblink"; data: PlanningCanvasWebLinkData }
   | { kind: "file"; data: PlanningCanvasFileData }
-  | { kind: "chart"; data: PlanningCanvasChartData };
+  | { kind: "chart"; data: PlanningCanvasChartData }
+  | { kind: "flow"; data: PlanningCanvasFlowData };
 
 function isEmbedData(data: unknown): data is PlanningCanvasEmbedData {
   const d = data as Partial<PlanningCanvasEmbedData> | null | undefined;
@@ -37,6 +38,10 @@ function isChartData(data: unknown): data is PlanningCanvasChartData {
   return !!d && typeof d.type === "string" && Array.isArray(d.valueColumnIds);
 }
 
+function isFlowData(data: unknown): data is PlanningCanvasFlowData {
+  return Array.isArray((data as Partial<PlanningCanvasFlowData> | null | undefined)?.steps);
+}
+
 export function typedMetaOf(item: StoreItem | undefined | null): TypedNodeMeta | null {
   if (!item || item.itemType !== "node") return null;
   const { kind, data } = item.fields as { kind?: string; data?: unknown };
@@ -50,6 +55,7 @@ export function typedMetaOf(item: StoreItem | undefined | null): TypedNodeMeta |
   if (kind === "weblink" && isWebLinkData(data)) return { kind, data };
   if (kind === "file" && isFileData(data)) return { kind, data };
   if (kind === "chart" && isChartData(data)) return { kind, data };
+  if (kind === "flow" && isFlowData(data)) return { kind, data };
   return null;
 }
 

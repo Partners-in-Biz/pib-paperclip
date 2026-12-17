@@ -115,7 +115,7 @@ type Fields = Record<string, unknown>;
 
 /** Node fields a template keeps. Everything else (`ref`, `links`, `noteId`, `legacyId`, unknown keys) is dropped. */
 const NODE_FIELDS = ["kind", "x", "y", "width", "height", "zIndex", "color", "title", "content", "shape", "data", "slideOrder"] as const;
-const CONNECTOR_FIELDS = ["fromKey", "toKey", "label", "color", "dashed"] as const;
+const CONNECTOR_FIELDS = ["fromKey", "toKey", "label", "color", "dashed", "startEnd", "endEnd"] as const;
 const STROKE_FIELDS = ["points", "color", "width", "highlighter"] as const;
 const GEOMETRY = ["x", "y", "width", "height", "zIndex", "color"] as const;
 /** Kinds whose `ref` points at a host entity: they become a text card. */
@@ -174,10 +174,18 @@ function stripNode(raw: Fields, tableKeys: Map<string, string>): Fields {
     case "kanban":
     case "timeline":
       return data ? { ...node, data: { ...data, source: bareIssueQuery(record(data.source)) } } : node;
+    case "flow":
+      if (data) {
+        const { agentId: _agentId, ...rest } = data;
+        return { ...node, data: rest };
+      }
+      return node;
     case "table":
-      if (data && data.source !== undefined) {
-        const { source: _source, ...rest } = data;
-        return { ...node, data: { ...rest, rows: [] } };
+      if (data && (data.source !== undefined || data.query !== undefined)) {
+        const { source: _source, query, ...rest } = data;
+        const next: Fields = { ...rest, rows: [] };
+        if (query !== undefined) next.query = bareIssueQuery(record(query));
+        return { ...node, data: next };
       }
       return node;
     case "weblink":

@@ -37,4 +37,36 @@ describe("planningCanvasTemplateSnapshot", () => {
     expect(first).toEqual([{ itemType: "node", key: "k0", ...geo, kind: "text", title: "Issue", content: "" }]);
     expect(second).toEqual([{ ...first[0], key: "n0" }]);
   });
+
+  it("keeps a flow's title and steps without its agent, and strips a query-bound table", () => {
+    const uuid = "11111111-1111-4111-8111-111111111111";
+    const out = planningCanvasTemplateSnapshot(
+      [
+        { itemKey: "f", itemType: "node", data: { ...geo, kind: "flow", title: "Flow", content: "", data: { title: "Weekly", agentId: uuid, steps: ["a", "b"] } } },
+        {
+          itemKey: "t",
+          itemType: "node",
+          data: {
+            ...geo,
+            kind: "table",
+            title: "Issues",
+            content: "",
+            data: {
+              columns: [{ id: "c1", name: "A", type: "text" }],
+              rows: [{ id: "r1", issueId: uuid, cells: { c1: "x" } }],
+              query: { kind: "issues", filter: { projectId: uuid, status: ["todo"] }, limit: 20 },
+            },
+          },
+        },
+      ],
+      { newKey: keys() },
+    );
+    expect(out[0]).toMatchObject({ kind: "flow", data: { title: "Weekly", steps: ["a", "b"] } });
+    expect((out[0] as unknown as { data: Record<string, unknown> }).data).not.toHaveProperty("agentId");
+    expect(out[1]).toMatchObject({
+      kind: "table",
+      data: { rows: [], query: { kind: "issues", filter: { status: ["todo"] }, limit: 20 } },
+    });
+    for (const item of out) expect(planningCanvasItemInputSchema.safeParse(item).success).toBe(true);
+  });
 });

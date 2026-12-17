@@ -39,6 +39,7 @@ const typedPayload: Partial<Record<PlanningCanvasNodeKind, Record<string, unknow
   weblink: { data: { url: "https://example.com/page" } },
   file: { data: { assetId: UUID, name: "plan.pdf", mime: "application/pdf", size: 1024 } },
   chart: { data: { type: "bar", tableKey: "table_1", labelColumnId: "c1", valueColumnIds: ["c2"] } },
+  flow: { data: { title: "Weekly", steps: ["Collect", "Report"] } },
   markdown: { data: { markdown: "# Plan\n\n```mermaid\nflowchart TD\nA-->B\n```" } },
 };
 
@@ -330,5 +331,58 @@ describe("file, chart and slideOrder (wave 2 / 0)", () => {
     const parsedFrame = planningCanvasItemInputSchema.safeParse(frame);
     expect(parsedFrame.success && JSON.stringify(parsedFrame.data)).toBe(JSON.stringify(frame));
     expect(parsedFrame.success && "slideOrder" in parsedFrame.data).toBe(false);
+  });
+
+  describe("wave 3 seam (PAR-20549)", () => {
+    const tableItem = (data: Record<string, unknown>) => nodeItem("table", { data });
+    const cols = [{ id: "c1", name: "A", type: "number" }, { id: "c2", name: "W", type: "number" }];
+
+    it("table query and connector source are exclusive", () => {
+      const source = { kind: "issues", filter: {}, limit: 10 };
+      expect(planningCanvasItemInputSchema.safeParse(tableItem({ columns: cols, rows: [], query: issueQuery })).success).toBe(true);
+      expect(planningCanvasItemInputSchema.safeParse(tableItem({ columns: cols, rows: [], query: issueQuery, source })).success).toBe(false);
+    });
+
+    it("a row may carry issueId", () => {
+      const rows = [{ id: "r1", issueId: UUID, cells: { c1: 1 } }];
+      expect(planningCanvasItemInputSchema.safeParse(tableItem({ columns: cols, rows, query: issueQuery })).success).toBe(true);
+    });
+
+    it("computed columns: valid, missing column, bad arg count, weight rules", () => {
+      const ok = (computed: Record<string, unknown>) =>
+        planningCanvasItemInputSchema.safeParse(tableItem({ columns: [...cols, { id: "c3", name: "T", type: "computed", computed }], rows: [] })).success;
+      expect(ok({ fn: "sum", args: ["c1", "c2"] })).toBe(true);
+      expect(ok({ fn: "weighted_sum", args: ["c1"], weightColumnId: "c2" })).toBe(true);
+      expect(ok({ fn: "sum", args: ["missing"] })).toBe(false);
+      expect(ok({ fn: "weighted_sum", args: ["c1"], weightColumnId: "missing" })).toBe(false);
+      expect(ok({ fn: "weighted_sum", args: ["c1"] })).toBe(false);
+      expect(ok({ fn: "sum", args: [] })).toBe(false);
+      expect(ok({ fn: "sum", args: ["c1", "c1", "c1", "c1", "c1"] })).toBe(false);
+      expect(ok({ fn: "sum", args: ["c3"] })).toBe(false);
+      expect(ok({ fn: "expr", args: ["c1"] })).toBe(false);
+      const noSpec = { columns: [...cols, { id: "c3", name: "T", type: "computed" }], rows: [] };
+      expect(planningCanvasItemInputSchema.safeParse(tableItem(noSpec)).success).toBe(false);
+    });
+
+    it("flow steps: 1-20, each at most 2000 chars", () => {
+      const flow = (data: Record<string, unknown>) => planningCanvasItemInputSchema.safeParse(nodeItem("flow", { data })).success;
+      expect(flow({ steps: ["a"] })).toBe(true);
+      expect(flow({ steps: [] })).toBe(false);
+      expect(flow({ steps: Array.from({ length: 21 }, () => "a") })).toBe(false);
+      expect(flow({ steps: Array.from({ length: 20 }, () => "a") })).toBe(true);
+      expect(flow({ steps: ["a".repeat(2001)] })).toBe(false);
+      expect(flow({ steps: ["a".repeat(2000)] })).toBe(true);
+      expect(flow({ agentId: "nope", steps: ["a"] })).toBe(false);
+    });
+
+    it("new shape variants and connector ends parse; unknown ones do not", () => {
+      for (const shape of ["parallelogram", "bpmn_pool", "uml_note", "erd_attribute"]) {
+        expect(planningCanvasItemInputSchema.safeParse(nodeItem("shape", { shape })).success).toBe(true);
+      }
+      expect(planningCanvasItemInputSchema.safeParse(nodeItem("shape", { shape: "bpmn_nope" })).success).toBe(false);
+      const connector = (extra: Record<string, unknown>) => planningCanvasItemInputSchema.safeParse({ itemType: "connector", key: "c", fromKey: "a", toKey: "b", ...extra }).success;
+      expect(connector({ startEnd: "crow_one_many", endEnd: "diamond_filled" })).toBe(true);
+      expect(connector({ endEnd: "square" })).toBe(false);
+    });
   });
 });
