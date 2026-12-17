@@ -1,10 +1,12 @@
 import { z } from "zod";
-import type { CanvasNodeColor, CanvasShapeVariant, PlanningCanvasItemInput, PlanningCanvasTableColumnType } from "./types/planning-canvas.js";
+import { column, edge, keysOf, node } from "./planning-canvas-blueprint-kit.js";
+import { PLANNING_CANVAS_PLAYBOOKS, PLANNING_CANVAS_PLAYBOOK_IDS } from "./planning-canvas-playbooks.js";
+import type { PlanningCanvasItemInput, PlanningCanvasTableColumnType } from "./types/planning-canvas.js";
 import { planningCanvasItemKeySchema } from "./validators/planning-canvas.js";
 
 /**
- * Planning Canvas blueprints (plan PAR-13925 G, J.4, Q11; C14). Seven built-in
- * boards. Applying one (`POST /companies/:companyId/planning-canvases/from-blueprint`)
+ * Planning Canvas blueprints (plan PAR-13925 G, J.4, Q11; C14). Built-in
+ * boards (the nine AI playbooks live in `planning-canvas-playbooks.ts`). Applying one (`POST /companies/:companyId/planning-canvases/from-blueprint`)
  * creates a personal board with these items, an optional parent issue and one
  * issue per chosen marked node, and turns those nodes into `issue` cards.
  * Saved and company templates are cut (plan section N).
@@ -22,6 +24,7 @@ export const PLANNING_CANVAS_BLUEPRINT_IDS = [
   "technical_solution_design",
   "ux_research",
   "org_plan",
+  ...PLANNING_CANVAS_PLAYBOOK_IDS,
 ] as const;
 export type PlanningCanvasBlueprintId = (typeof PLANNING_CANVAS_BLUEPRINT_IDS)[number];
 
@@ -41,39 +44,6 @@ export interface PlanningCanvasBlueprint {
   issueKeys: string[];
 }
 
-type NodeOpts = { color?: CanvasNodeColor; width?: number; height?: number; shape?: CanvasShapeVariant };
-
-function node(kind: "frame" | "sticky" | "text" | "shape", key: string, x: number, y: number, title: string, content: string, opts: NodeOpts = {}): PlanningCanvasItemInput {
-  const frame = kind === "frame";
-  return {
-    itemType: "node",
-    key,
-    kind,
-    x,
-    y,
-    width: opts.width ?? (frame ? 760 : 220),
-    height: opts.height ?? (frame ? 420 : 120),
-    zIndex: frame ? 0 : 1,
-    color: opts.color ?? (frame ? "slate" : "yellow"),
-    title,
-    content,
-    ...(opts.shape ? { shape: opts.shape } : {}),
-  };
-}
-
-function edge(key: string, fromKey: string, toKey: string, label?: string): PlanningCanvasItemInput {
-  return { itemType: "connector", key, fromKey, toKey, ...(label ? { label } : {}) };
-}
-
-/** Stickies laid out in a frame, two per row. */
-function column(frameKey: string, x: number, y: number, title: string, color: CanvasNodeColor, stickies: Array<[key: string, title: string, content: string]>) {
-  const height = 80 + Math.ceil(stickies.length / 2) * 150;
-  return [
-    node("frame", frameKey, x, y, title, "", { width: 520, height }),
-    ...stickies.map(([key, stickyTitle, content], i) => node("sticky", key, x + 20 + (i % 2) * 250, y + 60 + Math.floor(i / 2) * 150, stickyTitle, content, { color })),
-  ];
-}
-
 /** A frame with a starter table inside it (`data` is the table: columns, then rows keyed by column id). */
 function tableFrame(frameKey: string, x: number, y: number, title: string, columns: Array<[id: string, name: string, type: PlanningCanvasTableColumnType]>, rows: string[][]): PlanningCanvasItemInput[] {
   return [
@@ -88,8 +58,6 @@ function tableFrame(frameKey: string, x: number, y: number, title: string, colum
     } as PlanningCanvasItemInput,
   ];
 }
-
-const keysOf = (rows: Array<[string, string, string]>) => rows.map(([key]) => key);
 
 const SPRINT_COMMITTED: Array<[string, string, string]> = [
   ["story-1", "Story 1", "As a user, I can ... so that ...\nAcceptance: ..."],
@@ -420,6 +388,7 @@ export const PLANNING_CANVAS_BLUEPRINTS: readonly PlanningCanvasBlueprint[] = [
     ],
     issueKeys: keysOf(ORG_NEXT),
   },
+  ...PLANNING_CANVAS_PLAYBOOKS,
 ];
 
 export function planningCanvasBlueprint(id: string): PlanningCanvasBlueprint | null {
