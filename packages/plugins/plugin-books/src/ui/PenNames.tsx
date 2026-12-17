@@ -2,10 +2,12 @@
  * Pen-name UI for Books & KDP: the cards tab, the profile page (/books?penName=<id>), and the
  * pieces BookWorkbench and the new-book form share (select with inline create, legacy-author chip).
  */
-import { useEffect, useState, type CSSProperties } from "react";
+import { useEffect, useMemo, useState, type CSSProperties } from "react";
 import { useHostNavigation } from "@paperclipai/plugin-sdk/ui";
 import { Button, Field, Input, Pill, ScrollX, Select, TextArea, errorText, formatMoney } from "@partnersinbiz/pib-plugin-ui";
 import { useBooksAction } from "./actions.js";
+import { StudioAssetSlot, Thumb, useStudioUrls } from "./StudioAssetPicker.js";
+import { useStudioThumbs } from "./studio-thumbs.js";
 import { KDP_MARKETPLACES, type BookRecord, type ImprintRecord, type PenNameRecord } from "../domain.js";
 import type { PenNameListItem, PenNameProfile } from "../db.js";
 
@@ -42,6 +44,15 @@ export function Avatar({ name, size = 44 }: { name: string; size?: number }) {
       {initials(name)}
     </span>
   );
+}
+
+/** The profile's round picture: the Studio headshot when there is one and Studio answers, else initials. */
+function HeadshotAvatar({ companyId, penNameId, name, assetId }: { companyId: string; penNameId: string; name: string; assetId: string | null }) {
+  const fetchUrls = useStudioUrls(companyId, { type: "pen_name", id: penNameId });
+  const ids = useMemo(() => (assetId ? [assetId] : []), [assetId]);
+  const thumbs = useStudioThumbs(`pen_name:${penNameId}`, fetchUrls, ids);
+  const url = assetId ? thumbs.urls[assetId] : undefined;
+  return url ? <Thumb url={url} name={name} size={64} round /> : <Avatar name={name} size={64} />;
 }
 
 /** Pen-name picker with an inline "New pen name" option. `value` is a pen-name id or "" for none. */
@@ -291,7 +302,7 @@ export function PenNameProfilePage({ companyId, penNameId, books, imprints, onBa
 
       <section style={card} aria-label="Pen name">
         <div style={{ ...row, flexWrap: "nowrap", alignItems: "flex-start" }}>
-          <Avatar name={pen.name} size={64} />
+          <HeadshotAvatar companyId={companyId} penNameId={penNameId} name={pen.name} assetId={pen.headshotAssetId} />
           <div style={{ display: "grid", gap: 6, minWidth: 0, flex: 1 }}>
             <h2 style={{ margin: 0, fontSize: 20, ...wrapText }}>{pen.name}</h2>
             <div style={row}>
@@ -315,6 +326,16 @@ export function PenNameProfilePage({ companyId, penNameId, books, imprints, onBa
           {archived
             ? <Button variant="secondary" disabled={busy} onClick={() => void run(() => restorePenName({ companyId, penNameId }), "Pen name restored.")}>Restore</Button>
             : <Button variant="secondary" disabled={busy} onClick={() => void run(() => archivePenName({ companyId, penNameId }), "Pen name archived.")}>Archive</Button>}
+        </div>
+      </section>
+
+      <section style={card} aria-label="Studio images">
+        <strong>Studio images</strong>
+        <div style={grid(260)}>
+          <StudioAssetSlot companyId={companyId} target={{ type: "pen_name", id: penNameId }} label="Headshot" value={pen.headshotAssetId} round disabled={busy || archived}
+            onPick={(id) => void save({ headshotAssetId: id }, "Headshot")} onClear={() => void save({ headshotAssetId: null }, "Headshot")} />
+          <StudioAssetSlot companyId={companyId} target={{ type: "pen_name", id: penNameId }} label="Logo" value={pen.logoAssetId} disabled={busy || archived}
+            onPick={(id) => void save({ logoAssetId: id }, "Logo")} onClear={() => void save({ logoAssetId: null }, "Logo")} />
         </div>
       </section>
 

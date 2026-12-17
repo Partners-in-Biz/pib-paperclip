@@ -2,6 +2,7 @@ import { useEffect, useState, type ChangeEvent, type CSSProperties } from "react
 import { Button, Field, Input, PageMessage, Select, Section, errorText } from "@partnersinbiz/pib-plugin-ui";
 import { useBooksAction } from "./actions.js";
 import { LegacyAuthorChip, PenNameSelect } from "./PenNames.js";
+import { StudioAssetSlot, StudioRefsField } from "./StudioAssetPicker.js";
 import {
   BOOK_STATUSES,
   COMIC_ART_STYLES,
@@ -626,8 +627,10 @@ export function BookWorkbench({ companyId, bookId, onBack, onChanged }: { compan
             <Field label="Kindle eBook Price ($)"><Input value={form.ebookPrice} onChange={(e) => setMetaDraft({ ...form, ebookPrice: e.target.value })} /></Field>
             <Field label="Print List Price ($)"><Input value={form.listPrice} onChange={(e) => setMetaDraft({ ...form, listPrice: e.target.value })} /></Field>
             <Field label="Amazon ASIN"><Input value={form.asin} placeholder="B0..." onChange={(e) => setMetaDraft({ ...form, asin: e.target.value })} /></Field>
-            <Field label="Studio Front Cover Asset ID"><Input value={form.coverAssetId} onChange={(e) => setMetaDraft({ ...form, coverAssetId: e.target.value })} /></Field>
-            <Field label="Studio Wrap Cover Asset ID"><Input value={form.wrapCoverAssetId} onChange={(e) => setMetaDraft({ ...form, wrapCoverAssetId: e.target.value })} /></Field>
+            <StudioAssetSlot companyId={companyId} target={{ type: "book", id: curBook.id }} label="Studio front cover" value={form.coverAssetId.trim() || null}
+              onPick={(id) => setMetaDraft({ ...form, coverAssetId: id })} onClear={() => setMetaDraft({ ...form, coverAssetId: "" })} disabled={busy} />
+            <StudioAssetSlot companyId={companyId} target={{ type: "book", id: curBook.id }} label="Studio wrap cover" value={form.wrapCoverAssetId.trim() || null}
+              onPick={(id) => setMetaDraft({ ...form, wrapCoverAssetId: id })} onClear={() => setMetaDraft({ ...form, wrapCoverAssetId: "" })} disabled={busy} />
             <Field label="KDP AI Disclosure (Text)">
               <Select value={form.aiText} onChange={(e) => setMetaDraft({ ...form, aiText: e.target.value })}>
                 <option value="">Not answered</option>
@@ -684,7 +687,8 @@ export function BookWorkbench({ companyId, bookId, onBack, onChanged }: { compan
                   <option value="glossary">Glossary</option>
                 </Select>
               </Field>
-              <Field label="Studio Reference Asset IDs (comma-separated)"><Input value={bibleRefs} placeholder="asset-id-1, asset-id-2" onChange={(e) => setBibleRefs(e.target.value)} /></Field>
+              <StudioRefsField companyId={companyId} target={{ type: "book", id: curBook.id }} label="Studio reference files"
+                ids={bibleRefs.split(",").map((x) => x.trim()).filter(Boolean)} onChange={(next) => setBibleRefs(next.join(", "))} />
             </div>
             <Field label="Summary / Lore"><Input value={bibleSummary} placeholder="Goddess of War and Wisdom, guardian of Athens" onChange={(e) => setBibleSummary(e.target.value)} /></Field>
             <Field label="Visual Continuity Prompt (passed to Nano Banana 3 on every page)">
