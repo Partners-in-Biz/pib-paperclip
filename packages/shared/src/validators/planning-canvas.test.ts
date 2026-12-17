@@ -7,6 +7,7 @@ import {
 } from "../types/planning-canvas.js";
 import {
   createPlanningCanvasCommentSchema,
+  canvasConnectorSchema,
   planningCanvasCapExceeded,
   planningCanvasDataSchema,
   planningCanvasHandoffSchema,
@@ -384,5 +385,15 @@ describe("file, chart and slideOrder (wave 2 / 0)", () => {
       expect(connector({ startEnd: "crow_one_many", endEnd: "diamond_filled" })).toBe(true);
       expect(connector({ endEnd: "square" })).toBe(false);
     });
+  });
+});
+
+describe("connector ends survive the legacy connector schema (PAR-20554)", () => {
+  it("keeps startEnd and endEnd through canvasConnectorSchema and planningCanvasDataSchema", () => {
+    const connector = { id: "c1", fromNodeId: "a", toNodeId: "b", startEnd: "crow_many", endEnd: "diamond" };
+    expect(canvasConnectorSchema.parse(connector)).toMatchObject({ startEnd: "crow_many", endEnd: "diamond" });
+    expect(canvasConnectorSchema.safeParse({ ...connector, endEnd: "nope" }).success).toBe(false);
+    const board = planningCanvasDataSchema.parse({ nodes: [], connectors: [connector], strokes: [] });
+    expect(board.connectors[0]).toMatchObject({ startEnd: "crow_many", endEnd: "diamond" });
   });
 });

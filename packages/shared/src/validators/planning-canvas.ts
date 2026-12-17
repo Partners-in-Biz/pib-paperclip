@@ -48,6 +48,8 @@ export const canvasConnectorSchema = z.object({
   label: z.string().max(120).optional(),
   color: z.enum(CANVAS_NODE_COLORS).optional(),
   dashed: z.boolean().optional(),
+  startEnd: z.enum(PLANNING_CANVAS_CONNECTOR_ENDS).optional(),
+  endEnd: z.enum(PLANNING_CANVAS_CONNECTOR_ENDS).optional(),
 });
 
 export const canvasStrokeSchema = z.object({
