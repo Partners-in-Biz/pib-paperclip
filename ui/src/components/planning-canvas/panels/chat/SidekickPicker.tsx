@@ -45,7 +45,7 @@ export function SidekickPicker({
   );
 
   return (
-    <div data-testid="canvas-sidekick-picker" className="flex min-w-0 items-center gap-2 border-b border-border px-3 py-2">
+    <div data-testid="canvas-sidekick-picker" className="flex min-w-0 items-center gap-2 border-b border-border px-3 py-2 max-md:w-60 max-md:shrink-0 max-md:border-b-0">
       <select
         aria-label="Sidekick"
         value={selected ? selected.id : ""}

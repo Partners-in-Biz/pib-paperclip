@@ -202,7 +202,9 @@ export function ChatPanel({ c }: { c: CanvasController }) {
         </Button>
       </div>
 
-      <div className="border-b border-border px-3 py-2">
+      {/* Under md the agent, sidekick and connector controls share one row that scrolls sideways. */}
+      <div className="flex min-w-0 flex-col max-md:flex-row max-md:items-start max-md:overflow-x-auto max-md:border-b max-md:border-border">
+      <div className="border-b border-border px-3 py-2 max-md:w-48 max-md:shrink-0 max-md:border-b-0">
         <AgentPicker
           ariaLabel="Agent"
           agents={choices}
@@ -217,6 +219,8 @@ export function ChatPanel({ c }: { c: CanvasController }) {
       {writable && agentId && !chat.off && selectedCompanyId ? (
         <ConnectorPicker companyId={selectedCompanyId} boardId={activeBoard.id} agentId={agentId} sending={chat.sending} send={(body) => chat.send(body)} />
       ) : null}
+
+      </div>
 
       {chat.off ? (
         <p role="status" data-testid="canvas-chat-off" className="border-b border-border px-3 py-2 text-xs text-muted-foreground">
