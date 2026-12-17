@@ -384,6 +384,12 @@ describe("Google Ads: changing (only ever called from an approved proposal)", ()
     expect(seen[0]!.headers.Authorization).toBe(`Bearer ${token.accessToken}`);
   });
 
+  it("reads the hash from a bytes upload, which Meta keys \"bytes\" rather than by the filename", async () => {
+    const { fetchImpl } = scripted([[/POST .*\/act_123456\/adimages/, { body: { images: { bytes: { hash: "hash-bytes-1" } } } }]]);
+    const result = await metaProvider.uploadAdImage(env(metaApp(), fetchImpl), token, accountRef, { filename: "ad.png", imageBase64: "base64data" });
+    expect(result).toEqual({ imageHash: "hash-bytes-1" });
+  });
+
   it("uploads a video and returns the id", async () => {
     const { fetchImpl, seen } = scripted([[/POST .*\/act_123456\/advideos/, { body: { id: "vid-123" } }]]);
     const result = await metaProvider.uploadAdVideo(env(metaApp(), fetchImpl), token, accountRef, { videoUrl: "https://example.test/video.mp4", title: "My video" });
