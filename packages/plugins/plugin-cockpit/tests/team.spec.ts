@@ -40,6 +40,7 @@ describe("Researcher role", () => {
     for (const name of [role.actions.options, role.actions.start, role.actions.link, role.actions.unlink, role.actions.resync]) expect(actions.has(name!), name).toBe(true);
     const options = (await actions.get("cockpit.hire-options")!({ role: "researcher" }, userCtx())) as { draft: { description: string } };
     expect(options.draft.description).toContain("pib-researcher");
+    expect((options as { status?: { agent: unknown } }).status).toMatchObject({ agent: null });
   });
 
   it("links without granting plugin tools, reports itself and unlinks", async () => {
@@ -47,6 +48,9 @@ describe("Researcher role", () => {
     registerCockpit(ctx, env);
     await actions.get("cockpit.link-agent")!({ role: "researcher", agentId: "rev" }, userCtx());
     expect(grants.get("rev")).toBeUndefined();
+    // What Setup -> Team reads: without `status` the row shows "Can't check".
+    const held = (await actions.get("cockpit.hire-options")!({ role: "researcher" }, userCtx())) as { status?: { agent: { id: string } | null; candidates: unknown[] } };
+    expect(held.status?.agent?.id).toBe("rev");
     expect((await ownSnapshot(env, A)).team).toContainEqual(expect.objectContaining({ role: "researcher", agentId: "rev" }));
     await actions.get("cockpit.unlink-agent")!({ role: "researcher" }, userCtx());
     expect((await ownSnapshot(env, A)).team ?? []).not.toContainEqual(expect.objectContaining({ role: "researcher" }));

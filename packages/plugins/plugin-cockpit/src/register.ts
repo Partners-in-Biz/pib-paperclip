@@ -7,6 +7,7 @@ import {
   createSkillSyncer,
   HANDOFF_EVENTS,
   hireTaskDraft,
+  hireStatus,
   linkAgent,
   listCompanyAgents,
   normalizeToolResult,
@@ -28,7 +29,7 @@ import {
 } from "@partnersinbiz/pib-plugin-kit";
 import { ACCEPTANCE_MATCH_ROLE, ACCEPTANCE_ROLE, ACCEPTANCE_ROLE_KEY, acceptanceAgentId, linkPendingAcceptance, onAcceptanceLinked } from "./acceptance-role.js";
 import { AcceptanceError } from "./acceptance-model.js";
-import { linkPendingResearcher, onResearcherLinked, RESEARCHER_MATCH_ROLE, RESEARCHER_ROLE, researcherAgentId } from "./researcher-role.js";
+import { linkPendingResearcher, onResearcherLinked, RESEARCHER_MATCH_ROLE, RESEARCHER_ROLE, researcherAgentId, syncResearcherSkill } from "./researcher-role.js";
 import { nightlyAcceptance, onPluginVersion, requestAcceptanceNow } from "./acceptance.js";
 import { ACCEPTANCE_TOOL_SET, runAcceptanceTool } from "./acceptance-tools.js";
 import { EVAL_TOOL_SET, runEvalTool } from "./eval-tools.js";
@@ -427,8 +428,11 @@ export function registerCockpit(ctx: PluginContext, env: Env = createEnv(ctx)): 
     const companyId = requiredCompany(context);
     requireUser(context);
     const agents = await listCompanyAgents(ctx, companyId);
-    const hire = linkedRole(params.role)?.role ?? HIRE_ROLES[roleKind(params.role)];
-    return { draft: hireTaskDraft(hire), agents, defaultAssigneeAgentId: agents.find((a) => a.role === "ceo")?.id ?? null };
+    const found = linkedRole(params.role);
+    const hire = found?.role ?? HIRE_ROLES[roleKind(params.role)];
+    // Setup reads who holds a linked role from `status`, as it does for plugin roles.
+    const status = found ? await hireStatus(ctx, companyId, found.match) : undefined;
+    return { draft: hireTaskDraft(hire), agents, defaultAssigneeAgentId: agents.find((a) => a.role === "ceo")?.id ?? null, ...(status ? { status } : {}) };
   });
 
   guard.action("cockpit.start-hire", async (params, context) => {
@@ -438,6 +442,8 @@ export function registerCockpit(ctx: PluginContext, env: Env = createEnv(ctx)): 
     const kind = found ? null : roleKind(params.role);
     const assigneeAgentId = text(params.assigneeAgentId, 100) ?? null;
     if (assigneeAgentId && !(await ctx.agents.get(assigneeAgentId, companyId).catch(() => null))) throw new CockpitError("That assignee is not an agent in this company");
+    // The hired agent needs the skill in the library before anyone can attach it.
+    if (found?.match === RESEARCHER_MATCH_ROLE) await syncResearcherSkill(env, companyId);
     // The task lists every skill to attach (HIRE_ROLES); the link itself matches on the role's own skill.
     const draft = hireTaskDraft(found?.role ?? HIRE_ROLES[kind!]);
     const hire = await startHire(ctx, companyId, found?.match ?? HIRE_MATCH_ROLES[kind!], {
