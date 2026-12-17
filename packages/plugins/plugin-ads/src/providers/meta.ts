@@ -324,7 +324,9 @@ export const metaProvider: AdsProvider = {
       { bytes: imageBase64 },
       "Meta upload ad image",
     );
-    const hash = images.images?.[filename]?.hash;
+    // A `bytes` upload comes back keyed "bytes" (not by our filename); a named file upload is keyed by its name.
+    const entries = images.images ?? {};
+    const hash = entries[filename]?.hash ?? entries.bytes?.hash ?? Object.values(entries).find((e) => e?.hash)?.hash;
     if (!hash) throw new ProviderError("Meta did not return the image hash.");
     return { imageHash: hash };
   },

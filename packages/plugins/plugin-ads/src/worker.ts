@@ -211,7 +211,8 @@ async function dispatchTool(rt: AdsRuntime, v: Viewer, name: string, raw: Record
       // Google needs the manager account (login-customer-id) when the account is reached through one.
       const accountRef = { externalId: account.external_id, currency: account.currency, loginCustomerId: account.login_customer_id };
       if (mediaType === "image") {
-        const imageBase64 = requiredString(p, "imageBase64");
+        // 10 MB of image is about 14 million base64 characters; the 2000-character text default refused every real image.
+        const imageBase64 = requiredString(p, "imageBase64", 14_000_000);
         const decoded = Buffer.from(imageBase64, "base64");
         if (decoded.length > 10_485_760) throw new AdsError("Image file too large (max 10 MB)");
         return await provider.uploadAdImage(env, token, accountRef, { filename: requiredString(p, "filename"), imageBase64 });
