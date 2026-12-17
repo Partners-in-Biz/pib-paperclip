@@ -11,15 +11,15 @@ import { FlowHistory } from "@/components/planning-canvas/panels/flows/FlowHisto
 const stop = (e: { stopPropagation: () => void }) => e.stopPropagation();
 const INPUT = "min-w-0 flex-1 bg-transparent px-1 py-0.5 text-xs text-foreground outline-none focus:bg-accent/40";
 
-/** A step input keeps its text locally and commits on blur or Enter: the server refuses an empty step. Empty on commit removes the step. */
-function StepInput({ index, value, onCommit, onRemove }: { index: number; value: string; onCommit: (text: string) => void; onRemove: () => void }) {
+/** A step input keeps its text locally and commits on blur or Enter: the server refuses an empty step. Empty on commit removes the step, except the last one: the server needs at least one step, so the old text comes back. */
+function StepInput({ index, value, onCommit, onRemove }: { index: number; value: string; onCommit: (text: string) => void; onRemove: (() => void) | null }) {
   const [draft, setDraft] = useState(value);
   const [focused, setFocused] = useState(false);
   const shown = focused ? draft : value;
   const commit = () => {
     setFocused(false);
     const text = draft.trim();
-    if (!text) onRemove();
+    if (!text) onRemove?.();
     else if (text !== value) onCommit(text);
   };
   return (
@@ -66,10 +66,12 @@ export const FlowNode = memo(function FlowNode({ nodeKey, data, title }: { nodeK
               <span className="w-4 shrink-0 pt-0.5 text-right">{i + 1}.</span>
               {canEdit ? (
                 <>
-                  <StepInput index={i} value={step} onCommit={(text) => setStep(i, text)} onRemove={() => removeStep(i)} />
-                  <button type="button" aria-label={`Remove step ${i + 1}`} className="px-1 pt-0.5 hover:text-foreground" onClick={() => removeStep(i)}>
-                    <X className="size-3" />
-                  </button>
+                  <StepInput index={i} value={step} onCommit={(text) => setStep(i, text)} onRemove={data.steps.length > 1 ? () => removeStep(i) : null} />
+                  {data.steps.length > 1 ? (
+                    <button type="button" aria-label={`Remove step ${i + 1}`} className="px-1 pt-0.5 hover:text-foreground" onClick={() => removeStep(i)}>
+                      <X className="size-3" />
+                    </button>
+                  ) : null}
                 </>
               ) : (
                 <span className="min-w-0 flex-1 wrap-break-word text-foreground">{step}</span>
@@ -94,7 +96,7 @@ export const FlowNode = memo(function FlowNode({ nodeKey, data, title }: { nodeK
           <History className="size-3" /> History
         </Button>
         {showRun ? (
-          <Button type="button" size="xs" aria-label="Run flow" disabled={data.steps.length === 0} onClick={() => setRunOpen(true)}>
+          <Button type="button" size="xs" aria-label="Run flow" onClick={() => setRunOpen(true)}>
             <Play className="size-3" /> Run
           </Button>
         ) : null}

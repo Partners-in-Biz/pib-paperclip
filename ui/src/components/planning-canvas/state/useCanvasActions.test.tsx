@@ -2,6 +2,7 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { planningCanvasFlowDataSchema } from "@paperclipai/shared";
 import { useCanvasActions, type CanvasActions } from "./useCanvasActions";
 
 vi.mock("@/api/personalNotes", () => ({ personalNotesApi: {} }));
@@ -41,6 +42,16 @@ describe("insertEmbedNode (path 11)", () => {
     expect(item.title).toBe("");
     expect(setSelectedNodeIds).toHaveBeenCalledTimes(1);
     expect(setTool).toHaveBeenCalledWith("select");
+  });
+});
+
+describe("insertTypedNode flow (PAR-20551)", () => {
+  it("adds a flow node whose data passes the flow schema", async () => {
+    const { actions, addItem } = await drive();
+    act(() => actions.insertTypedNode("flow"));
+    const [, item] = addItem.mock.calls[0]!;
+    expect(item.kind).toBe("flow");
+    expect(planningCanvasFlowDataSchema.safeParse(item.data).success).toBe(true);
   });
 });
 

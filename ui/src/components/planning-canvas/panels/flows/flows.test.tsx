@@ -63,6 +63,8 @@ describe("FlowNode (wave 3 / 6)", () => {
       expect(button("Run flow")).toBeUndefined();
       expect(m.host.querySelector("input")).toBeNull();
       expect(m.host.textContent).toContain("Draft");
+      expect(run).not.toHaveBeenCalled();
+      expect(getBoard).not.toHaveBeenCalled();
       m.done();
     }
   });
@@ -75,6 +77,26 @@ describe("FlowNode (wave 3 / 6)", () => {
     act(() => { set.call(input, "Draft it"); input.dispatchEvent(new Event("input", { bubbles: true })); });
     act(() => input.blur());
     expect(m.setNodeData).toHaveBeenCalledWith("f1", { steps: ["Draft it", "Send"] });
+    m.done();
+  });
+
+  it("never sends zero steps: the last step has no remove button and an empty commit restores it", () => {
+    const m = mount("edit", { steps: ["Only"] });
+    expect(m.host.querySelector("[aria-label='Remove step 1']")).toBeNull();
+    const input = m.host.querySelector("input[aria-label='Step 1']") as HTMLInputElement;
+    act(() => input.focus());
+    const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;
+    act(() => { set.call(input, "  "); input.dispatchEvent(new Event("input", { bubbles: true })); });
+    act(() => input.blur());
+    expect(m.setNodeData).not.toHaveBeenCalled();
+    expect((m.host.querySelector("input[aria-label='Step 1']") as HTMLInputElement).value).toBe("Only");
+    m.done();
+  });
+
+  it("removes a step while more than one remain", () => {
+    const m = mount("edit");
+    act(() => (m.host.querySelector("[aria-label='Remove step 1']") as HTMLButtonElement).click());
+    expect(m.setNodeData).toHaveBeenCalledWith("f1", { steps: ["Send"] });
     m.done();
   });
 
