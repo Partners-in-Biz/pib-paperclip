@@ -48,6 +48,7 @@ import {
   rememberPluginUiBase,
   valueAtPath,
   type AccessCheck,
+  type CanvasCardCall,
   type MailAddress,
   type PreferenceValue,
   type MailSendRequested,
@@ -114,7 +115,7 @@ import { preferencesLoad, preferencesSave } from "./preferences.js";
 import { SKILLS } from "./skills.js";
 import { MAILBOX_TOOLS } from "./tools.js";
 import { taskLinks, threadContext, type MailLinksDeps } from "./mail-links.js";
-import { mailCardKind } from "./canvas-cards.js";
+import { mailCardKind, type MailSeen } from "./canvas-cards.js";
 
 let skillSync: ReturnType<typeof createSkillSyncer> | null = null;
 let env: Env | null = null;
@@ -413,7 +414,7 @@ const plugin = definePlugin({
     });
     // Email cards on a planning canvas (PAR-14389 C.2): resolve and related only, no search. Through the guard (`g.action`, mailbox.mail view), not `user`:
     // the kit answers agents and restricted members, and who may see a card is who may open it through mailbox.get-message.
-    registerCanvasCards({ register: g.action, kinds: [mailCardKind({ store: requireStore, isPrivate: isPrivateMessage })] });
+    registerCanvasCards({ register: g.action, kinds: [mailCardKind({ store: requireStore, isPrivate: isPrivateMessage, seenBy: (call) => mailSeenBy(ctx, call) })] });
     user("mailbox.handoff-record", async (companyId, userId, params, check) => {
       const messageId = requiredString(params, "messageId");
       const viewer = await resolveViewer(ctx, companyId, userId, check);
@@ -716,6 +717,19 @@ async function resolveViewer(ctx: PluginContext, companyId: string, userId: stri
     }
   }
   return { userId, isAdmin, ownCompanyIds };
+}
+
+/**
+ * The mailboxes a card caller may read, by the same rule as `mailbox.get-message` (`assertAccountAccess`). The kit only runs a kind
+ * for a signed-in person; anything else, or a guard with no check, reads nothing (fail closed).
+ */
+async function mailSeenBy(ctx: PluginContext, call: CanvasCardCall): Promise<MailSeen> {
+  const actor = call.context.actor;
+  const userId = actor.type === "user" ? actor.userId ?? null : null;
+  if (!userId || !call.check) return { accountIds: [], canSee: () => false };
+  const viewer = await resolveViewer(ctx, call.companyId, userId, call.check);
+  const visible = visibleAccountIds(viewer, await requireStore().listAccounts(call.companyId));
+  return { accountIds: [...visible], canSee: (accountId) => visible.has(accountId) };
 }
 
 async function visibleIdsFor(companyId: string, viewer: MailboxViewer): Promise<string[]> {

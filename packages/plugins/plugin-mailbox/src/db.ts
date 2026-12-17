@@ -814,14 +814,22 @@ export class SqlStore implements GmailStore {
    * Mail of one CRM client, for a board card's Related (PAR-14389 C.2): mail tagged with the client, or with one of the client's
    * addresses (`emails`) or domains (`domains`, matched on the part after `@`) in from, reply-to, to, cc or bcc. Drafts and Trash are
    * left out; newest first, at most 50. Not `messagesInvolving` (erasure: no order, 5000 rows).
+   * `seen` limits the rows to the mailboxes one person may read (`mailbox-scope.ts` `canSeeAccount`, as `mailbox.get-message`); a
+   * message always has its account row (foreign key). Left out, every mailbox of the company counts.
    */
-  async mailForClient(companyId: string, client: { kind: "company" | "contact"; id: string; emails: string[]; domains: string[] }, limit = MAIL_FOR_CLIENT_MAX): Promise<MessageRow[]> {
+  async mailForClient(
+    companyId: string,
+    client: { kind: "company" | "contact"; id: string; emails: string[]; domains: string[] },
+    limit = MAIL_FOR_CLIENT_MAX,
+    seen?: { accountIds: string[] },
+  ): Promise<MessageRow[]> {
     const rows = await this.db.query<MessageRow>(
       `SELECT ${MESSAGE_COLUMNS} FROM ${this.t("messages")}
         WHERE company_id = $1 AND status <> 'draft' AND NOT (labels @> '["TRASH"]'::jsonb)
           AND ((client_kind = $2 AND client_ref = $3)
             OR EXISTS (SELECT 1 FROM jsonb_array_elements(jsonb_build_array(coalesce(from_addr, '{}'::jsonb), coalesce(reply_to_addr, '{}'::jsonb)) || to_addrs || cc_addrs || bcc_addrs) AS a
               WHERE lower(a ->> 'email') = ANY(${textArray(4)}) OR split_part(lower(a ->> 'email'), '@', 2) = ANY(${textArray(5)})))
+          AND ($7::jsonb IS NULL OR account_id = ANY(${textArray(7)}))
         ORDER BY COALESCE(received_at, created_at) DESC LIMIT $6`,
       [
         companyId,
@@ -830,6 +838,7 @@ export class SqlStore implements GmailStore {
         json(client.emails.map((email) => email.toLowerCase())),
         json(client.domains.map((domain) => domain.toLowerCase())),
         Math.max(1, Math.min(limit, MAIL_FOR_CLIENT_MAX)),
+        seen ? json(seen.accountIds) : null,
       ],
     );
     return rows.map(normaliseMessage);
