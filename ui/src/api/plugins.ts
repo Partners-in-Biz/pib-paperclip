@@ -21,6 +21,17 @@ import type {
 } from "@paperclipai/shared";
 import { api } from "./client";
 
+/** Values of the company `voiceRunProfile` setting (server: VOICE_RUN_PROFILE_SETTINGS). */
+export type VoiceRunProfileValue = "off" | "profile" | "profile_and_warm";
+
+/** `GET /plugins/:pluginId/companies/:companyId/voice-run-profile`. `value` is the stored setting, `effective` what runs. */
+export interface VoiceRunProfileState {
+  pluginId: string;
+  companyId: string;
+  value: VoiceRunProfileValue | null;
+  effective: VoiceRunProfileValue;
+}
+
 /**
  * Normalized UI contribution record returned by `GET /api/plugins/ui-contributions`.
  *
@@ -358,6 +369,21 @@ export const pluginsApi = {
    *
    * @param pluginId - UUID of the plugin.
    */
+  getVoiceRunProfile: (pluginId: string, companyId: string) =>
+    api.get<VoiceRunProfileState>(`/plugins/${pluginId}/companies/${companyId}/voice-run-profile`),
+
+  /** Board-only. The PUT response carries the stored value and `previous`, not `effective`; callers refetch. */
+  setVoiceRunProfile: (pluginId: string, companyId: string, value: VoiceRunProfileValue) =>
+    api.put<{ pluginId: string; companyId: string; value: VoiceRunProfileValue | null }>(
+      `/plugins/${pluginId}/companies/${companyId}/voice-run-profile`,
+      { value },
+    ),
+
+  clearVoiceRunProfile: (pluginId: string, companyId: string) =>
+    api.delete<{ pluginId: string; companyId: string; value: VoiceRunProfileValue | null }>(
+      `/plugins/${pluginId}/companies/${companyId}/voice-run-profile`,
+    ),
+
   getConfig: (pluginId: string, companyId: string) =>
     api.get<PluginConfig | null>(`/plugins/${pluginId}/config?companyId=${encodeURIComponent(companyId)}`),
 
