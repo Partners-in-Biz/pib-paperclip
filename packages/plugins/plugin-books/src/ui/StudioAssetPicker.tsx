@@ -170,8 +170,8 @@ export function StudioAssetPicker({ open, companyId, target, title, kind = "imag
 }
 
 /** One file slot: thumbnail, name of the id, Choose / Clear, Open in Studio. `onPick` receives the picked id. */
-export function StudioAssetSlot({ companyId, target, label, value, round = false, onPick, onClear, disabled }: {
-  companyId: string; target: StudioTarget; label: string; value: string | null; round?: boolean; onPick: (assetId: string) => void; onClear?: () => void; disabled?: boolean;
+export function StudioAssetSlot({ companyId, target, label, value, round = false, onPick, onClear, disabled, extra }: {
+  companyId: string; target: StudioTarget; label: string; value: string | null; round?: boolean; onPick: (assetId: string) => void; onClear?: () => void; disabled?: boolean; extra?: React.ReactNode;
 }) {
   const nav = useHostNavigation();
   const fetchUrls = useStudioUrls(companyId, target);
@@ -188,6 +188,7 @@ export function StudioAssetSlot({ companyId, target, label, value, round = false
             <Button variant="secondary" disabled={disabled} onClick={() => setOpen(true)}>{value ? "Change" : "Choose from Studio"}</Button>
             {value && onClear ? <Button variant="secondary" disabled={disabled} onClick={onClear}>Clear</Button> : null}
             {value ? <ButtonLink {...nav.linkProps(studioAssetHref(value))}>Open in Studio</ButtonLink> : null}
+            {extra}
           </div>
           {value && thumbs.down ? <div role="status" style={muted}>Preview not available. <button type="button" onClick={thumbs.retry} style={{ all: "unset", cursor: "pointer", textDecoration: "underline" }}>Retry</button></div> : null}
           {value ? <div style={{ ...muted, overflowWrap: "anywhere" }}>{value}</div> : <div style={muted}>Nothing chosen.</div>}

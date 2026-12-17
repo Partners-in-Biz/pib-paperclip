@@ -141,7 +141,11 @@ export function registerStudioActions(ctx: PluginContext, register: Register, pa
   bridged("studio.link", async (t, p) =>
     answerOf(await requestStudioLink(ctx, { ...t, assetId: typeof p.assetId === "string" ? p.assetId : "", target: targetOf(p.target) })),
   );
-  bridged("studio.models", async (t) => answerOf(await requestStudioModels(ctx, t)), false);
+  // The page hides its Generate panel from `generateEnabled`, so one read serves both (T4b, PAR-20683).
+  bridged("studio.models", async (t) => {
+    const answer = answerOf(await requestStudioModels(ctx, t));
+    return "models" in (answer as object) ? { ...(answer as object), generateEnabled: await deps.generateEnabled(ctx, t.companyId) } : answer;
+  }, false);
 
   // Spend (PAR-20679): the estimate is free and always open; generate waits for the switch, then Studio's own checks.
   bridged("studio.estimate", async (t, p) => answerOf(await requestStudioEstimate(ctx, { ...t, request: requestOf(p) })));

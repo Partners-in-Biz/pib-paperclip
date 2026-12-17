@@ -3,6 +3,8 @@ import { Button, Field, Input, PageMessage, Select, Section, errorText } from "@
 import { useBooksAction } from "./actions.js";
 import { LegacyAuthorChip, PenNameSelect } from "./PenNames.js";
 import { StudioAssetSlot, StudioRefsField } from "./StudioAssetPicker.js";
+import { StudioGenerateButton } from "./StudioGeneratePanel.js";
+import { buildCoverPrompt } from "../comic-engine.js";
 import {
   BOOK_STATUSES,
   COMIC_ART_STYLES,
@@ -628,8 +630,12 @@ export function BookWorkbench({ companyId, bookId, onBack, onChanged }: { compan
             <Field label="Print List Price ($)"><Input value={form.listPrice} onChange={(e) => setMetaDraft({ ...form, listPrice: e.target.value })} /></Field>
             <Field label="Amazon ASIN"><Input value={form.asin} placeholder="B0..." onChange={(e) => setMetaDraft({ ...form, asin: e.target.value })} /></Field>
             <StudioAssetSlot companyId={companyId} target={{ type: "book", id: curBook.id }} label="Studio front cover" value={form.coverAssetId.trim() || null}
+              extra={<StudioGenerateButton companyId={companyId} target={{ type: "book", id: curBook.id }} label="Studio front cover" name={`${curBook.title} front cover`} disabled={busy} onRefresh={refreshAll}
+                basePrompt={buildCoverPrompt({ ...curBook, authorName: form.authorName }, "vibrant editorial bookstore quality", "ebook").prompt} pen={penNames.find((x) => x.id === curBook.penNameId)} />}
               onPick={(id) => setMetaDraft({ ...form, coverAssetId: id })} onClear={() => setMetaDraft({ ...form, coverAssetId: "" })} disabled={busy} />
             <StudioAssetSlot companyId={companyId} target={{ type: "book", id: curBook.id }} label="Studio wrap cover" value={form.wrapCoverAssetId.trim() || null}
+              extra={<StudioGenerateButton companyId={companyId} target={{ type: "book", id: curBook.id }} label="Studio wrap cover" name={`${curBook.title} wrap cover`} disabled={busy} onRefresh={refreshAll}
+                basePrompt={buildCoverPrompt({ ...curBook, authorName: form.authorName }, "vibrant editorial bookstore quality", "wrap").prompt} pen={penNames.find((x) => x.id === curBook.penNameId)} />}
               onPick={(id) => setMetaDraft({ ...form, wrapCoverAssetId: id })} onClear={() => setMetaDraft({ ...form, wrapCoverAssetId: "" })} disabled={busy} />
             <Field label="KDP AI Disclosure (Text)">
               <Select value={form.aiText} onChange={(e) => setMetaDraft({ ...form, aiText: e.target.value })}>
