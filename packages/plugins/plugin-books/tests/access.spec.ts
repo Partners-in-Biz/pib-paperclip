@@ -118,6 +118,11 @@ describe("Books & KDP access guard & native settings", () => {
 });
 
 describe("studioGenerateFromBooks switch (PAR-20679)", () => {
+  it("the actions that move money take the approve tier", () => {
+    expect(BOOKS_ACCESS_TABLE["studio.generate"]).toEqual(BOOKS_ACCESS_TABLE["decide-ad-proposal"]);
+    expect(BOOKS_ACCESS_TABLE["studio.estimate"]).not.toEqual(BOOKS_ACCESS_TABLE["studio.generate"]);
+  });
+
   const withConfig = (value: unknown) => ({ config: { get: async () => value } }) as never;
   it("is a boolean setting, off by default; only a saved true turns it on", async () => {
     expect((instanceConfigSchema().properties as Record<string, { type?: string; default?: unknown }>).studioGenerateFromBooks).toMatchObject({ type: "boolean", default: false });

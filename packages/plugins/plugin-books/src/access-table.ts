@@ -4,7 +4,7 @@
  * Owners and admins always pass; limited members need the listed permission when Setup is in `enforce` mode.
  *
  * - `books.catalog`: Studio bridge reads, links, estimates and generations, pen names, imprints, series, books, research, comics, EPUB/PDF exports, launch playbooks, ad proposals.
- *   `approve` is required to approve or reject Amazon Ads spend proposals.
+ *   `approve` is required to approve or reject Amazon Ads spend proposals, and to start a paid Studio generation.
  * - `books.settings`: KDP connector & research/ads configuration and setup status.
  * - `ADMIN_ONLY`: managed skill sync (`books.sync-skills`).
  */
@@ -39,7 +39,8 @@ export const BOOKS_ACCESS_TABLE: AccessTable = Object.freeze({
   "studio.models": cat("view"),
   "studio.link": cat("edit"),
   "studio.estimate": cat("edit"),
-  "studio.generate": cat("edit"),
+  // Spends Studio credits: limited members need `approve`, like Amazon Ads spend.
+  "studio.generate": cat("approve"),
 
   // ── Planning Canvas entity cards ──
   [CANVAS_CARDS_RESOLVE_ACTION]: cat("view"),
