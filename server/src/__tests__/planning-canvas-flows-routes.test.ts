@@ -221,6 +221,18 @@ describe("planning canvas flows database support", () => {
       expect(await runsOf(board.id)).toEqual([]);
     });
 
+    it("an agent that cannot open the board (personal board, agent grants off): canvas_agent_no_access, nothing written or woken", async () => {
+      const personal = await makeBoard({ scope: "personal" });
+      const res = await run(session(OWNER), personal.id);
+      expect(res.status, res.text).toBe(403);
+      expect(res.body.details.code).toBe("canvas_agent_no_access");
+      expect(await runsOf(personal.id)).toEqual([]);
+      expect(wakes).toEqual([]);
+      // Positive control: with grants on, the run's grant opens the board and the same run is accepted.
+      vi.stubEnv(PLANNING_CANVAS_AGENT_GRANTS_ENV, "on");
+      expect((await run(session(OWNER), personal.id)).status).toBe(201);
+    });
+
     it("switch off: 403 canvas_flow_disabled, nothing written; a non-flow item is 404", async () => {
       const board = await makeBoard({ scope: "company", memberAccess: "edit" });
       vi.stubEnv(PLANNING_CANVAS_FLOWS_ENV, "off");
