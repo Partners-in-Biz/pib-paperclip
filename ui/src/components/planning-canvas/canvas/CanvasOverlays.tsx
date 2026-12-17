@@ -1,5 +1,6 @@
 import { memo } from "react";
 import { type CanvasController } from "@/components/planning-canvas/state/useCanvasController";
+import { ConnectorEndDefs, connectorMarkerRefs } from "@/components/planning-canvas/canvas/connector-ends";
 import { CANVAS_COLOR_THEMES, computeConnectorPath, strokePointsToSvgPath } from "@/lib/planning-canvas-helpers";
 
 type ConnectorsLayerProps = Pick<
@@ -38,10 +39,11 @@ export const ConnectorsLayer = memo(function ConnectorsLayer({
           markerHeight="7"
           refX="9"
           refY="3.5"
-          orient="auto"
+          orient="auto-start-reverse"
         >
-          <polygon points="0 0, 10 3.5, 0 7" fill="currentColor" />
+          <polygon points="0 0, 10 3.5, 0 7" fill="context-stroke" />
         </marker>
+        <ConnectorEndDefs />
       </defs>
       {connectors.map((conn) => {
         const from = nodeById.get(conn.fromNodeId);
@@ -50,6 +52,7 @@ export const ConnectorsLayer = memo(function ConnectorsLayer({
         const geom = computeConnectorPath(from, to);
         const isSelected = selectedConnectorId === conn.id;
         const stroke = CANVAS_COLOR_THEMES[conn.color ?? "slate"].strokeHex;
+        const markers = connectorMarkerRefs(conn);
         return (
           <g
             key={conn.id}
@@ -68,7 +71,8 @@ export const ConnectorsLayer = memo(function ConnectorsLayer({
               stroke="currentColor"
               strokeWidth={isSelected ? 3 : 2}
               strokeDasharray={conn.dashed ? "6 4" : undefined}
-              markerEnd="url(#canvas-arrowhead)"
+              markerStart={markers.start}
+              markerEnd={markers.end}
             />
             {conn.label ? (
               <g transform={`translate(${geom.midX}, ${geom.midY})`}>

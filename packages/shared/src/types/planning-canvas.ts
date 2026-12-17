@@ -82,6 +82,9 @@ export interface CanvasConnector {
   label?: string;
   color?: CanvasNodeColor;
   dashed?: boolean;
+  /** Marker at each end; missing = today's arrow at the target and nothing at the source. */
+  startEnd?: PlanningCanvasConnectorEnd;
+  endEnd?: PlanningCanvasConnectorEnd;
 }
 
 export interface CanvasStroke {

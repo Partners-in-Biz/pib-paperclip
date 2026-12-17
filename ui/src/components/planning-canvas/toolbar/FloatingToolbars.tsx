@@ -1,4 +1,8 @@
-import { CANVAS_NODE_COLORS, type CanvasShapeVariant } from "@paperclipai/shared";
+import { CANVAS_NODE_COLORS, PLANNING_CANVAS_CONNECTOR_ENDS, type PlanningCanvasConnectorEnd } from "@paperclipai/shared";
+import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
+import { ShapePicker } from "@/components/planning-canvas/toolbar/ShapePicker";
+import { shapeDef } from "@/components/planning-canvas/nodes/shapes/shape-defs";
+import { CONNECTOR_END_LABELS } from "@/components/planning-canvas/canvas/connector-ends";
 import { AlignHorizontalJustifyStart, AlignVerticalJustifyStart, CalendarClock, Copy, Eraser, Highlighter, LayoutGrid, ListTree, MessageSquareText, Send, Sparkles, Trash2 } from "lucide-react";
 import { type CanvasController } from "@/components/planning-canvas/state/useCanvasController";
 import { canEditBoard } from "@/components/planning-canvas/panels/related/related-source";
@@ -233,30 +237,24 @@ export function ContextToolbar({ c }: { c: CanvasController }) {
         {primarySelectedNode.kind === "shape" ? (
           <>
             <div className="h-4 w-px bg-border" />
-            <div className="flex items-center gap-1 text-[11px]">
-              {(["rect", "pill", "diamond"] as CanvasShapeVariant[]).map((variant) => (
-                <button
-                  key={variant}
-                  type="button"
-                  onClick={() =>
+            <Popover>
+              <PopoverTrigger asChild>
+                <Button type="button" size="xs" variant="ghost" aria-label="Shape library">
+                  {shapeDef(primarySelectedNode.shape).label}
+                </Button>
+              </PopoverTrigger>
+              <PopoverContent align="start" className="w-auto p-2">
+                <ShapePicker
+                  value={primarySelectedNode.shape}
+                  onPick={(variant) =>
                     commitCanvasChange(
-                      nodes.map((n) =>
-                        n.id === primarySelectedNode.id ? { ...n, shape: variant } : n,
-                      ),
+                      nodes.map((n) => (n.id === primarySelectedNode.id ? { ...n, shape: variant } : n)),
                       connectors,
                     )
                   }
-                  className={cn(
-                    "rounded px-1.5 py-0.5 capitalize transition-colors",
-                    (primarySelectedNode.shape ?? "rect") === variant
-                      ? "bg-foreground text-background"
-                      : "text-muted-foreground hover:bg-accent",
-                  )}
-                >
-                  {variant}
-                </button>
-              ))}
-            </div>
+                />
+              </PopoverContent>
+            </Popover>
           </>
         ) : null}
 
@@ -387,6 +385,29 @@ export function ContextToolbar({ c }: { c: CanvasController }) {
         >
           Dashed
         </Button>
+        {(["startEnd", "endEnd"] as const).map((side) => (
+          <label key={side} className="flex items-center gap-1 text-xs text-muted-foreground">
+            {side === "startEnd" ? "From" : "To"}
+            <select
+              aria-label={side === "startEnd" ? "Start end" : "End end"}
+              value={connectors.find((c) => c.id === selectedConnectorId)?.[side] ?? (side === "endEnd" ? "arrow" : "none")}
+              onChange={(e) => {
+                const end = e.target.value as PlanningCanvasConnectorEnd;
+                commitCanvasChange(
+                  nodes,
+                  connectors.map((c) => (c.id === selectedConnectorId ? { ...c, [side]: end } : c)),
+                );
+              }}
+              className="h-6 rounded border border-border bg-background px-1 text-xs text-foreground outline-none focus:border-ring"
+            >
+              {PLANNING_CANVAS_CONNECTOR_ENDS.map((end) => (
+                <option key={end} value={end}>
+                  {CONNECTOR_END_LABELS[end]}
+                </option>
+              ))}
+            </select>
+          </label>
+        ))}
         <Button
           type="button"
           size="icon-sm"
