@@ -7,6 +7,7 @@ import {
   type PreferencesActionContext,
   type PreferenceValue,
 } from "@partnersinbiz/pib-plugin-kit";
+import { gateFromPreferences } from "./outreach-editor.js";
 import { LOCAL_BOARD_USER_ID } from "./owner.js";
 
 export const EMAIL_BASIS_GATES = ["off", "warn", "enforce"] as const;
@@ -120,13 +121,25 @@ export async function preferencesLoad(ctx: PluginContext, companyId: string) {
 /** Preferences only the company owner changes (an admin may change the rest). */
 const OWNER_ONLY_FIELDS = ["emailBasisGate"] as const;
 
+/**
+ * Saves the form. The email gate goes through the rules editor's rule (W1-10, `outreach-editor.ts`): owner only, a
+ * tighter gate is saved with an audit row, a looser one is taken out of the patch and waits for the owner's card
+ * (`pending` in the result).
+ */
 export async function preferencesSave(ctx: PluginContext, context: PreferencesActionContext, patch: Record<string, PreferenceValue | null>) {
   const touched = OWNER_ONLY_FIELDS.filter((id) => patch && typeof patch === "object" && Object.hasOwn(patch, id));
-  if (touched.length > 0) {
-    const refusal = await ownerOnlyRefusal(ctx, context);
-    if (refusal) return { ok: false as const, error: refusal };
+  if (touched.length === 0) return savePreferences(ctx, context, campaignsPreferences, patch);
+  const refusal = await ownerOnlyRefusal(ctx, context);
+  if (refusal) return { ok: false as const, error: refusal };
+  const gate = await gateFromPreferences(ctx, context, patch);
+  if ("error" in gate) return { ok: false as const, error: gate.error };
+  const pending = gate.outcome.status === "pending" ? { auditId: gate.outcome.auditId, detail: gate.outcome.detail } : null;
+  if (Object.keys(gate.rest).length === 0) {
+    const values = await readCampaignPreferences(ctx, String(context.companyId));
+    return { ok: true as const, values, previous: values, pending };
   }
-  return savePreferences(ctx, context, campaignsPreferences, patch);
+  const saved = await savePreferences(ctx, context, campaignsPreferences, gate.rest as Record<string, PreferenceValue | null>);
+  return saved.ok ? { ...saved, pending } : saved;
 }
 
 /** Null when the caller is the company owner (or the local board); else why not. Fails closed on a failed role read. */

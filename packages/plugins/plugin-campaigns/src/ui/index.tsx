@@ -52,6 +52,8 @@ import { clientSummaryModel, type ClientSummaryRow } from "../client-link.js";
 import { approvalState, DELIVERY_LABEL, deliveryLabel, modeChoices, modeOf } from "../detail.js";
 import { CampaignsOverview, STATUS_LABEL, StatusPill, awaitingApproval, percent } from "./overview.js";
 import { WeeklyReview } from "./weekly-review.js";
+import { OutreachRulesEditor, type RulesChangeResult } from "./outreach-rules.js";
+import type { RulesView } from "../outreach-editor.js";
 import { runCrmAction, type AddPeopleApi, type ApplyResult, type ClientLeadsResult, type CrmCall, type ImportCounts, type ListMember, type PickResult, type PreviewResult } from "./add-people.js";
 import { CampaignDetail, ModePill, audienceText, type CampaignDetailData } from "./detail.js";
 import type { CampaignChange } from "../db.js";
@@ -259,6 +261,8 @@ function CampaignsPageBody({ context }: PluginPageProps) {
   const createCampaign = useCampaignsAction("campaigns.create-campaign");
   const loadPreferences = useCampaignsAction("campaigns.preferences-load");
   const savePreferences = useCampaignsAction("campaigns.preferences-save");
+  const loadRules = useCampaignsAction("campaigns.outreach-rules");
+  const changeRule = useCampaignsAction("campaigns.outreach-rules-change");
   const addStep = useCampaignsAction("campaigns.add-step");
   const launch = useCampaignsAction("campaigns.launch");
   const requestApproval = useCampaignsAction("campaigns.request-approval");
@@ -690,6 +694,9 @@ function CampaignsPageBody({ context }: PluginPageProps) {
           load={() => loadPreferences({}) as Promise<PreferencesLoadResult>}
           save={(patch) => savePreferences({ patch }) as Promise<PreferencesSaveResult>}
         />
+      ) : null}
+      {tab === "preferences" ? (
+        <OutreachRulesEditor load={() => loadRules({}) as Promise<RulesView>} change={(input) => changeRule(input) as Promise<RulesChangeResult>} />
       ) : null}
 
       {tab === "campaigns" ? (

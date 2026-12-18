@@ -11,6 +11,7 @@ import {
   linkAgent,
   listCompanyAgents,
   normalizeToolResult,
+  OUTREACH_LOOSEN_EVENT,
   withholdInstructionLikeResult,
   PIB_PLUGINS,
   pluginEvent,
@@ -76,6 +77,7 @@ import { activeAgentIdsOf, parseSnapshot, teamSignature } from "./merge.js";
 import { NAMESPACE } from "./namespace.js";
 import { onDealWon, onInvoicePaid } from "./onboarding.js";
 import { onSocialPostsAtRisk } from "./social-at-risk.js";
+import { onOutreachLoosenRequested } from "./outreach-loosen.js";
 import { ownSetupStatus, ownSnapshot } from "./own.js";
 import { loadMaintenance } from "./maintenance.js";
 import { readProfile, saveProfileEdit } from "./profile.js";
@@ -318,6 +320,15 @@ export function registerCockpit(ctx: PluginContext, env: Env = createEnv(ctx)): 
       await onSocialPostsAtRisk(env, event);
     } catch (error) {
       ctx.logger.info("Cockpit social.posts.at-risk handling failed", { companyId: event.companyId ?? null, error: message(error) });
+    }
+  });
+
+  // A looser outreach rule asked for on the Campaigns page: one owner card per request (W1-10, S5).
+  ctx.events.on(pluginEvent(PIB_PLUGINS.campaigns, OUTREACH_LOOSEN_EVENT), async (event) => {
+    try {
+      await onOutreachLoosenRequested(env, event);
+    } catch (error) {
+      ctx.logger.info("Cockpit outreach loosening card failed; Campaigns re-announces it hourly", { companyId: event.companyId ?? null, error: message(error) });
     }
   });
 

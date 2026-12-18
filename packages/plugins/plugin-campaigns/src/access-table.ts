@@ -80,6 +80,9 @@ export const CAMPAIGNS_ACCESS_TABLE: AccessTable = withScoped({
   "campaigns.suppress-domain": settings("edit"),
   "campaigns.unsuppress-domain": settings("edit"),
   "tool:list-suppressed-domains": settings("view"),
+  // The rules editor (W1-10): reading is settings; a change is `edit` and also needs the company owner (handler).
+  "campaigns.outreach-rules": settings("view"),
+  "campaigns.outreach-rules-change": settings("edit"),
 
   // Agent tools.
   ...rows(VIEW, [

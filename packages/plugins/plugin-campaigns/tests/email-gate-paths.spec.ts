@@ -3,7 +3,9 @@
  * audience whose rules could not be read, and the approval text carries the count per reason and the warn line.
  */
 import { describe, expect, it } from "vitest";
-import { preferencesSave } from "../src/preferences.js";
+// The gate is set as stored (a fixture): the owner's editor, with its pending loosenings, is outreach-editor.pg.spec.ts.
+import { savePreferences } from "@partnersinbiz/pib-plugin-kit";
+import { campaignsPreferences } from "../src/preferences.js";
 import { boot, campaign, CO, issueUpdated, seed, setIssueStatus, step, type Harness } from "./helpers/harness.js";
 
 type Store = ReturnType<typeof seed>;
@@ -16,7 +18,7 @@ function ownStore() {
 }
 
 async function setGate(harness: Harness, value: "off" | "warn" | "enforce") {
-  const saved = await preferencesSave(harness.ctx, { companyId: CO, actor: { type: "user", userId: "local-board" } }, { emailBasisGate: value, postalAddress: "1 Main Rd, Cape Town" });
+  const saved = await savePreferences(harness.ctx, { companyId: CO, actor: { type: "user", userId: "local-board" } }, campaignsPreferences, { emailBasisGate: value, postalAddress: "1 Main Rd, Cape Town" });
   expect(saved.ok).toBe(true);
 }
 

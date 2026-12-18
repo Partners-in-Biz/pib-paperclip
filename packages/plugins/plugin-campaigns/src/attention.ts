@@ -148,6 +148,23 @@ export function campaignState(facts: CampaignFacts, now: Date = new Date()): Cam
   return { key: "running", label: "Running", tone: "ok", detail: progress, attention: null };
 }
 
+/**
+ * The warn report line (W1-10, S6). `wouldDrop`: how many of the running people `enforce` would leave out; null when it
+ * could not be read (said as unknown, never 0); undefined when the gate is not `warn` or the campaign is not running.
+ * It joins the "Needs attention" strip when someone would be left out or the count is unknown; 0 adds nothing.
+ */
+export function gateWarningText(wouldDrop: number | null | undefined, running: number): string | null {
+  if (wouldDrop === undefined || wouldDrop === 0) return null;
+  if (wouldDrop === null) return "Email gate on warn: how many people enforce would leave out could not be read (unknown)";
+  return `Email gate on warn: enforce would leave out ${plural(wouldDrop, "person", "people")} of ${running} still in it`;
+}
+
+export function withGateWarning(state: CampaignState, wouldDrop: number | null | undefined, running: number): CampaignState {
+  const line = gateWarningText(wouldDrop, running);
+  if (!line) return state;
+  return { ...state, attention: state.attention ? `${state.attention} ${line}.` : `${line}.` };
+}
+
 /** Campaign ids that have an open "Revise campaign" task (a person sent the draft back). */
 export async function openReviseCampaigns(ctx: PluginContext, companyId: string): Promise<Set<string>> {
   const rows = await ctx.db.query<{ origin_id: string | null }>(
