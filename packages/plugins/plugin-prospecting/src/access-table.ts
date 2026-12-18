@@ -20,4 +20,7 @@ export const PROSPECTING_ACCESS_TABLE: AccessTable = Object.freeze({
   "tool:get-icp": leads("view"),
   "tool:create-icp": leads("edit"),
   "tool:update-icp": leads("edit"),
+  // Source runs (W1-16): they write candidates into the pool, so edit.
+  "tool:run-source": leads("edit"),
+  "tool:add-candidates": leads("edit"),
 });

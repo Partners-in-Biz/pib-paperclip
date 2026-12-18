@@ -34,7 +34,7 @@ export function createMockAdapter(now: () => Date = () => new Date()): SourceAda
           industry,
           country: markets.length ? markets[i % markets.length]! : null,
           entityType: i % 5 === 4 ? "sole_trader" : "company",
-          provenance: { adapter: "mock", url: null, retrievedAt: at },
+          provenance: { adapter: "mock", url: `https://${org}.test/`, retrievedAt: at },
         };
       });
     },
