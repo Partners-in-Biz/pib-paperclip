@@ -1351,6 +1351,31 @@ export async function suppressedEmails(ctx: PluginContext, companyId: string, em
   return blocked;
 }
 
+/**
+ * For an icp (cold) campaign (B3): an address on ANY sender's list, in any scope, is out. That covers an unsubscribe
+ * from another sender, a CRM opt-out (it arrives as `contact.suppressed`) and an erasure (kept as the address hash).
+ * Throws on a failed read: the caller fails closed (S6).
+ */
+export async function suppressedEmailsAnySender(ctx: PluginContext, companyId: string, emails: string[]): Promise<Set<string>> {
+  const wanted = [...new Set(emails.map((email) => email.trim().toLowerCase()).filter(Boolean))];
+  if (wanted.length === 0) return new Set();
+  const origin = new Map<string, string>();
+  for (const email of wanted) {
+    origin.set(email, email);
+    origin.set(addressHash(email), email);
+  }
+  const rows = await ctx.db.query<{ email: string }>(
+    `SELECT DISTINCT email FROM ${table(ctx, "suppressions")} WHERE company_id = $1 AND email = ANY(${textArrayParam(2)})`,
+    [companyId, JSON.stringify([...origin.keys()])],
+  );
+  const blocked = new Set<string>();
+  for (const row of rows) {
+    const email = origin.get(row.email);
+    if (email) blocked.add(email);
+  }
+  return blocked;
+}
+
 export async function isSuppressed(ctx: PluginContext, companyId: string, email: string, senderKey: string): Promise<boolean> {
   return (await suppressedEmails(ctx, companyId, [email], senderKey)).has(email.trim().toLowerCase());
 }

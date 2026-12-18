@@ -74,7 +74,7 @@ export interface PreflightFacts {
   linkProblem: string | null;
   oneClick: boolean;
   channels: Partial<Record<MessagingChannel, { ready: boolean; reason: string | null; sentFrom: string | null; senderError: string | null }>>;
-  audience: Pick<LaunchAudience, "contacts" | "reach"> | null;
+  audience: (Pick<LaunchAudience, "contacts" | "reach"> & { rulesUnreadable?: boolean }) | null;
   liveLinks: LinkCheck[] | null;
   /**
    * The campaign's own merge fields: its values, and the people they are checked against (the eligible audience), or null
@@ -265,7 +265,10 @@ export function evaluatePreflight(facts: PreflightFacts): PreflightResult {
 
   // Audience
   const audience = facts.audience;
-  if (audience) {
+  if (audience?.rulesUnreadable) {
+    // S6: who is eligible is unknown, so nothing below can be counted.
+    add("error", "rules-unreadable", "The email rules, the gate setting or the do-not-email list could not be read, so this cold campaign reaches nobody for now.", "Try again in a few minutes.");
+  } else if (audience) {
     if (audience.contacts.length === 0) add("error", "empty-audience", "The audience matches nobody: there is no one to send this campaign to.", "Change the audience (the tag or segment) so it matches at least one contact.");
     for (const channel of used) {
       const reach = audience.reach[channel];

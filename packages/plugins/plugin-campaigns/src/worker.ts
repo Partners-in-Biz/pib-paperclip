@@ -125,7 +125,8 @@ import { CAMPAIGNS_ACCESS_TABLE } from "./access-table.js";
 import { limitToOwnClients } from "./own-scope.js";
 import { SKILLS } from "./skills.js";
 import { firstName, nextSend } from "./detail.js";
-import { channelsUsed, firstChannel, launchAudience } from "./audience.js";
+import { channelsUsed, firstChannel, launchAudience, type LaunchAudience } from "./audience.js";
+import { gateApprovalLines, type LeftOutReason } from "./left-out.js";
 import { audienceChangedMessage, audienceFingerprint, CLIENT_YES_MISSING, customerCount } from "./approval-audience.js";
 import { approveAction, reviewApprovalTool, sendBackAction, type ApprovalPaths } from "./approve.js";
 import { CHANNEL_LABELS, describeWindows, isMessagingChannel, smsLength } from "./channels.js";
@@ -776,6 +777,10 @@ async function campaignDetail(ctx: PluginContext, companyId: string, params: Rec
           leftOut: audience.suppressedCount,
           notReachable: audience.notReachable,
           clientExcluded: audience.clientExcluded,
+          reasons: audience.reasons,
+          gate: audience.gate,
+          gateWarnings: audience.gateWarnings,
+          rulesUnreadable: audience.rulesUnreadable,
           reach: audience.reach,
           sample: audience.eligible.slice(0, 5).map((contact) => contact.name),
           firstNames: audience.eligible.slice(0, 8).map((contact) => firstName(contact.name)),
@@ -805,8 +810,10 @@ async function campaignDetail(ctx: PluginContext, companyId: string, params: Rec
       : null,
     newPeopleCount: campaign.status !== "draft" && campaign.status !== "completed" && audience ? audience.eligible.filter((contact) => !enrolledIds.has(contact.id)).length : null,
     audiencePeople: campaign.status === "draft" && audience
-      ? audience.eligible.slice(0, 500).map((contact) => ({ contactId: contact.id, name: contact.name, email: campaignAddress(contact.emails) ?? null }))
+      ? audience.eligible.slice(0, 500).map((contact) => ({ contactId: contact.id, name: contact.name, email: campaignAddress(contact.emails) ?? null, reason: gateWarningFor(audience, contact.id) }))
       : null,
+    // Before launch: who the audience leaves out, each with the reason (W1-07). Null when not read or when the reads failed.
+    leftOutPeople: campaign.status === "draft" && audience && !audience.rulesUnreadable ? leftOutPeople(audience) : null,
     results: results ? resultsView(steps, results) : null,
     replies,
   };
@@ -1167,7 +1174,9 @@ async function launchCampaign(
   if (!checked.ok) throw new CampaignError(`It cannot launch yet: ${checked.errors.map((finding) => finding.message).join(" ")}`);
   const explicitIds = options.contactIds ?? [];
   const setup = await messagingSetup(ctx, companyId);
-  const { contacts, eligible, suppressedCount, notReachable, clientExcluded } = await launchAudience(ctx, companyId, campaign, steps, explicitIds, setup.config.defaultCountry);
+  const { contacts, eligible, suppressedCount, notReachable, clientExcluded, rulesUnreadable } = await launchAudience(ctx, companyId, campaign, steps, explicitIds, setup.config.defaultCountry);
+  // Fail closed (S6): an icp campaign whose rules, gate or do-not-email list could not be read is held, not launched to nobody.
+  if (rulesUnreadable) throw new CampaignError(RULES_UNREADABLE_MESSAGE);
   if (explicitIds.length > 0 && contacts.length < explicitIds.length) {
     const known = new Set(contacts.map((contact) => contact.id));
     const missing = explicitIds.filter((id) => !known.has(id));
@@ -1249,7 +1258,7 @@ async function launchCampaign(
     campaign,
     details: { from, enrolled, ...(again ? { pausedBy: campaign.pausedBy ?? null } : {}) },
   });
-  return { campaignId: campaign.id, status: "active", enrolled, skippedSuppressed: suppressedCount, skippedNotReachable: notReachable, skippedClients: clientExcluded, skippedRunning, audience, firstStepAt: start.toISOString() };
+  return { campaignId: campaign.id, status: "active", enrolled, skippedSuppressed: suppressedCount ?? 0, skippedNotReachable: notReachable ?? 0, skippedClients: clientExcluded ?? 0, skippedRunning, audience, firstStepAt: start.toISOString() };
 }
 
 function launchSummary(result: LaunchResult): string {
@@ -1653,6 +1662,22 @@ async function onIssueUpdated(ctx: PluginContext, event: PluginEvent) {
   await launchOnApproval(ctx, companyId, campaign, issue.id, personId);
 }
 
+/** `warn`: the reason the gate would leave this eligible contact out, or null. */
+function gateWarningFor(audience: LaunchAudience, contactId: string): LeftOutReason | null {
+  return audience.leftOut.find((person) => person.warnOnly && person.contactId === contactId)?.reason ?? null;
+}
+
+/** The People tab's left-out rows (first 500), each with its reason. */
+function leftOutPeople(audience: LaunchAudience): Array<{ contactId: string; name: string | null; email: string | null; reason: LeftOutReason }> {
+  return audience.leftOut
+    .filter((person) => !person.warnOnly)
+    .slice(0, 500)
+    .map((person) => ({ contactId: person.contactId, name: person.name || null, email: person.email, reason: person.reason }));
+}
+
+/** Launch and approval refuse an icp campaign whose rules could not be read (S6). */
+const RULES_UNREADABLE_MESSAGE = "The email rules, the gate setting or the do-not-email list could not be read just now, so this cold campaign reaches nobody and is held. Nothing was sent. Try again in a few minutes.";
+
 async function requestApproval(ctx: PluginContext, companyId: string, params: Record<string, unknown>, actor: CampaignActor | null) {
   const campaign = await requireCampaign(ctx, companyId, requiredString(params, "campaignId"));
   assertCanRequestApproval(campaign.status);
@@ -1669,7 +1694,9 @@ async function requestApproval(ctx: PluginContext, companyId: string, params: Re
     throw new CampaignError(`Fix these before asking for approval (preflight-campaign shows them again):\n${preflight.errors.map((finding) => `- ${finding.message}${finding.fix ? ` (${finding.fix})` : ""}`).join("\n")}`);
   }
   const setup = await messagingSetup(ctx, companyId);
-  const { contacts, eligible, suppressedCount, notReachable, clientExcluded, reach, agentRecorded } = await launchAudience(ctx, companyId, campaign, steps, [], setup.config.defaultCountry);
+  const resolved = await launchAudience(ctx, companyId, campaign, steps, [], setup.config.defaultCountry);
+  if (resolved.rulesUnreadable) throw new CampaignError(RULES_UNREADABLE_MESSAGE);
+  const { contacts, eligible, suppressedCount, notReachable, reach, agentRecorded } = resolved;
   const audience = audienceLine(campaign, contacts.length);
   const start = campaign.startAt && Date.parse(campaign.startAt) > Date.now() ? `on ${campaign.startAt.slice(0, 10)}` : "as soon as it is approved";
   const preview = steps
@@ -1701,7 +1728,8 @@ async function requestApproval(ctx: PluginContext, companyId: string, params: Re
     "",
     `See every email, who gets it and when on the Campaigns page: [${campaign.name}](${await campaignPageLink(ctx, companyId, campaign)}).`,
     "",
-    `- **Audience:** ${audience}${suppressedCount ? `. ${suppressedCount} unsubscribed or bounced address${suppressedCount === 1 ? " is" : "es are"} left out, so ${eligible.length} get it` : ""}${notReachable ? `. ${notReachable} ha${notReachable === 1 ? "s" : "ve"} no mobile number or no opt-in on record and ${notReachable === 1 ? "is" : "are"} left out` : ""}${clientExcluded ? `. ${clientExcluded} current or former client${clientExcluded === 1 ? " is" : "s are"} left out (a cold campaign never reaches a client)` : ""}.`,
+    `- **Audience:** ${audience}${suppressedCount ? `. ${suppressedCount} unsubscribed or bounced address${suppressedCount === 1 ? " is" : "es are"} left out, so ${eligible.length} get it` : ""}${notReachable ? `. ${notReachable} ha${notReachable === 1 ? "s" : "ve"} no mobile number or no opt-in on record and ${notReachable === 1 ? "is" : "are"} left out` : ""}.`,
+    ...gateApprovalLines(resolved),
     deliveryLine,
     ...(automatic && preflight.sentAs ? [`- **Sent as:** ${preflight.sentAs}.`] : []),
     ...(automatic && used.includes("email") ? ["- **Added to every email:** who sent it and how to stop (an unsubscribe link and \"reply STOP\"), after the text below."] : []),

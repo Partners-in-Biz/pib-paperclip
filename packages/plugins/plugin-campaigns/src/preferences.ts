@@ -7,6 +7,15 @@ import {
   type PreferencesActionContext,
   type PreferenceValue,
 } from "@partnersinbiz/pib-plugin-kit";
+import { LOCAL_BOARD_USER_ID } from "./owner.js";
+
+export const EMAIL_BASIS_GATES = ["off", "warn", "enforce"] as const;
+export type EmailBasisGate = (typeof EMAIL_BASIS_GATES)[number];
+
+/** Anything unknown is `off` (the default); the preference store only accepts the three values. */
+export function parseEmailBasisGate(value: unknown): EmailBasisGate {
+  return (EMAIL_BASIS_GATES as readonly unknown[]).includes(value) ? (value as EmailBasisGate) : "off";
+}
 
 /** The instance's own company (PAR) keeps the old defaults; every other company reads neutral ones. */
 const OWN_COMPANY_PREFIX = "PAR";
@@ -72,6 +81,14 @@ export const campaignsPreferences = definePreferences({
       min: 1,
       max: 10000,
     },
+    // W1-07 (plan PAR-20807 rev 3, section 7 and 14 note 7): one default, `off`, everywhere. Only the company owner changes it.
+    emailBasisGate: {
+      type: "enum",
+      label: "Email gate: lawful basis per country",
+      help: "off: the audience is as before. warn: the same people get it, and the approval and the People tab count who the rules would leave out. enforce: they are left out. Only the company owner changes this.",
+      default: "off",
+      options: EMAIL_BASIS_GATES,
+    },
   },
   ownCompanyPins: { defaultFromName: "Partners in Biz" },
   isOwnCompany: async (ctx, companyId) => (await ctx.companies.get(companyId))?.issuePrefix === OWN_COMPANY_PREFIX,
@@ -79,9 +96,42 @@ export const campaignsPreferences = definePreferences({
 
 export const readCampaignPreferences = (ctx: PluginContext, companyId: string) => readPreferences(ctx, companyId, campaignsPreferences);
 
+/**
+ * The email gate for a company. `strict` (an icp campaign): a failed read throws, so the caller fails closed (S6);
+ * otherwise a failed read is `off`, today's answer.
+ */
+export async function readEmailBasisGate(ctx: PluginContext, companyId: string, options: { strict?: boolean } = {}): Promise<EmailBasisGate> {
+  const values = await readPreferences(ctx, companyId, campaignsPreferences, { strict: options.strict === true });
+  return parseEmailBasisGate(values.emailBasisGate);
+}
+
 export async function preferencesLoad(ctx: PluginContext, companyId: string) {
   return { fields: describePreferences(campaignsPreferences), values: await readCampaignPreferences(ctx, companyId) };
 }
 
-export const preferencesSave = (ctx: PluginContext, context: PreferencesActionContext, patch: Record<string, PreferenceValue | null>) =>
-  savePreferences(ctx, context, campaignsPreferences, patch);
+/** Preferences only the company owner changes (an admin may change the rest). */
+const OWNER_ONLY_FIELDS = ["emailBasisGate"] as const;
+
+export async function preferencesSave(ctx: PluginContext, context: PreferencesActionContext, patch: Record<string, PreferenceValue | null>) {
+  const touched = OWNER_ONLY_FIELDS.filter((id) => patch && typeof patch === "object" && Object.hasOwn(patch, id));
+  if (touched.length > 0) {
+    const refusal = await ownerOnlyRefusal(ctx, context);
+    if (refusal) return { ok: false as const, error: refusal };
+  }
+  return savePreferences(ctx, context, campaignsPreferences, patch);
+}
+
+/** Null when the caller is the company owner (or the local board); else why not. Fails closed on a failed role read. */
+async function ownerOnlyRefusal(ctx: PluginContext, context: PreferencesActionContext): Promise<string | null> {
+  const companyId = typeof context.companyId === "string" ? context.companyId.trim() : "";
+  const userId = context.actor?.type === "user" && typeof context.actor.userId === "string" ? context.actor.userId.trim() : "";
+  if (!companyId || !userId) return "Only the company owner can change the email gate";
+  if (userId === LOCAL_BOARD_USER_ID) return null;
+  try {
+    const members = await ctx.access.members.list({ companyId });
+    const role = members.find((m) => m.principalType === "user" && m.principalId === userId && m.status === "active")?.membershipRole;
+    return role === "owner" ? null : "Only the company owner can change the email gate";
+  } catch {
+    return "Cannot verify your role";
+  }
+}

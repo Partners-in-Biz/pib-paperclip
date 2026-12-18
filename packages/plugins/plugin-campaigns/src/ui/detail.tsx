@@ -9,7 +9,8 @@ import { approvalState, bodyPreview, modeChoices, modeOf, modeTitle, DELIVERY_DE
 import { ApprovalBar, type ApproveInput } from "./approval-bar.js";
 import { StatusPill } from "./overview.js";
 import { AddPeople, ClientListMembers, NewPeoplePanel, type AddPeopleApi, type NewPerson } from "./add-people.js";
-import { PeopleTab, type AudiencePerson } from "./people.js";
+import { PeopleTab, type AudiencePerson, type LeftOutRow } from "./people.js";
+import { reasonCountsLine, type ReasonCounts } from "../left-out.js";
 import type { CampaignChange } from "../db.js";
 import { ResultsTab, type ResultsPayload, type ResultsRange } from "./results.js";
 import { LiveChanges, type LiveChangesActions } from "./live-changes.js";
@@ -59,10 +60,18 @@ export interface CampaignDetailData {
   audience: {
     matching: number;
     willGet: number;
-    leftOut: number;
-    notReachable?: number;
+    /** Null when a read failed (unknown, never 0). */
+    leftOut: number | null;
+    notReachable?: number | null;
     /** Left out as clients (cold campaign, W1-23). */
-    clientExcluded?: number;
+    clientExcluded?: number | null;
+    /** Left out, per reason (W1-07). Null when unknown. */
+    reasons?: ReasonCounts | null;
+    gate?: "off" | "warn" | "enforce" | null;
+    /** `warn`: who the gate would leave out, per reason; they still get it. Null when unknown. */
+    gateWarnings?: ReasonCounts | null;
+    /** An icp campaign whose rules could not be read: nobody gets it, counts unknown (S6). */
+    rulesUnreadable?: boolean;
     sample: string[];
     /** For the approval bar: first names of the first few, current clients among them (own campaign), and the hash Approve sends. */
     firstNames?: string[];
@@ -87,6 +96,8 @@ export interface CampaignDetailData {
   peopleCapped?: boolean;
   /** Before launch: who would get it. */
   audiencePeople?: AudiencePerson[] | null;
+  /** Before launch: who the audience leaves out, each with the reason (W1-07). */
+  leftOutPeople?: LeftOutRow[] | null;
   /** A launched campaign: people who match the audience now and are not in it (the first 200, and how many in all). */
   newPeople?: NewPerson[] | null;
   newPeopleCount?: number | null;
@@ -329,10 +340,17 @@ export function CampaignDetail({ data, actions, linkFor, now = new Date(), initi
           audience ? (
             <p style={{ margin: 0, fontSize: 13 }}>
               <strong>{plural(audience.willGet, "contact")}</strong> will get it
-              {audience.leftOut ? <span style={{ color: tokens.muted }}> · {audience.leftOut} left out (unsubscribed or bounced)</span> : null}
-              {audience.notReachable ? <span style={{ color: tokens.muted }}> · {audience.notReachable} left out (no mobile number or no opt-in)</span> : null}
-              {audience.clientExcluded ? <span style={{ color: tokens.muted }}> · {audience.clientExcluded} left out (current or former clients)</span> : null}
-              {audience.willGet === 0 ? <span style={{ color: tone("warn").fg }}> · nobody matches this audience yet</span> : null}
+              {audience.rulesUnreadable ? <span style={{ color: tone("bad").fg }}> · held: the email rules or the do-not-email list could not be read, so how many are left out is unknown</span> : audience.reasons ? (
+                reasonCountsLine(audience.reasons) ? <span style={{ color: tokens.muted }}> · left out: {reasonCountsLine(audience.reasons)}</span> : null
+              ) : (
+                <>
+                  {audience.leftOut ? <span style={{ color: tokens.muted }}> · {audience.leftOut} left out (unsubscribed or bounced)</span> : null}
+                  {audience.notReachable ? <span style={{ color: tokens.muted }}> · {audience.notReachable} left out (no mobile number or no opt-in)</span> : null}
+                  {audience.clientExcluded ? <span style={{ color: tokens.muted }}> · {audience.clientExcluded} left out (current or former clients)</span> : null}
+                </>
+              )}
+              {audience.gate === "warn" ? <span style={{ color: tone("warn").fg }}> · email gate (warn): {audience.gateWarnings ? (reasonCountsLine(audience.gateWarnings) ? `the rules would leave out ${reasonCountsLine(audience.gateWarnings)}` : "the rules leave nobody out") : "unknown, the rules could not be read"}</span> : null}
+              {audience.willGet === 0 && !audience.rulesUnreadable ? <span style={{ color: tone("warn").fg }}> · nobody matches this audience yet</span> : null}
             </p>
           ) : <Muted>The audience could not be read just now.</Muted>
         ) : (
@@ -376,6 +394,7 @@ export function CampaignDetail({ data, actions, linkFor, now = new Date(), initi
         <PeopleTab
           people={data.people ?? null}
           audience={data.audiencePeople ?? null}
+          leftOut={data.leftOutPeople ?? null}
           capped={Boolean(data.peopleCapped)}
           total={enrolled.total}
           draft={draft}

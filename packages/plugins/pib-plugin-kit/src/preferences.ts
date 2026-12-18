@@ -182,14 +182,19 @@ async function seedIfOwn(ctx: PluginContext, companyId: string, schema: Preferen
   }
 }
 
-/** Effective values: row, else saved legacy value, else default. No role check, no `members.list`. */
-export async function readPreferences(ctx: PluginContext, companyId: string, schema: PreferencesSchema): Promise<PreferenceValues> {
+/**
+ * Effective values: row, else saved legacy value, else default. No role check, no `members.list`.
+ * `strict`: a failed read of the saved row throws instead of falling back to the defaults, for a caller that must fail
+ * closed when it cannot know the saved value (a safety flag whose default is the loose answer).
+ */
+export async function readPreferences(ctx: PluginContext, companyId: string, schema: PreferencesSchema, options: { strict?: boolean } = {}): Promise<PreferenceValues> {
   if (typeof companyId !== "string" || !companyId.trim()) throw new Error("companyId is required");
   const raw = await rawConfig(ctx, companyId);
   let row: Row | null = null;
   try {
     row = (await getRow(ctx, companyId)) ?? (await seedIfOwn(ctx, companyId, schema, raw));
-  } catch {
+  } catch (error) {
+    if (options.strict) throw error;
     row = null;
   }
   return effective(ctx, companyId, schema, row, raw);
