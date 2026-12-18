@@ -169,7 +169,7 @@ describe("deleting a company", () => {
     expect(store.contacts!.map((c) => c.id)).toContain("ada");
     expect(store.contact_companies!.map((l) => l.account_id)).toEqual(["globex"]);
     expect(store.deals!.find((d) => d.id === "d-acme")).toMatchObject({ account_id: null, contact_id: "ada" });
-    expect(emitted(emit, "company.deleted")).toEqual([expect.objectContaining({ id: "acme", key: "company:acme:deleted" })]);
+    expect(emitted(emit, "company.deleted")).toEqual([expect.objectContaining({ id: "acme", key: expect.stringMatching(/^company:acme:deleted:/) })]);
     // Ada is touched so the next share carries her without the link.
     expect(store.contacts!.find((c) => c.id === "ada")!.updated_at).not.toBe("2026-01-01T00:00:00Z");
   });
