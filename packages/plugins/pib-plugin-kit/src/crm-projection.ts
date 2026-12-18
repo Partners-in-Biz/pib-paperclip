@@ -22,6 +22,7 @@
  *
  * A consumer that passes `outreach: true` also adds, on crm_contacts:
  *   country text, entity_type text, lawful_basis text, basis_source text, icp_id text (all nullable).
+ * A consumer that passes `companyCountry: true` also adds, on crm_companies: country text (nullable).
  */
 import type { PluginContext, PluginEvent } from "@paperclipai/plugin-sdk";
 import type { ClientKind, ClientRef } from "./client-ref.js";
@@ -77,6 +78,11 @@ export interface CrmCompanyEvent {
   managers?: CrmCompanyManagers | null;
   /** Paid services explicitly enabled on the client's CRM profile (e.g. ["seo", "social"]). Opt-in through `companyServices`. */
   services?: string[] | null;
+  /**
+   * The company's country (ISO 3166-1 alpha-2) from CRM `custom.country` (PAR-20856). Opt-in through `companyCountry`.
+   * Absent from a CRM older than 0.67.0.
+   */
+  country?: string | null;
 }
 
 /**
@@ -150,6 +156,11 @@ export function registerCrmProjection(
      * the consumer adds those text columns itself. Needed by Campaigns' email basis gate.
      */
     outreach?: boolean;
+    /**
+     * Also keep the company's `country` on crm_companies; the consumer adds a `country text` column itself (PAR-20856).
+     * Needed by Campaigns' basis verdict (a ZA company country forces ZA rules).
+     */
+    companyCountry?: boolean;
   } ={ companies: true, contacts: true },
 ): void {
   const guard = (label: string, fn: (event: PluginEvent) => Promise<void>) => async (event: PluginEvent) => {
@@ -181,6 +192,14 @@ export function registerCrmProjection(
         columns.push(column);
         values.push(`$${params.length}::jsonb`);
         updates.push(`${column} = EXCLUDED.${column}`);
+      }
+      // An event without `country` (a CRM older than 0.67.0) leaves the stored value as it is. Without the option the
+      // statement stays byte-identical to kit 0.44.0 (tests/crm-projection-company-country.spec.ts).
+      if (options.companyCountry === true && p.country !== undefined) {
+        params.push(cleanCountry(p.country));
+        columns.push("country");
+        values.push(`$${params.length}`);
+        updates.push("country = EXCLUDED.country");
       }
       await ctx.db.execute(
         `INSERT INTO ${namespace}.crm_companies (${columns.join(", ")})
@@ -263,13 +282,18 @@ export function cleanManagers(value: unknown): CrmCompanyManagers | null {
   return { ownerUserId: str(v.ownerUserId), managerUserIds: [...new Set(ids)] };
 }
 
+/** A country kept only as two letters, upper case; anything else is null. */
+export function cleanCountry(value: unknown): string | null {
+  const country = typeof value === "string" ? value.trim().toUpperCase() : "";
+  return /^[A-Z]{2}$/.test(country) ? country : null;
+}
+
 /** The outreach facts of an event, each null when missing or unreadable; a country is kept only as two letters, upper case. */
 export function cleanContactOutreach(value: unknown): CrmContactOutreach {
   const v = value && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : {};
   const str = (x: unknown) => (typeof x === "string" && x.trim() ? x.trim().slice(0, 200) : null);
-  const country = str(v.country)?.toUpperCase() ?? null;
   return {
-    country: country && /^[A-Z]{2}$/.test(country) ? country : null,
+    country: cleanCountry(v.country),
     entityType: str(v.entityType),
     lawfulBasis: str(v.lawfulBasis),
     basisSource: str(v.basisSource),
