@@ -415,6 +415,11 @@ describe("TikTok", () => {
     expect((out as { error: string }).error).toMatch(/upload failed/i);
   });
 
+  it("always asks TikTok to show the consent page", () => {
+    const { url } = tiktokProvider.authorize(env("tiktok"), "st");
+    expect(new URL(url).searchParams.get("disable_auto_auth")).toBe("1");
+  });
+
   it("exchanges the code with a form body", async () => {
     const { calls } = mockFetch([
       ["POST https://open.tiktokapis.com/v2/oauth/token/", () => json({ access_token: "tt", refresh_token: "rr", expires_in: 86400, open_id: "o1", scope: "user.info.basic,video.publish" })],
