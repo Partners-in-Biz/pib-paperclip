@@ -137,6 +137,8 @@ export function normaliseRequest(payload: unknown, sender: string): { request: M
     context,
     labels: (Array.isArray(p.labels) ? p.labels : []).map((l) => str(l, 200)).filter((l): l is string => Boolean(l)).slice(0, 10),
     marketing: p.marketing === true,
+    // Cold mail (W1-25) is marketing too; the flag survives a stored-row retry, so a retry is refused the same way.
+    ...(p.cold === true ? { cold: true, marketing: true } : {}),
   };
   if (to.length + cc.length + bcc.length === 0 && problems.length === 0) problems.push("The message has no recipients");
   if (!request.html && !request.text) problems.push("The message has no body");

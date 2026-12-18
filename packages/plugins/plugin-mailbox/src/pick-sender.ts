@@ -20,6 +20,11 @@
  * above is made as usual and then turned into `dry-run`, so the message goes to the mock outbox and never over the
  * network. A pick that `failed` stays failed (the canary sees the same refusal a real send would get). Drafts never send
  * and are picked as usual.
+ *
+ * Cold (`request.cold`, W1-25, plan PAR-20807 rev 3, 4.3 and 9): a step of an ICP campaign or mail to an `outbound:*`
+ * contact. It never takes the provider path (Resend, SES: their terms forbid cold mail) or the default account, under
+ * any `prefer`, and never falls back. There is no cold lane yet, so it FAILS for good; only a dry-run send goes to the
+ * mock outbox.
  */
 import type { MailSendRequested } from "@partnersinbiz/pib-plugin-kit";
 import { espReadiness, type LoadedConfig } from "./config.js";
@@ -35,8 +40,8 @@ import type { AccountRow } from "./gmail/types.js";
 export interface PickedSender {
   /** `failed`: the send cannot go out and must not go anywhere else; `problem` says why (permanent). `dry-run`: the company is in dry run; the mock outbox takes it. */
   kind: "gmail" | "esp" | "failed" | "dry-run";
-  /** dry-run only: the way the message would have gone. */
-  via?: "gmail" | "esp";
+  /** dry-run only: the way the message would have gone (`cold`: nowhere, a live cold send fails). */
+  via?: "gmail" | "esp" | "cold";
   account: AccountRow | null;
   /** The provider's record of the account's domain (esp only). */
   domain: EspDomainRow | null;
@@ -92,13 +97,24 @@ async function pickMarketing(env: Pick<Env, "store" | "ctx" | "now">, esp: Loade
   return espPick(env, chosen);
 }
 
+/** Why a cold send never goes out in wave 1 (plan PAR-20807 rev 3, 4.3 and 9). */
+export const COLD_REFUSED =
+  "Not sent: this is cold outreach (a campaign built from an ICP, or a contact tagged outbound:*). Cold mail never goes through the email provider (Resend, Amazon SES: their terms forbid it) or the company's default account, and there is no cold sending lane yet. Nothing was sent.";
+
 export async function pickSender(
   env: Pick<Env, "store" | "ctx" | "now">,
   loaded: LoadedConfig,
   companyId: string,
-  request: Pick<MailSendRequested, "from" | "marketing" | "context">,
+  request: Pick<MailSendRequested, "from" | "marketing" | "context" | "cold">,
   options: { send?: boolean } = {},
 ): Promise<PickedSender> {
+  // Cold (W1-25): never the provider path, never the default account, never a fallback. Only a dry-run company's mock
+  // outbox takes it; the live pick is used there for the From address and the client scope only, nothing is sent.
+  if (request.cold === true) {
+    if (!options.send || !(await readDryRun(env.ctx, companyId)).dryRun) return failure(COLD_REFUSED);
+    const live = await pickLive(env, loaded, companyId, request);
+    return { kind: "dry-run", via: "cold", account: live.kind === "failed" ? null : live.account, domain: null, ...(live.fromAddress ? { fromAddress: live.fromAddress } : {}) };
+  }
   const picked = await pickLive(env, loaded, companyId, request);
   if (!options.send || picked.kind === "failed") return picked;
   if (!(await readDryRun(env.ctx, companyId)).dryRun) return picked;
