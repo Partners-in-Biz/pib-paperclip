@@ -184,6 +184,10 @@ Core keeps sending the run's person in `onBehalfOfUserId` for older kits, also f
 
 `registerCrmProjection(ctx, ns, { ..., outreach: true })` also keeps a contact's `country`, `entity_type`, `lawful_basis`, `basis_source` and `icp_id` on `crm_contacts` (the consumer adds those nullable text columns; Campaigns 028 has them). The CRM (0.65.0) sends them as `CrmContactEvent.outreach`; `cleanContactOutreach` keeps a country only as two upper-case letters and makes blanks null. `outreach: null` clears them; an event without `outreach` (an older CRM) leaves them alone. A consumer without the option gets the 0.40.1 contact upsert byte for byte (`tests/crm-projection-outreach.spec.ts`), so the other nine consumers behave the same when rebuilt. Release order (plan PAR-20807 N1): kit, CRM 0.65.0, then Campaigns 0.37.0; each step is safe on its own (an old CRM sends no `outreach`, an old Campaigns ignores it).
 
+## Company country in the CRM copy (0.45.0, PAR-20856)
+
+`registerCrmProjection(ctx, ns, { ..., companyCountry: true })` also keeps a company's `country` on `crm_companies` (the consumer adds the nullable text column; Campaigns 030 has it). The CRM (0.67.0) sends it as `CrmCompanyEvent.country` from the company's `custom.country`; `cleanCountry` keeps it only as two upper-case letters (the same rule `cleanContactOutreach` now uses for a contact). `country: null` clears it; an event without `country` (an older CRM) leaves it alone. A consumer without the option gets the 0.44.0 company upsert byte for byte (`tests/crm-projection-company-country.spec.ts`), so the other consumers behave the same when rebuilt. Release order: kit, CRM 0.67.0, then Campaigns 0.45.0; each step is safe on its own (an old CRM sends no `country`, an old Campaigns ignores it).
+
 ## Domain suppression event (0.42.2, PAR-20825)
 
 `ContactSuppressed` has an optional `domain`: a whole-domain row from Campaigns (`email` is empty). A receiver that needs a valid address ignores it.

@@ -6,16 +6,15 @@
  * `form` or `reply`, evidence); `record-channel-consent` refuses channel email (`sender-tools.ts`), so no agent tool writes one.
  * The rules themselves are in the kit (`outreach-verdict.ts`); this file reads the rows and calls it.
  *
- * Company country is NOT passed to the kit: the CRM copy (`crm_companies`) carries no country, so a ZA company country
- * cannot force ZA rules here (the kit supports it for callers that have it). ZA signals read here: .za email, .za company
- * domain, +27 phone.
+ * ZA signals read here: .za email, .za company domain, +27 phone, and a company country ZA (`crm_companies.country`, 030,
+ * from the CRM company's custom.country through the kit's `companyCountry` projection; W1-29, PAR-20856).
  * `existingCustomer` comes from CRM lifecycle, which agents can write. It is a claim: W1-23 exclusion and the W1-07 gate must
  * not treat it as proof beyond this verdict's s69(3) route.
  *
  * Reads are not caught here: a failed read throws and the caller fails closed (S6).
  */
 import type { PluginContext } from "@paperclipai/plugin-sdk";
-import { listCrmCompanies, outreachVerdict, OUTREACH_REGIMES, textArrayParam, type CrmContactRow, type EmailConsentRow, type OutreachRegime, type OutreachVerdict } from "@partnersinbiz/pib-plugin-kit";
+import { outreachVerdict, OUTREACH_REGIMES, textArrayParam, type CrmContactRow, type EmailConsentRow, type OutreachRegime, type OutreachVerdict } from "@partnersinbiz/pib-plugin-kit";
 import { table, type ContactBasisRow } from "./db.js";
 
 /** The owner's rows from `outreach_rules` for a company, by country. Empty means the code defaults apply. */
@@ -58,6 +57,16 @@ async function readContacts(ctx: PluginContext, companyId: string, ids: readonly
   );
 }
 
+/** The CRM copy's companies with their country (030); the kit's `listCrmCompanies` does not select it. */
+async function readCompanies(ctx: PluginContext, companyId: string): Promise<CompanyRow[]> {
+  return ctx.db.query<CompanyRow>(
+    `SELECT id, domain, lifecycle, country FROM ${ctx.db.namespace}.crm_companies WHERE company_id = $1 AND deleted = false`,
+    [companyId],
+  );
+}
+
+type CompanyRow = { id: string; domain: string | null; lifecycle: string | null; country: string | null };
+
 /**
  * The verdict for each contact in the CRM copy, by contact id, for one sender. A contact that is not in the copy gets no
  * country and so `unknown_country`. A contact with several addresses passes on the first one with valid consent.
@@ -69,7 +78,7 @@ export async function basisVerdicts(ctx: PluginContext, companyId: string, conta
   const [overrides, contacts, companies] = await Promise.all([
     readRegimeOverrides(ctx, companyId),
     readContacts(ctx, companyId, ids),
-    listCrmCompanies(ctx, ctx.db.namespace, companyId),
+    readCompanies(ctx, companyId),
   ]);
   const companyById = new Map(companies.map((c) => [c.id, c]));
   const consents = await readEmailConsents(ctx, companyId, contacts.flatMap((c) => c.emails ?? []), senderKey);
@@ -88,9 +97,14 @@ export async function basisVerdicts(ctx: PluginContext, companyId: string, conta
       existingCustomer: (contact.lifecycle ?? "").trim().toLowerCase() === "customer" || accounts.some((c) => (c.lifecycle ?? "").trim().toLowerCase() === "customer"),
       overrides,
     };
-    // A ZA domain at any of the contact's companies is a ZA signal.
+    // A ZA domain, or a country ZA, at any of the contact's companies is a ZA signal.
     const zaCompany = accounts.find((c) => (c.domain ?? "").trim().toLowerCase().endsWith(".za"));
-    out.set(contact.id, outreachVerdict({ ...base, companyDomain: zaCompany?.domain ?? accounts[0]?.domain ?? null }));
+    const zaCountry = accounts.find((c) => (c.country ?? "").trim().toUpperCase() === "ZA");
+    out.set(contact.id, outreachVerdict({
+      ...base,
+      companyDomain: zaCompany?.domain ?? accounts[0]?.domain ?? null,
+      companyCountry: zaCountry?.country ?? accounts[0]?.country ?? null,
+    }));
   }
   for (const id of ids) if (!out.has(id)) out.set(id, outreachVerdict({ country: null, entityType: null, claimedBasis: null, emails: [], phones: [], consent: null, existingCustomer: false }));
   return out;

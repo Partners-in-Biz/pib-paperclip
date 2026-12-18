@@ -242,7 +242,7 @@ const plugin = definePlugin({
       });
     // `managers` (stage B2): who manages each company, so a limited person's own companies can be read here.
     // `outreach` (PAR-20821): each contact's country, entity type, lawful basis, basis source and ICP, for the email basis gate.
-    registerCrmProjection(ctx, ctx.db.namespace, { companies: true, contacts: true, companyManagers: true, companyServices: true, outreach: true });
+    registerCrmProjection(ctx, ctx.db.namespace, { companies: true, contacts: true, companyManagers: true, companyServices: true, outreach: true, companyCountry: true });
     registerModuleWatch(ctx);
     registerRoleWatch(ctx);
     // A client's issues open in the client's own project (the CRM's link), else the managed Campaigns project.

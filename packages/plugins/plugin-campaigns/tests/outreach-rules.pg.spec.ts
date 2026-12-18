@@ -96,8 +96,20 @@ describe.skipIf(!available)("basisVerdicts (postgres)", () => {
     expect(all.get("missing")).toMatchObject({ allowed: false, reason: "unknown_country" });
   });
 
-  // Gap, named: a ZA company country alone cannot force ZA rules here, because crm_companies has no country column.
-  it.todo("company country ZA forces ZA rules (needs a projected company country)");
+  it("company country ZA forces ZA rules, with no other ZA signal (W1-29, PAR-20856)", async () => {
+    await q(`INSERT INTO ${N}.crm_companies (id, company_id, name, domain, lifecycle, updated_at, country) VALUES ('za-co', $1, 'Za Co', 'zaco.example', 'prospect', now(), 'ZA')`, [CO]);
+    await q(`INSERT INTO ${N}.crm_companies (id, company_id, name, domain, lifecycle, updated_at, country) VALUES ('gb-co', $1, 'Gb Co', 'gbco.example', 'prospect', now(), 'GB')`, [CO]);
+    // A second company with no country does not hide the ZA one.
+    await q(`INSERT INTO ${N}.crm_companies (id, company_id, name, domain, lifecycle, updated_at) VALUES ('plain', $1, 'Plain', 'plain.example', 'prospect', now())`, [CO]);
+    await contact("c1", "a@plain.example", { country: "GB", entity: "company", basis: "legitimate_interest", accounts: ["plain", "za-co"] });
+    await contact("c2", "b@plain.example", { country: "GB", entity: "company", basis: "legitimate_interest", accounts: ["gb-co"] });
+    const all = await basisVerdicts(h.ctx, CO, ["c1", "c2"], "");
+    expect(all.get("c1")).toMatchObject({ allowed: false, reason: "needs_consent", country: "ZA", regime: "consent_required", zaOverride: true });
+    expect(all.get("c2")).toMatchObject({ allowed: true, basis: "legitimate_interest", country: "GB" });
+    // A deleted ZA company is no signal.
+    await q(`UPDATE ${N}.crm_companies SET deleted = true WHERE id = 'za-co'`);
+    expect((await basisVerdicts(h.ctx, CO, ["c1"], "")).get("c1")).toMatchObject({ allowed: true, country: "GB" });
+  });
 
   it("owner rows override the defaults; DE stays blocked", async () => {
     await contact("c1", "a@x.example", { country: "FR", basis: "legitimate_interest" });

@@ -26,9 +26,9 @@ describe("manifest 0.6", () => {
   });
 
   it("is version 0.8.8 everywhere", () => {
-    expect(manifest.version).toBe("0.44.0");
-    expect(PLUGIN_VERSION).toBe("0.44.0");
-    expect(pkg.version).toBe("0.44.0");
+    expect(manifest.version).toBe("0.45.0");
+    expect(PLUGIN_VERSION).toBe("0.45.0");
+    expect(pkg.version).toBe("0.45.0");
   });
 
   it("declares the activity.log.write capability", () => {
@@ -128,7 +128,7 @@ describe("migrations", () => {
   it("014 is a migration, passes the host guard, widens the step event kinds and indexes the sent events by address", () => {
     const sql = read("014_campaigns.sql");
     expect(files[13]).toBe("014_campaigns.sql");
-    expect(files).toHaveLength(28);
+    expect(files).toHaveLength(29);
     for (const statement of splitSqlStatements(sql)) expect(() => validateMigrationStatement(statement, NAMESPACE), statement.slice(0, 80)).not.toThrow();
     for (const line of sql.split("\n").filter((l) => l.trim().startsWith("--"))) expect(line).not.toMatch(/['"]/);
     // Every kind of 013 stays allowed, and the two new ones are added.
@@ -137,6 +137,15 @@ describe("migrations", () => {
     expect(sql).not.toMatch(/\bdelete\b/i);
     expect(sql).not.toMatch(/\bdrop\s+table\b/i);
     expect(sql).not.toMatch(/\bupdate\b/i);
+  });
+
+  it("030 is the last migration, passes the host guard and only adds the nullable crm_companies.country (PAR-20856)", () => {
+    const sql = read("030_campaigns.sql");
+    expect(files.at(-1)).toBe("030_campaigns.sql");
+    for (const statement of splitSqlStatements(sql)) expect(() => validateMigrationStatement(statement, NAMESPACE), statement.slice(0, 80)).not.toThrow();
+    for (const line of sql.split("\n").filter((l) => l.trim().startsWith("--"))) expect(line).not.toMatch(/['"]/);
+    const code = sql.split("\n").filter((l) => !l.trim().startsWith("--")).join("\n").trim();
+    expect(code).toBe(`ALTER TABLE ${NAMESPACE}.crm_companies ADD COLUMN IF NOT EXISTS country text;`);
   });
 
   it("017 is a migration, passes the host guard and only adds nullable feed columns and an index", () => {
