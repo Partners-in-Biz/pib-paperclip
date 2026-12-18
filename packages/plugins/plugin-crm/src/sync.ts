@@ -33,6 +33,8 @@ interface CompanyEventRow {
   manager_user_ids?: unknown;
   /** Paid services from client_profiles; when present, projected to crm_companies.services in other plugins. */
   services?: unknown;
+  /** `custom->>'country'`; the company's country travels only when this was selected (PAR-20856). */
+  country?: string | null;
   updated_at: unknown;
 }
 
@@ -75,6 +77,8 @@ export function companyEvent(row: CompanyEventRow): CrmCompanyEvent {
     },
     ...("manager_user_ids" in row ? { managers: managersEvent(row) } : {}),
     ...("services" in row ? { services: asStringList(row.services) } : {}),
+    // Upper-cased here; the kit copy keeps it only as two letters (`cleanCountry`).
+    ...("country" in row ? { country: typeof row.country === "string" && row.country.trim() ? row.country.trim().toUpperCase() : null } : {}),
   };
 }
 
@@ -128,7 +132,7 @@ export async function emitChanges(
   const since = sinceSeconds == null ? null : Math.max(1, Math.floor(sinceSeconds));
   const companies = await ctx.db.query<CompanyEventRow>(
     `SELECT id, name, domain, lifecycle, billing_email, phone, address, vat_number, registration_number, hosted_company_id, hosted_plan,
-            owner_user_id, manager_user_ids, updated_at
+            owner_user_id, manager_user_ids, custom->>'country' AS country, updated_at
        FROM ${table(ctx, "companies")}
       WHERE company_id = $1 AND ($2::int IS NULL OR updated_at > now() - make_interval(secs => $2::int))
       ORDER BY updated_at`,
@@ -152,7 +156,7 @@ export async function emitChanges(
     for (const ref of recentlyUpdatedRefs) {
       const extra = await ctx.db.query<CompanyEventRow>(
         `SELECT id, name, domain, lifecycle, billing_email, phone, address, vat_number, registration_number, hosted_company_id, hosted_plan,
-                owner_user_id, manager_user_ids, updated_at
+                owner_user_id, manager_user_ids, custom->>'country' AS country, updated_at
            FROM ${table(ctx, "companies")}
           WHERE company_id = $1 AND id = $2
           LIMIT 1`,

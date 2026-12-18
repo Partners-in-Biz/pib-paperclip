@@ -1874,7 +1874,7 @@ async function createCompany(ctx: PluginContext, viewer: Viewer, params: Record<
       existing.tags = [...existing.tags, ...newTags];
       filled.push("tags");
     }
-    for (const [key, value] of Object.entries(customOf(params) ?? {})) {
+    for (const [key, value] of Object.entries(companyCustomOf(params) ?? {})) {
       const current = existing.custom[key];
       if (value === null || value === undefined || value === "" || (current !== null && current !== undefined && current !== "")) continue;
       existing.custom = { ...existing.custom, [key]: value };
@@ -1903,7 +1903,7 @@ async function createCompany(ctx: PluginContext, viewer: Viewer, params: Record<
     lifecycle: optionalString(params, "lifecycle"),
     currency: optionalString(params, "currency"),
     tags: stringList(params, "tags"),
-    custom: customOf(params),
+    custom: companyCustomOf(params),
     ownerUserId: viewer.userId,
     assigneeAgentId: viewer.agentId,
   });
@@ -1936,6 +1936,8 @@ async function updateCompany(ctx: PluginContext, viewer: Viewer, params: Record<
   const account = await requireAccount(ctx, viewer, companyIdOf(params));
   const lifecycleBefore = account.lifecycle;
   const patch = patchFrom(params, ["name", "domain", "lifecycle", "currency", "tags", ...BILLING_KEYS]);
+  const country = companyCountryOf(params);
+  if (country !== undefined) patch.country = country;
   refuseCanaryPatch(viewer, patch, true);
   const result = applyFieldPatch({
     columns: {
@@ -2863,6 +2865,28 @@ function customOf(params: Record<string, unknown>): Record<string, unknown> | un
     throw new CrmError("custom must be an object");
   }
   return value;
+}
+
+/**
+ * `country` on create- and update-company (PAR-20856), kept as `custom.country` the way a contact keeps its own: two
+ * letters, upper case. Undefined when not sent or not two letters (left out, the call goes on); null for an empty value
+ * or null (clears it on update).
+ */
+function companyCountryOf(params: Record<string, unknown>): string | null | undefined {
+  const raw = params.country;
+  if (raw === undefined) return undefined;
+  if (raw === null) return null;
+  if (typeof raw !== "string") return undefined;
+  const country = raw.trim().toUpperCase();
+  if (!country) return null;
+  return /^[A-Z]{2}$/.test(country) ? country : undefined;
+}
+
+/** `custom` of a new company, with a valid `country` added as `custom.country`. */
+function companyCustomOf(params: Record<string, unknown>): Record<string, unknown> | undefined {
+  const custom = customOf(params);
+  const country = companyCountryOf(params);
+  return typeof country === "string" ? { ...custom, country } : custom;
 }
 
 function patchFrom(params: Record<string, unknown>, keys: string[]): Record<string, unknown> {
