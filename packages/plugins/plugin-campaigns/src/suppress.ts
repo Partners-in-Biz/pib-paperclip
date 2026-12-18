@@ -29,9 +29,14 @@ import {
   type SuppressionReason,
 } from "@partnersinbiz/pib-plugin-kit";
 import {
+  addSuppressedDomain,
   addSuppression,
+  ownSuppressedDomainsSince,
   ownSuppressionsSince,
+  removeSuppressedDomain,
   stopEnrollmentsForSender,
+  suppressedDomainRows,
+  type SuppressedDomain,
 } from "./db.js";
 import { campaignSuppressionReason, kitSuppressionReason, SUPPRESSION_REASON_LABELS, type CampaignSuppressionReason } from "./domain.js";
 import { PLUGIN_ID } from "./namespace.js";
@@ -201,6 +206,87 @@ export async function reannounceSuppressions(ctx: PluginContext, now = Date.now(
     if (row.reason !== "unsubscribe") continue;
     const at = row.created_at instanceof Date ? row.created_at.toISOString() : String(row.created_at ?? new Date(now).toISOString());
     if (await announceSuppression(ctx, row.company_id, suppressionPayload({ email: row.email, reason: row.reason, scope: row.scope, senderKey: row.sender_key ?? "", at }))) sent += 1;
+  }
+  return sent;
+}
+
+// Domain rows (W1-09, plan PAR-20807 rev 3, M15 and B3): a whole domain never gets cold or marketing email, before a lead exists.
+
+const FREE_MAIL = new Set(["gmail.com", "googlemail.com", "outlook.com", "hotmail.com", "live.com", "yahoo.com", "icloud.com", "me.com", "proton.me", "protonmail.com", "aol.com", "gmx.com", "mweb.co.za", "telkomsa.net"]);
+const DOMAIN_RE = /^(?=.{4,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/;
+
+/** `https://www.AHSLaw.co.za/x`, `@ahslaw.co.za` or `ahslaw.co.za` become `ahslaw.co.za`; null when it is not a domain. */
+export function normalizeDomain(input: unknown): string | null {
+  if (typeof input !== "string") return null;
+  let value = input.trim().toLowerCase().replace(/^[a-z][a-z0-9+.-]*:\/\//, "").replace(/^[^@/]*@/, "");
+  value = value.split(/[/?#:]/)[0]!.replace(/^www\./, "").replace(/\.$/, "");
+  return DOMAIN_RE.test(value) ? value : null;
+}
+
+/** True when `host` is the suppressed domain or one of its subdomains. */
+export function domainCovers(suppressed: string, host: string): boolean {
+  return host === suppressed || host.endsWith(`.${suppressed}`);
+}
+
+/** The domain of an address, lower case; null when it has none. */
+export function emailDomain(email: string): string | null {
+  const at = email.lastIndexOf("@");
+  return at > 0 && at < email.length - 1 ? email.slice(at + 1).trim().toLowerCase() : null;
+}
+
+/** Whether any of `hosts` falls under a suppressed domain; returns the row's domain, or null. */
+export function matchSuppressedDomain(rows: readonly Pick<SuppressedDomain, "domain">[], hosts: readonly string[]): string | null {
+  for (const row of rows) if (hosts.some((host) => domainCovers(row.domain, host))) return row.domain;
+  return null;
+}
+
+export function domainSuppressionPayload(row: { domain: string; reason?: string; senderKey?: string | null; at?: string }): ContactSuppressed {
+  const senderKey = row.senderKey?.trim() || null;
+  return {
+    key: `suppress-domain:${row.domain}:${senderKey ?? "all"}`,
+    email: "",
+    domain: row.domain,
+    reason: "manual",
+    scope: "marketing",
+    source: PLUGIN_ID,
+    clientKind: null,
+    clientRef: null,
+    ...(senderKey ? { senderKey } : {}),
+    at: row.at ?? new Date().toISOString(),
+  };
+}
+
+export interface SuppressDomainResult {
+  domain: string;
+  sender: string;
+  added: boolean;
+  announced: boolean;
+}
+
+/** Adds a domain row (an agent may). Idempotent. `senderKey` empty is every sender. The event carries the domain so Prospecting's copy sees it. */
+export async function suppressDomain(ctx: PluginContext, input: { companyId: string; domain: unknown; reason?: unknown; senderKey: string; actor: string | null }): Promise<SuppressDomainResult> {
+  const domain = normalizeDomain(input.domain);
+  if (!domain) throw new Error("domain must be a domain such as ahslaw.co.za");
+  if (FREE_MAIL.has(domain)) throw new Error(`${domain} is a free mail domain: suppress the addresses (suppress-address), not the whole domain.`);
+  const reason = typeof input.reason === "string" && input.reason.trim() ? input.reason.trim().slice(0, 200) : "manual";
+  const added = await addSuppressedDomain(ctx, { companyId: input.companyId, domain, senderKey: input.senderKey, reason, source: PLUGIN_ID, createdBy: input.actor });
+  const announced = await announceSuppression(ctx, input.companyId, domainSuppressionPayload({ domain, senderKey: input.senderKey }));
+  return { domain, sender: input.senderKey || "every sender", added, announced };
+}
+
+/** Takes a row off. Who may is the caller's check (owner only). */
+export async function unsuppressDomain(ctx: PluginContext, input: { companyId: string; domain: unknown; senderKey: string }): Promise<{ domain: string; sender: string; removed: boolean }> {
+  const domain = normalizeDomain(input.domain);
+  if (!domain) throw new Error("domain must be a domain such as ahslaw.co.za");
+  return { domain, sender: input.senderKey || "every sender", removed: await removeSuppressedDomain(ctx, input.companyId, domain, input.senderKey) };
+}
+
+/** Hourly: announce again the domain rows made in the last 3 days (events are at-most-once). */
+export async function reannounceSuppressedDomains(ctx: PluginContext, now = Date.now()): Promise<number> {
+  const since = new Date(now - REANNOUNCE_HOURS * 3_600_000).toISOString();
+  let sent = 0;
+  for (const row of await ownSuppressedDomainsSince(ctx, PLUGIN_ID, since)) {
+    if (await announceSuppression(ctx, row.companyId, domainSuppressionPayload({ domain: row.domain, senderKey: row.senderKey, at: row.createdAt ?? undefined }))) sent += 1;
   }
   return sent;
 }

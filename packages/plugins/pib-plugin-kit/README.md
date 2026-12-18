@@ -184,6 +184,10 @@ Core keeps sending the run's person in `onBehalfOfUserId` for older kits, also f
 
 `registerCrmProjection(ctx, ns, { ..., outreach: true })` also keeps a contact's `country`, `entity_type`, `lawful_basis`, `basis_source` and `icp_id` on `crm_contacts` (the consumer adds those nullable text columns; Campaigns 028 has them). The CRM (0.65.0) sends them as `CrmContactEvent.outreach`; `cleanContactOutreach` keeps a country only as two upper-case letters and makes blanks null. `outreach: null` clears them; an event without `outreach` (an older CRM) leaves them alone. A consumer without the option gets the 0.40.1 contact upsert byte for byte (`tests/crm-projection-outreach.spec.ts`), so the other nine consumers behave the same when rebuilt. Release order (plan PAR-20807 N1): kit, CRM 0.65.0, then Campaigns 0.37.0; each step is safe on its own (an old CRM sends no `outreach`, an old Campaigns ignores it).
 
+## Domain suppression event (0.42.2, PAR-20825)
+
+`ContactSuppressed` has an optional `domain`: a whole-domain row from Campaigns (`email` is empty). A receiver that needs a valid address ignores it.
+
 ## Strict preference read (0.42.1, PAR-20824)
 
 `readPreferences(ctx, companyId, schema, { strict: true })` throws when the saved row cannot be read instead of falling back to the defaults. For a safety flag whose default is the loose answer (Campaigns `emailBasisGate` on an icp campaign, S6). Without `strict` nothing changes.

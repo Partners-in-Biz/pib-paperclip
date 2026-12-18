@@ -142,7 +142,7 @@ import { applyImport, clientLeadsForPicker, listMembersWithReach, person, pickab
 import { CLIENT_LEADS_EVENTS, crmClientLeadsReader, onClientLeadsErased, registerClientLeadsReplies } from "./client-leads.js";
 import { CAMPAIGNS_PROJECT_KEY } from "./namespace.js";
 import { projectForCampaign } from "./projects.js";
-import { campaignsPreferences, preferencesLoad, preferencesSave, readCampaignPreferences } from "./preferences.js";
+import { campaignsPreferences, ownerOnlyRefusal, preferencesLoad, preferencesSave, readCampaignPreferences } from "./preferences.js";
 import { savePreferences } from "@partnersinbiz/pib-plugin-kit";
 import { growthApproveExperiment, growthDecideChange, growthRejectExperiment, growthReviewLoad } from "./growth-review.js";
 import { identityChanged, listSenderIdentities, preflightCampaign, recordChannelConsent, removeSenderIdentity, setSenderIdentity, suppressPhone } from "./sender-tools.js";
@@ -196,7 +196,7 @@ import { PLUGIN_ID } from "./namespace.js";
 import { campaignsGrowthStore, campaignsGrowthToolsHost } from "./growth-host.js";
 import { linkCampaignToExperiment, measureExperimentsJob } from "./growth-measure.js";
 import { weeklyReviewJob } from "./weekly-review.js";
-import { campaignMergeValues, enrolledContactIds, listCampaignChanges, enrollmentsWithFailedSend, eventCounts, eventDays, runningEnrollments } from "./db.js";
+import { campaignMergeValues, suppressedDomainRows, enrolledContactIds, listCampaignChanges, enrollmentsWithFailedSend, eventCounts, eventDays, runningEnrollments } from "./db.js";
 import { ownClientCounts } from "./client-summary.js";
 import { eventTotals, weeklySends } from "./series.js";
 import { knownCompanies, publishAllSetupStatus, rememberCompany, setupStatus } from "./setup-status.js";
@@ -205,7 +205,7 @@ import { campaignCardKind } from "./canvas-cards.js";
 import { CAMPAIGN_DONE_CHECKS } from "./donechecks.js";
 import { approverUserId, assigneeFields, companyOwnerUserId, workOwner } from "./owner.js";
 import { approvalOrigin, handSentKey, reviseOrigin, stepOrigin } from "./origins.js";
-import { announceSuppression, onContactSuppressed, reannounceSuppressions, suppressAddress, suppressionEvents, suppressionPayload } from "./suppress.js";
+import { announceSuppression, onContactSuppressed, reannounceSuppressedDomains, reannounceSuppressions, suppressAddress, suppressDomain, suppressionEvents, suppressionPayload, unsuppressDomain } from "./suppress.js";
 import { recipientRef } from "./recipient.js";
 
 type Owner = { userId?: string | null; agentId?: string | null };
@@ -310,6 +310,10 @@ const plugin = definePlugin({
     act("campaigns.enroll", (params, context) => enrollAction(ctx, context, params));
     g.action("campaigns.move", (params, context) => moveCampaignAction(ctx, context, params));
     g.action("campaigns.set-own-brand", (params, context) => setOwnBrandAction(ctx, context, params));
+    // Domain suppression (W1-09): an agent may add a row (the tool); only the company owner releases one.
+    g.action("campaigns.suppressed-domains", (_params, context) => listSuppressedDomainsRecord(ctx, requiredCompany(context)));
+    g.action("campaigns.suppress-domain", (params, context) => suppressDomainRecord(ctx, requiredCompany(context), params, domainActor(context)));
+    g.action("campaigns.unsuppress-domain", (params, context) => unsuppressDomainAction(ctx, context, params));
     act("campaigns.detail", (params, context) => campaignDetail(ctx, requiredCompany(context), params));
     act("campaigns.results", (params, context) => campaignResultsView(ctx, requiredCompany(context), params, actionActor(context)));
     // The change list (Stage 5a): pauses, resumes, completes, modes and winners, newest first. Stage 6 draws the timeline.
@@ -369,6 +373,7 @@ const plugin = definePlugin({
         await publishAllSetupStatus(ctx);
         await publishAllCockpit(ctx);
         await reannounceSuppressions(ctx);
+        await reannounceSuppressedDomains(ctx);
         // Every company's managed skills, not only the one a call arrives from (a failure is reported, not fatal).
         if (skillSync) {
           await syncAllCompanies(ctx, skillSync, { companyIds: await knownCompanies(ctx), isEnabled: (companyId) => isModuleEnabled(ctx, companyId, PLUGIN_ID), plugin: PLUGIN_ID }).catch((error) => {
@@ -500,6 +505,8 @@ async function dispatch(ctx: PluginContext, name: string, body: Record<string, u
   if (name === "launch-campaign") return launch(ctx, companyId, body, toolActor(run));
   if (name === "stop-enrollment") return stopEnrollmentTool(ctx, companyId, body);
   if (name === "suppress-address") return suppressAddressTool(ctx, companyId, body);
+  if (name === "suppress-domain") return suppressDomainRecord(ctx, companyId, body, actorLabel(run));
+  if (name === "list-suppressed-domains") return listSuppressedDomainsRecord(ctx, companyId);
   if (name === "suppress-phone") return suppressPhone(ctx, companyId, body);
   if (name === "record-channel-consent") return recordChannelConsent(ctx, companyId, body, actorLabel(run));
   if (name === "set-sender-identity") return setSenderAndResetApprovals(ctx, companyId, body, actorLabel(run));
@@ -1380,6 +1387,42 @@ async function suppressAddressTool(ctx: PluginContext, companyId: string, params
   const outcome = await suppressAddress(ctx, { companyId, email, reason: raw, scope: "marketing", source: PLUGIN_ID, senderKey });
   const announced = await announceSuppression(ctx, companyId, suppressionPayload({ email, reason: raw, scope: "marketing", senderKey, ...(scope ? { clientKind: scope.kind, clientRef: scope.id } : {}) }));
   return { email, reason: raw, scope: "marketing", sender: senderKey || "every sender", added: outcome.created, stoppedContacts: outcome.stoppedContacts, cancelledStepIssues: outcome.cancelledIssues, announced };
+}
+
+/** The sender list a domain call names: `client` as on suppress-address; none is every sender (the safe default). */
+function domainSenderKey(params: Record<string, unknown>): string {
+  const scope = readClientScope(params);
+  return scope === undefined ? "" : senderKeyOf(scope ? { clientKind: scope.kind, clientRef: scope.id } : null);
+}
+
+function domainActor(context: PluginPerformActionContext): string | null {
+  const actor = actionActor(context);
+  return actor ? actorRef(actor) : null;
+}
+
+async function suppressDomainRecord(ctx: PluginContext, companyId: string, params: Record<string, unknown>, actor: string | null) {
+  try {
+    return await suppressDomain(ctx, { companyId, domain: params.domain, reason: params.reason, senderKey: domainSenderKey(params), actor });
+  } catch (error) {
+    throw error instanceof CampaignError ? error : new CampaignError(error instanceof Error ? error.message : String(error));
+  }
+}
+
+async function listSuppressedDomainsRecord(ctx: PluginContext, companyId: string) {
+  const domains = await suppressedDomainRows(ctx, companyId, null);
+  return { domains: domains.map((row) => ({ domain: row.domain, sender: row.senderKey || "every sender", reason: row.reason, source: row.source, createdBy: row.createdBy, createdAt: row.createdAt })) };
+}
+
+/** Page action: takes a domain off the list. Only the company owner (or the local board); an agent, and an admin, are refused. */
+async function unsuppressDomainAction(ctx: PluginContext, context: PluginPerformActionContext, params: Record<string, unknown>) {
+  const companyId = requiredCompany(context);
+  const refusal = await ownerOnlyRefusal(ctx, context, "take a domain off the do-not-contact list");
+  if (refusal) throw new CampaignError(refusal);
+  try {
+    return await unsuppressDomain(ctx, { companyId, domain: params.domain, senderKey: domainSenderKey(params) });
+  } catch (error) {
+    throw error instanceof CampaignError ? error : new CampaignError(error instanceof Error ? error.message : String(error));
+  }
 }
 
 /** An agent records what it did about a reply (answered, or nothing to answer); the reply issue's done check counts it. */

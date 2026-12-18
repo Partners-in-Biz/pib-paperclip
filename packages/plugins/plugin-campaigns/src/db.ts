@@ -1376,6 +1376,51 @@ export async function suppressedEmailsAnySender(ctx: PluginContext, companyId: s
   return blocked;
 }
 
+/** The suppressed-domain rows a send for `senderKey` must honour (empty sender = every sender), or every row when `senderKey` is null (an icp campaign: any sender, B3). */
+export async function suppressedDomainRows(ctx: PluginContext, companyId: string, senderKey: string | null): Promise<SuppressedDomain[]> {
+  const rows = senderKey === null
+    ? await ctx.db.query<SuppressedDomainRow>(`SELECT company_id, domain, sender_key, reason, source, created_by, created_at FROM ${table(ctx, "suppressed_domains")} WHERE company_id = $1 ORDER BY domain, sender_key`, [companyId])
+    : await ctx.db.query<SuppressedDomainRow>(`SELECT company_id, domain, sender_key, reason, source, created_by, created_at FROM ${table(ctx, "suppressed_domains")} WHERE company_id = $1 AND sender_key IN ('', $2) ORDER BY domain, sender_key`, [companyId, senderKey]);
+  return rows.map(mapSuppressedDomain);
+}
+
+/** Adds a domain row; false when the domain was already on that sender's list. */
+export async function addSuppressedDomain(ctx: PluginContext, input: { companyId: string; domain: string; senderKey: string; reason: string; source: string; createdBy: string | null }): Promise<boolean> {
+  const res = await ctx.db.execute(
+    `INSERT INTO ${table(ctx, "suppressed_domains")} (company_id, domain, sender_key, reason, source, created_by) VALUES ($1, $2, $3, $4, $5, $6) ON CONFLICT (company_id, domain, sender_key) DO NOTHING`,
+    [input.companyId, input.domain, input.senderKey, input.reason, input.source, input.createdBy],
+  );
+  return (res?.rowCount ?? 0) > 0;
+}
+
+export async function removeSuppressedDomain(ctx: PluginContext, companyId: string, domain: string, senderKey: string): Promise<boolean> {
+  const res = await ctx.db.execute(`DELETE FROM ${table(ctx, "suppressed_domains")} WHERE company_id = $1 AND domain = $2 AND sender_key = $3`, [companyId, domain, senderKey]);
+  return (res?.rowCount ?? 0) > 0;
+}
+
+/** Domain rows made since `sinceIso` by `source`, for the hourly re-announce. */
+export async function ownSuppressedDomainsSince(ctx: PluginContext, source: string, sinceIso: string, limit = 200): Promise<SuppressedDomain[]> {
+  const rows = await ctx.db.query<SuppressedDomainRow>(
+    `SELECT company_id, domain, sender_key, reason, source, created_by, created_at FROM ${table(ctx, "suppressed_domains")} WHERE source = $1 AND created_at >= $2::timestamptz ORDER BY created_at LIMIT ${Math.max(1, Math.min(limit, 1000))}`,
+    [source, sinceIso],
+  );
+  return rows.map(mapSuppressedDomain);
+}
+
+/** The domains of the CRM companies each contact is linked to (`account_ids`), by contact id. Deleted companies and empty domains are left out. */
+export async function companyDomainsByContact(ctx: PluginContext, companyId: string, contactIds: string[]): Promise<Map<string, string[]>> {
+  const ids = [...new Set(contactIds.filter((id) => !id.startsWith("member:")))];
+  const out = new Map<string, string[]>();
+  if (ids.length === 0) return out;
+  const rows = await ctx.db.query<{ id: string; domain: string }>(
+    `SELECT c.id, co.domain FROM ${table(ctx, "crm_contacts")} c JOIN ${table(ctx, "crm_companies")} co ON co.id = ANY(c.account_ids) AND co.company_id = c.company_id
+      WHERE c.company_id = $1 AND c.deleted = false AND co.deleted = false AND co.domain IS NOT NULL AND co.domain <> '' AND c.id = ANY(${textArrayParam(2)})`,
+    [companyId, JSON.stringify(ids)],
+  );
+  for (const row of rows) out.set(row.id, [...(out.get(row.id) ?? []), row.domain]);
+  return out;
+}
+
 export async function isSuppressed(ctx: PluginContext, companyId: string, email: string, senderKey: string): Promise<boolean> {
   return (await suppressedEmails(ctx, companyId, [email], senderKey)).has(email.trim().toLowerCase());
 }
