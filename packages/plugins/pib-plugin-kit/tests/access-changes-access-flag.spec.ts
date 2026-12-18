@@ -27,6 +27,7 @@ import { PAYROLL_ACCESS_TABLE as payroll } from "../../plugin-payroll/src/access
 import { SETUP_ACCESS_TABLE as setup } from "../../plugin-setup/src/access-table.js";
 import { STUDIO_ACCESS_TABLE as studio } from "../../plugin-studio/src/access-table.js";
 import { BOOKS_ACCESS_TABLE as books } from "../../plugin-books/src/access-table.js";
+import { PROSPECTING_ACCESS_TABLE as prospecting } from "../../plugin-prospecting/src/access-table.js";
 import type { AccessTable } from "../src/access/guard.js";
 import { ADMIN_ONLY, CHANGES_ACCESS, isAccessChange } from "../src/access/guard.js";
 import { GUARDED_PLUGINS } from "../src/guarded-plugins.js";
@@ -43,6 +44,7 @@ const TABLES: Readonly<Record<string, AccessTable>> = {
   "partnersinbiz.mailbox": mailbox,
   "partnersinbiz.partners": partners,
   "partnersinbiz.payroll": payroll,
+  "partnersinbiz.prospecting": prospecting,
   "partnersinbiz.seo": seo,
   "partnersinbiz.setup": setup,
   "partnersinbiz.social": social,
@@ -66,6 +68,7 @@ const FLAGGED: Readonly<Record<string, readonly string[]>> = {
     "partners.revoke-invite", "tool:create-invite", "tool:revoke-grant", "tool:revoke-invite",
   ],
   "partnersinbiz.payroll": [],
+  "partnersinbiz.prospecting": [],
   "partnersinbiz.seo": [],
   "partnersinbiz.setup": ["setup.access.clear-grant", "setup.access.save-grant", "setup.access.set-mode"],
   "partnersinbiz.social": ["social.set-approval-delegate"],

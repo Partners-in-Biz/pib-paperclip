@@ -1,0 +1,18 @@
+/**
+ * Who may do what in Prospecting (kit access guard; keys: action key, `tool:<name>`, `api:<routeKey>`). Owners and
+ * admins always pass; a limited person needs the permission named here. With the company switch `off` the guard passes
+ * every call on unchanged. `tests/access.spec.ts` fails on a missing or stale row.
+ *
+ * - `prospecting.leads`: ICPs, source runs and candidates. `approve` (accept a tranche) and `export` (tombstones,
+ *   person data) are used from W1-21 and W1-24.
+ * - `prospecting.settings`: owner settings (W1-24 onwards).
+ *
+ * No row is `scoped` and none changes access. This file takes nothing from the kit but types.
+ */
+import type { AccessTable, AccessTableEntry, PermissionAction } from "@partnersinbiz/pib-plugin-kit";
+
+const leads = (action: PermissionAction): AccessTableEntry => ({ resource: "prospecting.leads", action });
+
+export const PROSPECTING_ACCESS_TABLE: AccessTable = Object.freeze({
+  "prospecting.status": leads("view"),
+});

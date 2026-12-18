@@ -188,6 +188,10 @@ Core keeps sending the run's person in `onBehalfOfUserId` for older kits, also f
 
 `ContactSuppressed` has an optional `domain`: a whole-domain row from Campaigns (`email` is empty). A receiver that needs a valid address ignores it.
 
+## Prospecting joins the PiB plugins (0.43.0, PAR-20827)
+
+`PIB_PLUGINS.prospecting` (`partnersinbiz.prospecting`) is new, so it is also in `GUARDED_PLUGINS` (17), `PLUGIN_AREAS` (`prospecting`) and the Cockpit and Setup listener lists. Setup holds a company's `enforce` switch until Prospecting confirms the access revision, so the kit bump, Setup and Prospecting 0.1.0 go out in one release (W1-02 finding). New permission resources `prospecting.leads` and `prospecting.settings` are in no preset. `CAMPAIGNS_ROUTE_CALLERS` (`[prospecting]`) and `CAMPAIGNS_ROUTE_EVENTS` are the allow-list and event names of Campaigns' request/reply routes; nothing subscribes until Campaigns W1-14.
+
 ## Strict preference read (0.42.1, PAR-20824)
 
 `readPreferences(ctx, companyId, schema, { strict: true })` throws when the saved row cannot be read instead of falling back to the defaults. For a safety flag whose default is the loose answer (Campaigns `emailBasisGate` on an icp campaign, S6). Without `strict` nothing changes.

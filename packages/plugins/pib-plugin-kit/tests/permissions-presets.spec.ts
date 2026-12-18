@@ -167,6 +167,8 @@ describe("catalog additions (plan 4.7)", () => {
     ["voice.settings", ["view", "edit"], false],
     ["books.catalog", [...CRUD, "export", "approve"], false],
     ["books.settings", ["view", "edit"], false],
+    ["prospecting.leads", [...CRUD, "approve", "export"], false],
+    ["prospecting.settings", ["view", "edit"], false],
   ];
   for (const [id, actions, scopable] of expected) {
     it(`${id}: ${actions.join(", ")}${scopable ? ", scopable" : ""}`, () => {
@@ -182,19 +184,20 @@ describe("catalog additions (plan 4.7)", () => {
 });
 
 describe("GUARDED_PLUGINS", () => {
-  it("is the 12 PIB_PLUGINS plus Studio, CRM telephony, Voice and Books", () => {
-    expect(GUARDED_PLUGINS).toHaveLength(16);
-    expect(new Set(GUARDED_PLUGINS).size).toBe(16);
+  it("is the 13 PIB_PLUGINS plus Studio, CRM telephony, Voice and Books", () => {
+    expect(GUARDED_PLUGINS).toHaveLength(17);
+    expect(new Set(GUARDED_PLUGINS).size).toBe(17);
     expect([...GUARDED_PLUGINS].sort()).toEqual(
       [...Object.values(PIB_PLUGINS), "partnersinbiz.studio", "partnersinbiz.crm-telephony", "partnersinbiz.voice", "partnersinbiz.books"].sort(),
     );
-    expect(Object.keys(PIB_PLUGINS)).toHaveLength(12);
+    expect(Object.keys(PIB_PLUGINS)).toHaveLength(13);
     expect(Object.isFrozen(GUARDED_PLUGINS)).toBe(true);
   });
 
   it("isGuardedPlugin", () => {
     expect(isGuardedPlugin("partnersinbiz.voice")).toBe(true);
     expect(isGuardedPlugin("partnersinbiz.books")).toBe(true);
+    expect(isGuardedPlugin("partnersinbiz.prospecting")).toBe(true);
     expect(isGuardedPlugin("partnersinbiz.llm-wiki")).toBe(false);
     expect(isGuardedPlugin(undefined)).toBe(false);
   });
