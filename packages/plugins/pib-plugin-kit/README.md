@@ -208,7 +208,7 @@ Core keeps sending the run's person in `onBehalfOfUserId` for older kits, also f
 
 `outreach-verdict.ts` is the pure legal verdict for one cold email contact (`outreachVerdict`, `regimeFor`, `hasZaSignal`, `isValidEmailConsent`), shared by Campaigns and Prospecting. Reasons: `no_basis`, `country_blocked`, `unknown_country`, `needs_consent`. Consent is only an email row from Campaigns `channel_consents` (source `form` or `reply`, evidence); CRM `consent_records` is not read. A ZA signal overrides the declared country. Tests: `tests/outreach-verdict.spec.ts`.
 
-## Looser outreach rules are the owner's call (0.45.0, PAR-20834)
+## Looser outreach rules are the owner's call (0.46.0, PAR-20834)
 
 `outreach-verdict.ts` also has `isLooserRegime(from, to)` and the Campaigns → Cockpit contract for a looser rule: event `OUTREACH_LOOSEN_EVENT` (`outreach.loosen.requested`), effect key `OUTREACH_LOOSEN_EFFECT` (`campaigns.outreach-loosen`), and `parseOutreachLoosenRequest` (a `rule` with a two-letter country and two regimes, or a `gate` with two of `off`/`warn`/`enforce`; anything else is null). The card is built from these enums only.
 
