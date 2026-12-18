@@ -34,6 +34,7 @@ vi.mock("../src/config.js", () => ({
 vi.mock("@partnersinbiz/pib-plugin-kit", () => ({
   DRIVE_ACK_TIMEOUT_MS: 8_000,
   driveSave: vi.fn(),
+  driveList: vi.fn(),
   scopeOfRow: (r: { client_kind?: string; client_id?: string }) => (r.client_kind && r.client_id ? { kind: r.client_kind, id: r.client_id } : null),
 }));
 
@@ -72,6 +73,21 @@ describe("Save to Drive", () => {
     expect(links).toEqual([]);
     expect(refusalText({ status: "no_ack" } as never)).toMatch(/didn't answer/);
     expect(refusalText({ status: "refused", reason: "no_project" } as never)).toMatch(/no Drive project/);
+  });
+
+  it("on no_ack, finds the file by name and answers with its URL", async () => {
+    const save = vi.fn(async () => ({ status: "no_ack" as const, requestId: "r1" }));
+    const list = vi.fn(async () => ({ status: "listed" as const, requestId: "r2", files: [{ id: "1AbCdEfGhIjKlMnOp", name: "2026-11-01 Summer - hero 11111111 v2.png", mimeType: "image/png", size: 3 }] }));
+    const out = (await saveAssetToDrive(ctx, "co-1", row.id, save as never, undefined, list as never)) as { url: string };
+    expect(out.url).toBe("https://drive.google.com/file/d/1AbCdEfGhIjKlMnOp/view");
+    expect(links).toEqual(["drive_file:1AbCdEfGhIjKlMnOp"]);
+  });
+
+  it("on no_ack with no file found, says the save may have landed", async () => {
+    const save = vi.fn(async () => ({ status: "no_ack" as const, requestId: "r1" }));
+    const list = vi.fn(async () => ({ status: "listed" as const, requestId: "r2", files: [] }));
+    await expect(saveAssetToDrive(ctx, "co-1", row.id, save as never, undefined, list as never)).rejects.toThrow(/may still have landed.*drive_files_list/);
+    expect(links).toEqual([]);
   });
 
   it("only links real Drive ids", () => {

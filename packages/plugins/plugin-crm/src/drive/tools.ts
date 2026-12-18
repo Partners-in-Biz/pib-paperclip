@@ -12,7 +12,7 @@ import { readConfig } from "@partnersinbiz/pib-plugin-kit";
 import { requireClient, visibleClients } from "../lookup.js";
 import { table, getAccount, listAccounts, getContact, listLinks } from "../db.js";
 import { getProjectDriveKind, setProjectDriveKind, listProjectDriveKinds, listDriveFiles } from "./store.js";
-import { saveDriveFile, type SaveDriveFileInput, type SaveDriveFileResult } from "./save.js";
+import { saveDriveFile, stripSignedUrl, type SaveDriveFileInput, type SaveDriveFileResult } from "./save.js";
 import { listClientFiles, type FileGroup } from "./files-list.js";
 import { driveJobStatus, type DriveJobView } from "./jobs.js";
 
@@ -635,7 +635,11 @@ export function driveTransferStatus(viewer: Viewer, params: Record<string, unkno
   return driveJobStatus({ companyId: viewer.companyId, agentId: viewer.agentId, runId: viewer.runId ?? null }, params.jobId);
 }
 
-export async function driveFileSave(ctx: PluginContext, viewer: Viewer, params: Record<string, unknown>): Promise<SaveDriveFileResult> {
+/** PAR-21058: how long drive_file_save waits for its own save, under the gateway's 25 s cut, so the answer is ours. */
+export const DRIVE_SAVE_BUDGET_MS = 20_000;
+export const DRIVE_SAVE_PENDING_HINT = "The save is still running and may have landed. Check drive_files_list (nameContains the file name) before saving again; a repeat does not make a second copy.";
+
+export async function driveFileSave(ctx: PluginContext, viewer: Viewer, params: Record<string, unknown>, opts: { budgetMs?: number } = {}): Promise<SaveDriveFileResult> {
   const input: SaveDriveFileInput = {
     companyId: viewer.companyId,
     projectId: params.projectId as string,
@@ -661,7 +665,23 @@ export async function driveFileSave(ctx: PluginContext, viewer: Viewer, params: 
     return { status: "project_not_found" };
   }
 
-  return saveDriveFile(ctx, viewer, input);
+  // PAR-21058: a save past the budget keeps running in the CRM. Look the file up by name before saying anything, so a
+  // save that landed answers with its URL, and one that did not says to check drive_files_list, not "failed".
+  const saving = saveDriveFile(ctx, viewer, input);
+  const budgetMs = opts.budgetMs ?? DRIVE_SAVE_BUDGET_MS;
+  let timer: NodeJS.Timeout | undefined;
+  const late = new Promise<"late">((resolve) => { timer = setTimeout(() => resolve("late"), budgetMs); });
+  saving.catch(() => undefined);
+  try {
+    const first = await Promise.race([saving, late]);
+    if (first !== "late") return first;
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+  const files = await listDriveFiles(ctx, input.companyId, { projectId: input.projectId, limit: 500 }).catch(() => []);
+  const found = files.find((f) => f.name === input.name);
+  if (found) return { status: "saved", driveFileId: found.driveFileId, url: stripSignedUrl(found.webUrl), name: found.name, sha256: found.sha256, subfolder: found.subfolder, duplicate: false };
+  return { status: "started", hint: DRIVE_SAVE_PENDING_HINT };
 }
 
 const TRASH_FILE_ID = /^[A-Za-z0-9_-]{10,200}$/;

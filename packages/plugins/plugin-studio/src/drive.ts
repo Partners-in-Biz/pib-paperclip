@@ -5,7 +5,7 @@
  * client's file only lands in that client's folder (own work goes to the company's own project).
  */
 import type { PluginContext } from "@paperclipai/plugin-sdk";
-import { DRIVE_ACK_TIMEOUT_MS, driveSave as kitDriveSave, scopeOfRow, type ActingRestriction, type DriveSaveOptions, type DriveSaveResult, type DriveTransferProgress } from "@partnersinbiz/pib-plugin-kit";
+import { DRIVE_ACK_TIMEOUT_MS, driveList as kitDriveList, driveSave as kitDriveSave, scopeOfRow, type ActingRestriction, type DriveListResult, type DriveReadTarget, type DriveSaveOptions, type DriveSaveResult, type DriveTransferProgress } from "@partnersinbiz/pib-plugin-kit";
 import { addLink, getAssetRow } from "./assets.js";
 import { assertOpenToPerson } from "./scope.js";
 import { StudioConfig } from "./config.js";
@@ -28,6 +28,8 @@ export const TRANSFER_IDLE_MS = 60_000;
 export const TRANSFER_LINK_SEC = 15 * 60;
 
 export type DriveSaveFn = (ctx: Pick<PluginContext, "events">, opts: DriveSaveOptions) => Promise<DriveSaveResult>;
+
+export type DriveListFn = (ctx: Pick<PluginContext, "events">, t: DriveReadTarget) => Promise<DriveListResult>;
 
 export interface DriveCopy {
   fileId: string;
@@ -59,7 +61,7 @@ function mb(bytes: number): string {
 
 /** Plain words for a refusal from the kit, the CRM or Google. */
 export function refusalText(result: Exclude<DriveSaveResult, { status: "saved" }>): string {
-  if (result.status === "no_ack") return `CRM didn't answer within ${DRIVE_TIMEOUT_MS / 1000} seconds, so the file may not be in Drive. Check that the CRM plugin is running, then try again. A retry does not make a second copy.`;
+  if (result.status === "no_ack") return `CRM didn't answer within ${DRIVE_TIMEOUT_MS / 1000} seconds, so the save may still have landed. Check the client's Drive Assets folder (drive_files_list) before saving again; a retry does not make a second copy.`;
   // A hint can echo a thrown message; a signed link (or any URL) must never reach a page or an agent (PAR-9264).
   const hint = result.hint ? ` (${result.hint.replace(/https?:\/\/\S+/gi, "[link removed]")})` : "";
   switch (result.reason) {
@@ -100,6 +102,7 @@ export async function saveAssetToDrive(
   assetId: string,
   save: DriveSaveFn = kitDriveSave,
   restriction?: ActingRestriction,
+  list: DriveListFn = kitDriveList,
 ): Promise<DriveCopy | TransferView> {
   if (!assetId) throw new StudioError("assetId is required.", "bad_request");
   const row = await getAssetRow(ctx, companyId, assetId);
@@ -155,6 +158,27 @@ export async function saveAssetToDrive(
   }
 
   // Small non-video files (or <= 5 MiB without a stored sha256): the inline event path, answered within this action.
+  // PAR-21058: on no_ack the CRM may still finish, so look the file up by name before reporting a failure.
+  const t0 = Date.now();
   const bytes = await getObject(bucket, companyId, row.r2_key);
-  return record(await save(ctx, { ...base, bytes, timeoutMs: DRIVE_TIMEOUT_MS }));
+  const readMs = Date.now() - t0;
+  const result = await save(ctx, { ...base, bytes, timeoutMs: DRIVE_TIMEOUT_MS });
+  const saveMs = Date.now() - t0 - readMs;
+  if (result.status === "no_ack") {
+    const hit = await findSavedByName(ctx, list, companyId, base.name, scope ? { kind: scope.kind, ref: scope.id } : undefined);
+    if (hit) return record({ status: "saved", requestId: result.requestId, driveFileId: hit, url: "" });
+  }
+  ctx.logger?.info?.("studio drive save timing", { bytes: size, readMs, saveMs, status: result.status });
+  return record(result);
+}
+
+/** The Drive file id of `name` in the client's Assets folders, or null when it is not there or the lookup fails. */
+async function findSavedByName(ctx: Pick<PluginContext, "events">, list: DriveListFn, companyId: string, name: string, client?: { kind: string; ref: string }): Promise<string | null> {
+  try {
+    const listed = await list(ctx, { companyId, timeoutMs: DRIVE_TIMEOUT_MS, ...(client ? { client } : {}) });
+    if (listed.status !== "listed") return null;
+    return listed.files.find((f) => f.name === name)?.id ?? null;
+  } catch {
+    return null;
+  }
 }
