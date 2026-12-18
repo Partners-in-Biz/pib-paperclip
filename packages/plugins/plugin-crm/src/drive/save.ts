@@ -464,7 +464,7 @@ async function openOldRootFile(viewer: Viewer, filePath: string, allowedRootsInp
   return file.ok ? { fh: file.fh, stat: file.stat } : null;
 }
 
-function stripSignedUrl(url: string): string {
+export function stripSignedUrl(url: string): string {
   try {
     const urlObj = new URL(url);
     const params = new URLSearchParams(urlObj.search);

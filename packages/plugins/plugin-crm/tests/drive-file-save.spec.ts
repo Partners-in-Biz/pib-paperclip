@@ -383,3 +383,30 @@ describe("on a drive laid out like the real one", () => {
     expect(google.calls.filter((c) => c.startsWith("POST")).every((c) => c.includes("/upload/"))).toBe(true);
   });
 });
+
+describe("PAR-21058: drive_file_save past its budget", () => {
+  it("returns the saved file when the save lands while the answer is late", async () => {
+    const { harness, rows, saveDirect, google } = await setup();
+    await saveDirect();
+    const { driveFileSave } = await import("../src/drive/tools.js");
+    const { fetchFn } = google;
+    vi.stubGlobal("fetch", (async (...a: Parameters<typeof fetch>) => { await new Promise((r) => setTimeout(r, 60)); return (fetchFn as typeof fetch)(...a); }) as typeof fetch);
+    // Google answers slower than the budget, so the answer is late; the file is already in drive_files, so it is found by name.
+    const out = await driveFileSave(harness.ctx, { companyId: CO, userId: null, agentId: null, role: null } as never, save(), { budgetMs: 10 });
+    expect(rows().length).toBe(1);
+    expect(out.status).toBe("saved");
+    expect(out.url).toBeTruthy();
+  });
+
+  it("answers started with the drive_files_list hint when the file is not there yet", async () => {
+    const { harness, rows, google } = await setup();
+    const { driveFileSave } = await import("../src/drive/tools.js");
+    const { fetchFn } = google;
+    vi.stubGlobal("fetch", (async (...a: Parameters<typeof fetch>) => { await new Promise((r) => setTimeout(r, 60)); return (fetchFn as typeof fetch)(...a); }) as typeof fetch);
+    const out = await driveFileSave(harness.ctx, { companyId: CO, userId: null, agentId: null, role: null } as never, save({ name: "2026-10-23 late v1.txt" }), { budgetMs: 10 });
+    expect(out.status).toBe("started");
+    expect(out.hint).toMatch(/drive_files_list/);
+    await new Promise((r) => setTimeout(r, 2000)); // the save still finishes in the background
+    expect(rows().length).toBe(1);
+  });
+});

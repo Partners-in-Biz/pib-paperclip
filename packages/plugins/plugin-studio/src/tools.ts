@@ -557,6 +557,8 @@ export const STUDIO_TOOLS: PluginToolDeclaration[] = [
     description:
       "Copy a Studio asset into its client's Drive `02 Assets` folder. Small non-video files (up to 2 MB) save at once and the answer holds the Drive url. Videos and larger files (over 2 MB, up to 200 MB) run as a background transfer: the answer holds a transferId and status running. Whenever the answer has a transferId, call studio-drive-transfer with that transferId until its status is done (it holds the Drive url) or failed. Saving the same file again makes no second copy.",
     parametersSchema: schema(["assetId"], { assetId: text("Asset id, from studio-list-assets") }),
+    // PAR-21058: the 8 s CRM wait plus a look-up by name must fit inside the tool budget.
+    timeoutMs: 25_000,
   },
   {
     name: "studio-drive-transfer",
