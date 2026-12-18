@@ -31,10 +31,79 @@ export interface LeadsPageData {
   icp: { id: string; name: string; criteriaHash: string | null };
 }
 export interface AcceptOutcome { ok?: boolean; error?: string; accepted: number; held: Array<{ id: string; reason: string }> }
+/** One promotion round (Campaigns `campaigns.promote-tranche`, W1-22). `crm` is the import the page sends next. */
+export interface PromoteOutcome { tag: string; icpName: string; total: number; promoted: number; droppedClients: number; pendingTotal: number; sending: number; enrolled: number; crm: CrmCall | null }
+export interface PromoteApi {
+  promote: () => Promise<PromoteOutcome>;
+  runCrm: (call: CrmCall) => Promise<unknown>;
+}
 export interface LeadsApi {
   list: (input: { status: LeadsView; cursor: string | null }) => Promise<LeadsPageData>;
   reject: (candidateIds: string[]) => Promise<{ ok?: boolean; error?: string; rejected: number }>;
   accept: (candidateIds: string[]) => Promise<AcceptOutcome>;
+  /** Present once a person approved the tranche (W1-22). */
+  promotion?: PromoteApi;
+}
+
+const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+
+/**
+ * Adds the approved tranche to the CRM (W1-22, S4): asks Campaigns for the import, sends it to the CRM in this person's
+ * session, then asks again until the CRM's copy shows the new contacts (reconcile). A batch the CRM has not confirmed is
+ * sent again on the next round; the CRM dedupes by address, so nothing is doubled. Stops when nothing is pending, or
+ * when a round made no progress (the person can click again later). Never enrolls anyone (B1).
+ */
+export async function runPromotion(api: PromoteApi, wait: (ms: number) => Promise<void> = sleep, rounds = 20, checks = 6): Promise<PromoteOutcome> {
+  let r = await api.promote();
+  for (let round = 0; r.crm && round < rounds; round += 1) {
+    const before = r.pendingTotal;
+    const sent = r.sending;
+    await api.runCrm(r.crm);
+    for (let i = 0; i < checks; i += 1) {
+      await wait(1500);
+      r = await api.promote();
+      if (r.pendingTotal <= before - sent) break;
+    }
+    if (r.pendingTotal >= before) break;
+  }
+  return r;
+}
+
+export function promotionText(r: PromoteOutcome): string {
+  const parts = [`${r.promoted} of ${r.total} ${r.total === 1 ? "lead is" : "leads are"} in the CRM with the tag ${r.tag}.`];
+  if (r.droppedClients) parts.push(`${r.droppedClients} left out: ${r.droppedClients === 1 ? "is or works at a client" : "are or work at a client"}.`);
+  if (r.pendingTotal) parts.push(`${r.pendingTotal} not confirmed by the CRM yet: click Add to the CRM again in a minute.`);
+  parts.push("Nobody was enrolled and nothing was sent.");
+  return parts.join(" ");
+}
+
+/** The approved tranche's Add to the CRM button and its outcome. */
+export function PromoteBar({ api }: { api: PromoteApi }) {
+  const [busy, setBusy] = useState(false);
+  const [message, setMessage] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const run = async () => {
+    setBusy(true);
+    setError(null);
+    setMessage(null);
+    try {
+      setMessage(promotionText(await runPromotion(api)));
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "The tranche could not be added to the CRM");
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <div style={{ border: `1px solid ${tokens.border}`, borderRadius: 10, padding: 12, display: "grid", gap: 8, minWidth: 0 }}>
+      <p style={{ margin: 0, fontSize: 13, lineHeight: 1.5, overflowWrap: "anywhere" }}>
+        The tranche is approved. Add its leads to the CRM as contacts (lifecycle lead) with this ICP's outbound tag. Clients are left out. Nobody is enrolled and nothing is sent: a campaign built from an ICP sends nothing until there is a cold sending lane.
+      </p>
+      <div><Button type="button" style={{ height: 32, fontSize: 12.5 }} disabled={busy} onClick={() => void run()}>{busy ? "Adding to the CRM…" : "Add to the CRM"}</Button></div>
+      {error ? <p role="alert" style={{ margin: 0, fontSize: 13, color: tokens.destructive, overflowWrap: "anywhere" }}>{error}</p> : null}
+      {message ? <p role="status" style={{ margin: 0, fontSize: 13, overflowWrap: "anywhere" }}>{message}</p> : null}
+    </div>
+  );
 }
 
 /** The Prospecting action as a CRM-style call, run in the person's session (the host checks their grant). */
@@ -198,6 +267,7 @@ export function LeadsTab({ api, canAccept = true }: { api: LeadsApi; canAccept?:
           </Button>
         ))}
       </div>
+      {api.promotion ? <PromoteBar api={api.promotion} /> : null}
       {error ? <p role="alert" style={{ margin: 0, fontSize: 13, color: tokens.destructive, overflowWrap: "anywhere" }}>{error}. If this keeps happening, ask the owner to check that Prospecting is installed and that you have access to it.</p> : null}
       {message ? <p role="status" style={{ margin: 0, fontSize: 13, overflowWrap: "anywhere" }}>{message}</p> : null}
       {view === "scored" && leads.length > 0 ? (

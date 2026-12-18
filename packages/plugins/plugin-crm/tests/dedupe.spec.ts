@@ -115,6 +115,24 @@ describe("one record per person and company", () => {
     expect(by("kim@kay.test").custom).toMatchObject({ country: "ZA", icp_id: "icp-1" });
   });
 
+  it("Campaigns' tranche promotion import, sent twice (W1-22, S4): one lead per address with the tag and the five fields", async () => {
+    const { harness, store } = await boot();
+    // The header and row shape of plugin-campaigns `promotionCsv` (its tests/promote.pg.spec.ts pins the same header).
+    const csv = [
+      "name,emails,lifecycle,tags,source,lawful_basis,country,entity_type,icp_id",
+      "Ann Molar,ann@smile.test,lead,outbound:icpuk001,\"Prospecting: ICP UK dentists, campaign UK dental\",legitimate_interest,GB,company,icp-uk-001",
+      "Bob Boss,bob@smile.test,lead,outbound:icpuk001,\"Prospecting: ICP UK dentists, campaign UK dental\",,GB,company,icp-uk-001",
+    ].join("\n");
+    expect(await harness.performAction("crm.import-contacts", { csv }, { companyId: CO, actor: BOARD })).toEqual({ created: 2, updated: 0 });
+    // A page killed after the import and run again re-sends the same import: it folds, nothing is doubled.
+    expect(await harness.performAction("crm.import-contacts", { csv }, { companyId: CO, actor: BOARD })).toEqual({ created: 0, updated: 2 });
+    const ann = store.contacts!.filter((row) => (row.emails as string[]).includes("ann@smile.test"));
+    expect(ann).toHaveLength(1);
+    expect(ann[0]).toMatchObject({ lifecycle: "lead", tags: ["outbound:icpuk001"] });
+    expect(ann[0]!.custom).toEqual({ import_source: "Prospecting: ICP UK dentists, campaign UK dental", lawful_basis: "legitimate_interest", country: "GB", entity_type: "company", icp_id: "icp-uk-001" });
+    expect(store.contacts!.filter((row) => (row.emails as string[]).includes("bob@smile.test"))).toHaveLength(1);
+  });
+
   it("create-company with a website we have returns that company", async () => {
     const { harness, store } = await boot();
     const byDomain = await tool(harness, "create-company", { name: "Acme Plumbing (Pty) Ltd", domain: "https://www.acme.co.za/" });

@@ -149,6 +149,7 @@ import { installAskEffects, OUTREACH_LOOSEN_EFFECT, registerAskEffect, savePrefe
 import { changeOutreachRule, gateWarnReport, loosenEffect, outreachRulesView, reannounceLoosenings } from "./outreach-editor.js";
 import { assertIcpChannel, ICP_SAFE_ONLY, readIcpId, refusePoolPolicyParam, savePoolPolicyAction } from "./icp-campaign.js";
 import { registerProspectingRoute } from "./prospecting-route.js";
+import { promoteTranche } from "./promote.js";
 import { assertTrancheUnchanged, icpAudienceHash, readTranche, registerProspectingClient, snapshotOf, storedSnapshot, trancheApprovalLines, trancheUnreadable } from "./tranche-approval.js";
 import { growthApproveExperiment, growthDecideChange, growthRejectExperiment, growthReviewLoad } from "./growth-review.js";
 import { identityChanged, listSenderIdentities, preflightCampaign, recordChannelConsent, removeSenderIdentity, setSenderIdentity, suppressPhone } from "./sender-tools.js";
@@ -361,6 +362,12 @@ const plugin = definePlugin({
     // Stage 4e: a client campaign's Pick from CRM lists that client's leads and copies the ticked ones.
     act("campaigns.audience-leads", (params, context) => audienceAction(ctx, context, params, "leads"));
     act("campaigns.audience-pick-leads", (params, context) => audienceAction(ctx, context, params, "pick-leads"));
+    // W1-22: an ICP campaign's approved tranche into the CRM (promote-only, B1). Not open to a limited person: our CRM.
+    g.action("campaigns.promote-tranche", async (params, context) => {
+      const companyId = requiredCompany(context);
+      const person = context.actor.agentId || context.actor.type !== "user" ? null : context.actor.userId ?? null;
+      return promoteTranche(ctx, companyId, await requireCampaign(ctx, companyId, requiredString(params, "campaignId")), person);
+    });
     ctx.jobs.register("open-due-steps", () => trackJob(ctx, "open-due-steps", async () => {
       // Catch up on approvals and step issues whose events were missed (delivery is at-most-once).
       await catchUpApprovals(ctx);
@@ -2250,6 +2257,8 @@ function publicCampaign(campaign: CampaignDraft) {
     autopilotMode: campaign.autopilotMode ?? "safe",
     pausedBy: campaign.pausedBy ?? null,
     icpId: campaign.icpId ?? null,
+    // When a person approved this ICP campaign's tranche (W1-21): the Leads tab then offers Add to the CRM (W1-22).
+    trancheApprovedAt: typeof campaign.icpSnapshot?.approvedAt === "string" ? campaign.icpSnapshot.approvedAt : null,
   };
 }
 

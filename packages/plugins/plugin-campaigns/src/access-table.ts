@@ -60,6 +60,8 @@ export const CAMPAIGNS_ACCESS_TABLE: AccessTable = withScoped({
   // Adding people (Stage 4c): the preview and a list's reach are reading; adding or tagging people changes the audience.
   ...rows(VIEW, ["campaigns.audience-preview", "campaigns.audience-members", "campaigns.audience-contacts", "campaigns.audience-leads"]),
   ...rows(EDIT, ["campaigns.audience-import", "campaigns.audience-add", "campaigns.audience-tick", "campaigns.audience-pick-leads"]),
+  // W1-22: an approved tranche into the CRM adds people, like an import (the CRM checks its own grant on the import).
+  "campaigns.promote-tranche": EDIT,
   ...rows(EDIT, ["campaigns.add-step", "campaigns.request-approval", "campaigns.pause", "campaigns.complete", "campaigns.enroll", "campaigns.declare-winner", "campaigns.move"]),
   // Stage 5b: undoing a live B version only narrows what is sent; clearing a winner re-splits between approved versions.
   ...rows(EDIT, ["campaigns.undo-variant", "campaigns.clear-winner"]),

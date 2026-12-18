@@ -66,7 +66,24 @@ export const PROSPECTING_ROUTE_EVENTS = {
   trancheRead: "tranche.snapshot.read",
   /** Prospecting -> caller: `{ requestId, reason }` (`icp_not_found`, `invalid_input`, or a read error). */
   trancheFailed: "tranche.snapshot.failed",
+  /**
+   * Caller -> Prospecting (W1-22): `{ requestId, icpId, approvalId, trancheHash }`. Binds the approved tranche to the
+   * approval (`promoting`) when its hash still matches, reconciles against the CRM projection and drops clients.
+   */
+  promoteRequested: "tranche.promote.requested",
+  /** Prospecting -> caller: `{ requestId, promotion }` (`Promotion` in `plugin-prospecting/src/promote.ts`). */
+  promoteRead: "tranche.promote.read",
+  /** Prospecting -> caller: `{ requestId, reason }` (`tranche_changed`, `icp_not_found`, `invalid_input`, `client_check_unavailable`, or a read error). */
+  promoteFailed: "tranche.promote.failed",
 } as const;
+
+/**
+ * The CRM tag an ICP's promoted contacts carry (plan PAR-20807 5.1): `outbound:` and the first 8 letters or digits of the
+ * ICP id, lower case. Campaigns' cold rules (W1-27) read any `outbound:*` tag. Pure.
+ */
+export function outboundTag(icpId: string): string {
+  return `outbound:${icpId.toLowerCase().replace(/[^a-z0-9]/g, "").slice(0, 8)}`;
+}
 
 /** Full event type for an event `name` emitted by `pluginKey`. */
 export function pluginEvent(pluginKey: string, name: string): `plugin.${string}` {

@@ -37,6 +37,8 @@ export interface CampaignDetailData {
     status: string;
     /** The Prospecting ICP this campaign targets (a cold campaign). */
     icpId?: string | null;
+    /** When a person approved this ICP campaign's tranche (W1-21); the Leads tab then offers Add to the CRM (W1-22). */
+    trancheApprovedAt?: string | null;
     /** Off, Safe or Auto (`full`): what an agent may do here. Absent from an older worker (Safe). */
     autopilotMode?: "off" | "safe" | "full";
     delivery?: "issue" | "email" | "auto";
