@@ -93,9 +93,11 @@ export const EFFECT_KEY = /^(mailbox|crm|social|seo|billing|accounting|campaigns
  * ask the owner a leading question and have a yes confirm an outside fact
  * (that sign-up is closed) or adopt goals the owner never read.
  * `cockpit.attest` is reserved: nothing handles it today, and it stays closed
- * to agents should it ever be registered.
+ * to agents should it ever be registered. `campaigns.outreach-loosen` (W1-10)
+ * applies a looser outreach rule the owner asked for on the Campaigns page:
+ * only the Cockpit's own card for that request carries it.
  */
-export const INTERNAL_EFFECTS: ReadonlySet<string> = new Set(["cockpit.activate-goals", "cockpit.attest"]);
+export const INTERNAL_EFFECTS: ReadonlySet<string> = new Set(["cockpit.activate-goals", "cockpit.attest", "campaigns.outreach-loosen"]);
 
 /** The one line the card shows, worded exactly like kit `describeAskEffect` (a test keeps them equal; the page cannot import the kit index). */
 export function describeEffect(effect: AskEffect): string {

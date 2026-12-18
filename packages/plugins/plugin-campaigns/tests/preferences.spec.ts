@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { createTestHarness } from "@paperclipai/plugin-sdk/testing";
 import manifest from "../src/manifest.js";
+import { NAMESPACE } from "../src/namespace.js";
 import { campaignsPreferences, preferencesLoad, preferencesSave, readCampaignPreferences, readEmailBasisGate } from "../src/preferences.js";
 import { clearMessagingCache, messagingSetup } from "../src/messaging.js";
 
@@ -22,6 +23,8 @@ function boot(config: Record<string, unknown> = {}, capabilities = manifest.capa
     ],
     accessMembers: [member(PAR, "u-owner", "owner"), member(CLIENT, "u-owner", "owner"), member(CLIENT, "u-viewer", "viewer"), member(CLIENT, "u-admin", "admin")],
   });
+  // The owner's gate change writes an `outreach_audit` row (W1-10): a db that takes the write.
+  (harness.ctx as unknown as { db: unknown }).db = { namespace: NAMESPACE, query: async () => [], execute: async () => ({ rowCount: 1 }) };
   return harness.ctx;
 }
 

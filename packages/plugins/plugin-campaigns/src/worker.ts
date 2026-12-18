@@ -135,7 +135,7 @@ import { pollMessaging } from "./inbound.js";
 import { firstHeldLog, forgetMessagingSetup, messagingSetup } from "./messaging.js";
 import { objectParams, optionalString, requiredString, stringList, integer } from "./params.js";
 import { DOMAIN_HEALTH_EVENT, gatherPreflight, preflightLines, rememberDomainHealth, rememberSenderHealth, SENDER_HEALTH_EVENT, unfilledPlaceholders } from "./preflight.js";
-import { campaignState, failedByCampaign, openReviseCampaigns, type CampaignFacts } from "./attention.js";
+import { campaignState, failedByCampaign, openReviseCampaigns, withGateWarning, type CampaignFacts } from "./attention.js";
 import { isClientCampaign, isOwnBrandCampaign, ownBrands, withBrand, type OwnBrand } from "./brands.js";
 import { enrollmentPeople, peopleView, replyList, resultRows, resultsView, stepNumbers, stepTaskCounts, type TaskCounts } from "./people.js";
 import { eraseSubject, exportPersonDataTool, onConsentRecorded } from "./privacy.js";
@@ -145,7 +145,8 @@ import { CAMPAIGNS_PROJECT_KEY } from "./namespace.js";
 import { projectForCampaign } from "./projects.js";
 import { campaignsPreferences, ownerOnlyRefusal, preferencesLoad, preferencesSave, readCampaignPreferences, readEmailBasisGate } from "./preferences.js";
 import { coldEnrolmentMessage, coldEnrolmentRefusal, hasColdLane } from "./cold-lane.js";
-import { savePreferences } from "@partnersinbiz/pib-plugin-kit";
+import { installAskEffects, OUTREACH_LOOSEN_EFFECT, registerAskEffect, savePreferences } from "@partnersinbiz/pib-plugin-kit";
+import { changeOutreachRule, gateWarnReport, loosenEffect, outreachRulesView, reannounceLoosenings } from "./outreach-editor.js";
 import { growthApproveExperiment, growthDecideChange, growthRejectExperiment, growthReviewLoad } from "./growth-review.js";
 import { identityChanged, listSenderIdentities, preflightCampaign, recordChannelConsent, removeSenderIdentity, setSenderIdentity, suppressPhone } from "./sender-tools.js";
 import { composeMessage, sendMessagingStep } from "./sms.js";
@@ -230,6 +231,9 @@ const plugin = definePlugin({
       linkedCompanies: (companyId, userId) => listManagedCrmCompanyIds(ctx, ctx.db.namespace, companyId, userId),
     });
     guard = g;
+    // The owner's answer to a looser outreach rule (W1-10, S5): the Cockpit announces it, this applies it and reports back.
+    registerAskEffect(OUTREACH_LOOSEN_EFFECT, loosenEffect());
+    installAskEffects(ctx);
     // A limited person's page call is checked against his companies first (own-scope.ts); everyone else's runs as before.
     const act = (key: string, handler: (params: Record<string, unknown>, context: PluginPerformActionContext) => Promise<unknown>) =>
       g.action(key, async (params, context, check) => {
@@ -316,6 +320,9 @@ const plugin = definePlugin({
     g.action("campaigns.suppressed-domains", (_params, context) => listSuppressedDomainsRecord(ctx, requiredCompany(context)));
     g.action("campaigns.suppress-domain", (params, context) => suppressDomainRecord(ctx, requiredCompany(context), params, domainActor(context)));
     g.action("campaigns.unsuppress-domain", (params, context) => unsuppressDomainAction(ctx, context, params));
+    // The rules editor (W1-10, S5): anyone may read; only the company owner changes; a loosening waits for the owner's Cockpit card.
+    g.action("campaigns.outreach-rules", (_params, context) => outreachRulesView(ctx, context));
+    g.action("campaigns.outreach-rules-change", (params, context) => changeOutreachRule(ctx, context, params));
     act("campaigns.detail", (params, context) => campaignDetail(ctx, requiredCompany(context), params));
     act("campaigns.results", (params, context) => campaignResultsView(ctx, requiredCompany(context), params, actionActor(context)));
     // The change list (Stage 5a): pauses, resumes, completes, modes and winners, newest first. Stage 6 draws the timeline.
@@ -376,6 +383,7 @@ const plugin = definePlugin({
         await publishAllCockpit(ctx);
         await reannounceSuppressions(ctx);
         await reannounceSuppressedDomains(ctx);
+        await reannounceLoosenings(ctx).catch((error) => ctx.logger.info("Re-announcing outreach loosenings failed", { error: error instanceof Error ? error.message : String(error) }));
         // Every company's managed skills, not only the one a call arrives from (a failure is reported, not fatal).
         if (skillSync) {
           await syncAllCompanies(ctx, skillSync, { companyIds: await knownCompanies(ctx), isEnabled: (companyId) => isModuleEnabled(ctx, companyId, PLUGIN_ID), plugin: PLUGIN_ID }).catch((error) => {
@@ -580,13 +588,15 @@ async function load(ctx: PluginContext, context: PluginPerformActionContext, par
   });
   const rows = async (list: CampaignDraft[], totals: Record<string, { sent: number }>) => {
     const result = [];
+    // Under `warn`: per running campaign, how many `enforce` would leave out (null = could not be read, shown as unknown).
+    const warn = await gateWarnReport(ctx, companyId, list).catch(() => new Map<string, number | null>());
     for (const campaign of list) {
       const steps = await listSteps(ctx, campaign.id);
       const stats = await campaignStats(ctx, campaign.id);
       const approval = campaign.approvalIssueId ? await ctx.issues.get(campaign.approvalIssueId, companyId).catch(() => null) : null;
       // A running campaign's own merge fields are not leftover placeholders.
       const declared = campaign.status === "active" ? [...(await campaignMergeValues(ctx, companyId, campaign.id).catch(() => new Map())).keys()] : [];
-      const state = campaignState(stateFacts(campaign, steps, stats, approval, counts ? totals[campaign.id]?.sent ?? 0 : null, attention, declared), now);
+      const state = withGateWarning(campaignState(stateFacts(campaign, steps, stats, approval, counts ? totals[campaign.id]?.sent ?? 0 : null, attention, declared), now), warn.has(campaign.id) ? warn.get(campaign.id)! : undefined, stats.running);
       result.push({ ...publicCampaign(campaign), steps, stats, approvalStatus: approval?.status ?? null, state, ownBrand: isOwnBrandCampaign(brands, campaign) });
     }
     return result;

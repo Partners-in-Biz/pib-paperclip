@@ -10,7 +10,9 @@ import { addressHash, addSuppression } from "../src/db.js";
 import { campaignSenderKey, type CampaignDraft, type CampaignStepDraft } from "../src/domain.js";
 import { gateApprovalLines } from "../src/left-out.js";
 import { NAMESPACE } from "../src/namespace.js";
-import { preferencesSave } from "../src/preferences.js";
+// The gate is set as stored (a fixture): the owner's editor, with its pending loosenings, is outreach-editor.pg.spec.ts.
+import { savePreferences } from "@partnersinbiz/pib-plugin-kit";
+import { campaignsPreferences } from "../src/preferences.js";
 import { embeddedAvailable, startPg, type PgHarness } from "./helpers/pg.js";
 
 const available = await embeddedAvailable();
@@ -66,7 +68,7 @@ describe.skipIf(!available)("email gate in launchAudience (postgres)", () => {
   const manual = draft({ status: "active" });
   const steps: CampaignStepDraft[] = [];
   const setGate = async (value: "off" | "warn" | "enforce") => {
-    const saved = await preferencesSave(h.ctx, { companyId: CO, actor: { type: "user", userId: "local-board" } }, { emailBasisGate: value });
+    const saved = await savePreferences(h.ctx, { companyId: CO, actor: { type: "user", userId: "local-board" } }, campaignsPreferences, { emailBasisGate: value });
     expect(saved.ok).toBe(true);
   };
   const ids = (list: Array<{ id: string }>) => list.map((c) => c.id).sort();

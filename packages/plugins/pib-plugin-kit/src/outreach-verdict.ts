@@ -87,6 +87,44 @@ export const HARD_BLOCKED_COUNTRIES: ReadonlySet<string> = new Set(["DE", "AT", 
 
 const REGIME_STRICTNESS: Record<OutreachRegime, number> = { blocked: 3, consent_required: 2, corporate_only: 1, opt_out: 0 };
 
+/** True when `to` lets more people be emailed than `from` (a loosening: only the owner's yes on a Cockpit card applies it, S5). */
+export function isLooserRegime(from: OutreachRegime, to: OutreachRegime): boolean {
+  return REGIME_STRICTNESS[to] < REGIME_STRICTNESS[from];
+}
+
+/**
+ * Campaigns -> Cockpit: an owner asked to loosen an outreach rule or the email gate (W1-10, S5). The change waits as a
+ * `pending` row in Campaigns `outreach_audit`; the Cockpit opens one owner card per `auditId` with the effect
+ * `OUTREACH_LOOSEN_EFFECT`, and only a yes applies it. Values are enums and a country code, so the card is built from
+ * them, never from free text.
+ */
+export const OUTREACH_LOOSEN_EVENT = "outreach.loosen.requested";
+/** The ask effect Campaigns registers. Internal: an agent's `ask-owner` may not name it. */
+export const OUTREACH_LOOSEN_EFFECT = "campaigns.outreach-loosen";
+export const OUTREACH_AUDIT_ID = /^oa_[a-f0-9]{24}$/;
+export const EMAIL_GATE_VALUES = ["off", "warn", "enforce"] as const;
+
+export type OutreachLoosenRequest =
+  | { companyId: string; auditId: string; kind: "rule"; country: string; from: OutreachRegime; to: OutreachRegime; requestedByUserId: string; requestedAt: string }
+  | { companyId: string; auditId: string; kind: "gate"; from: (typeof EMAIL_GATE_VALUES)[number]; to: (typeof EMAIL_GATE_VALUES)[number]; requestedByUserId: string; requestedAt: string };
+
+/** The payload as a request, or null when any field is missing or not one of the allowed values. */
+export function parseOutreachLoosenRequest(payload: unknown): OutreachLoosenRequest | null {
+  const p = payload && typeof payload === "object" ? (payload as Record<string, unknown>) : null;
+  if (!p || typeof p.companyId !== "string" || !p.companyId || typeof p.auditId !== "string" || !OUTREACH_AUDIT_ID.test(p.auditId)) return null;
+  if (typeof p.requestedByUserId !== "string" || !p.requestedByUserId || typeof p.requestedAt !== "string") return null;
+  const base = { companyId: p.companyId, auditId: p.auditId, requestedByUserId: p.requestedByUserId, requestedAt: p.requestedAt };
+  const regimes = OUTREACH_REGIMES as readonly unknown[];
+  const gates = EMAIL_GATE_VALUES as readonly unknown[];
+  if (p.kind === "rule" && typeof p.country === "string" && /^[A-Z]{2}$/.test(p.country) && regimes.includes(p.from) && regimes.includes(p.to)) {
+    return { ...base, kind: "rule", country: p.country, from: p.from as OutreachRegime, to: p.to as OutreachRegime };
+  }
+  if (p.kind === "gate" && gates.includes(p.from) && gates.includes(p.to)) {
+    return { ...base, kind: "gate", from: p.from as (typeof EMAIL_GATE_VALUES)[number], to: p.to as (typeof EMAIL_GATE_VALUES)[number] };
+  }
+  return null;
+}
+
 /** The regime for a country: owner row, else the code default, else blocked (EU and every country with no rule). */
 export function regimeFor(country: string | null, overrides?: Readonly<Record<string, OutreachRegime>>): OutreachRegime {
   if (!country) return "blocked";

@@ -108,6 +108,22 @@ export async function openCockpitAsk(env: Env, companyId: string, spec: { origin
   return { action: "opened", ...opened };
 }
 
+/**
+ * Opens one card with an effect on `originId` (one card per thing asked, not per effect key), unless one is open there
+ * already. Used for a question another plugin raises by event, where several can be open at once.
+ */
+export async function openCockpitEffectCard(env: Env, companyId: string, spec: { originId: string; title: string; description?: string | null; card: CockpitCard }): Promise<CockpitDecisionResult> {
+  const roles = await getRoles(env.ctx, companyId);
+  const owner = assignableUser(roles?.ownerUserId ?? null);
+  if (!owner) return { action: "skipped", reason: "No owner is set, so there is nobody to ask." };
+  const problems = askCardProblems({ kind: spec.card.kind, links: spec.card.links, steps: spec.card.steps, effect: spec.card.effect });
+  if (problems.length > 0) return { action: "skipped", reason: problems.join(" ") };
+  const found = await findCockpitDecision(env, companyId, spec.originId);
+  if (found.ask) return { action: "exists", askId: found.ask.id, issueId: found.ask.issueId };
+  const opened = await raiseCockpitCard(env, companyId, owner, { title: spec.title, originId: spec.originId, description: spec.description ?? null, card: spec.card, issueId: found.orphanIssueId });
+  return { action: "opened", ...opened };
+}
+
 /** The issue for the owner (in review, unless an existing issue is adopted), the ask row and the question comment. Shared by both card kinds. */
 async function raiseCockpitCard(
   env: Env,
