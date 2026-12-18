@@ -4,6 +4,15 @@ Lead sourcing for Campaigns: ideal customer profiles (ICPs), source runs and the
 
 It can be uninstalled alone: no other plugin reads its tables or waits on it. Campaigns will call it only from the Leads tab (W1-20), which must show an "ask the owner" state when the plugin is missing or the person has no grant (W1-02 finding).
 
+## 0.11.0 (W1-24, PAR-20841): retention, privacy and the wave 1 proof
+
+- **No migration.** The `tombstones` reason `purged` was already allowed by 001.
+- **Job `purge-candidates`** (daily 02:20 UTC; `src/retention.ts`): deletes every candidate that is not `promoting` or `promoted` and was sourced more than 30 days ago, in batches of 500 (at most 20 batches a run). The sha256 hash of its email is written to `tombstones` (reason `purged`) first, so a run killed half way loses nothing and the next one finishes. Promoted people are the CRM's to retain. Needs the existing `jobs.schedule` capability.
+- **Owner tools** (kit access: `prospecting.leads`): `purge-candidates` (`delete`; `dryRun` only counts; the same purge on demand for one company), `export-tombstones` (`export`; hashes only, paged with `after`/`nextAfter`) and `export-person-data` (`export`; the candidate rows, tombstone and do-not-contact facts for one address).
+- **Erasure** (`src/erase.ts`, unchanged): `contact.erase.requested` deletes every candidate with the address and leaves only the hash; the do-not-contact copy is kept and reported as retained.
+- **Rollback (N2):** run `export-tombstones` before any hard delete (`removeData`) of this plugin, and keep the hashes: without them rejected, erased and purged people can be sourced again. Un-enrol everything tagged `outbound:<icp>`: none exists in wave 1, because Campaigns refuses cold enrolment with `no_cold_lane` (W1-27). A plain uninstall is a soft delete and needs none of this. Reinstall 0.10.0 to go back: it ignores the job.
+- **Proof:** `tests/retention.pg.spec.ts` (purge, erasure, exports) and `tests/wave1-proof.pg.spec.ts` (200 sourced, 150 survive, one rejected, the tranche approved and promoted, CRM contacts made, cold enrolment refused with `no_cold_lane`), both on a real Postgres.
+
 ## 0.10.0 (W1-22, PAR-20840): promotion of an approved tranche
 
 - **Migration 002** (additive): `candidates.promotion_approval` and `candidates.promotion_key` (sha256 of the approval id and the candidate id), and a partial index. 0.9.0 ignores both columns.

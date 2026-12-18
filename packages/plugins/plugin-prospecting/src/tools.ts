@@ -6,6 +6,7 @@ import { MAX_RUN_ROWS, runSource, RunSourceError } from "./run-source.js";
 import { MAX_SCORE_ROWS, scoreCandidates, ScoreError } from "./score.js";
 import { CAMPAIGNS_ROUTE_EVENTS } from "@partnersinbiz/pib-plugin-kit";
 import { campaignsClient } from "./campaigns-client.js";
+import { exportPersonData, exportTombstones, purgeCandidates, RetentionError, RETENTION_DAYS } from "./retention.js";
 
 const str = (description: string): JsonSchema => ({ type: "string", description });
 const strList = (description: string): JsonSchema => ({ type: "array", items: { type: "string" }, description });
@@ -95,6 +96,24 @@ export const PROSPECTING_TOOLS: PluginToolDeclaration[] = [
     description: "Ask Campaigns for the ICP's draft campaign: a draft in Safe, linked by icp_id, email steps only, never launched. One ICP has one draft: asking again returns the same one (existing true). A brand ICP's draft is that brand's. Then write its steps with the Campaigns tools. The lead pool policy (minimum fit, tranche size, daily cap, countries) is a person's to set on the campaign screen. Nothing is sent.",
     parametersSchema: schema(["icpId"], { icpId, name: str("Campaign name. Default: the ICP's name."), description: str("Internal notes: the goal and who it is for. Not sent.") }),
   },
+  {
+    name: "purge-candidates",
+    displayName: "Purge old candidates",
+    description: `Delete this company's candidates that were never promoted into the CRM and were sourced more than ${RETENTION_DAYS} days ago. Only the sha256 hash of each email stays (a tombstone), so the person is not sourced again. The same purge runs every day by itself. dryRun true only counts. Nothing is sent.`,
+    parametersSchema: schema([], { dryRun: { type: "boolean", description: "Count what would go and change nothing." } }),
+  },
+  {
+    name: "export-tombstones",
+    displayName: "Export tombstone hashes",
+    description: "The company's tombstones: the sha256 hashes of rejected, erased and purged emails (never an address), a page at a time. Export them before this plugin's data is hard-deleted: without them those people can be sourced again.",
+    parametersSchema: schema([], { after: str("The nextAfter of the previous page."), limit: { type: "integer", description: "Rows per page, up to 5000." } }),
+  },
+  {
+    name: "export-person-data",
+    displayName: "Export one person's lead data",
+    description: "Everything the candidate pool holds about one email address, for a data subject access request: their candidate rows (with where they were found), whether only a tombstone hash is left, and whether the address is on the do-not-contact list. The CRM and Campaigns have their own export-person-data.",
+    parametersSchema: schema(["email"], { email: str("The person's email address.") }),
+  },
 ];
 
 const PROPOSE_REASONS: Record<string, string> = {
@@ -167,11 +186,17 @@ export async function runProspectingTool(ctx: PluginContext, name: string, param
         const limit = typeof body.limit === "number" && Number.isFinite(body.limit) ? body.limit : undefined;
         return { content: name, data: { score: await scoreCandidates(ctx, companyId, icp, { limit }) } };
       }
+      case "purge-candidates":
+        return { content: name, data: { purge: await purgeCandidates(ctx, { companyId, dryRun: body.dryRun === true }) } };
+      case "export-tombstones":
+        return { content: name, data: await exportTombstones(ctx, companyId, body) };
+      case "export-person-data":
+        return { content: name, data: await exportPersonData(ctx, companyId, body) };
       default:
         return { error: `Unknown tool ${name}` };
     }
   } catch (error) {
-    if (error instanceof IcpError || error instanceof RunSourceError || error instanceof ScoreError) return { error: error.message };
+    if (error instanceof IcpError || error instanceof RunSourceError || error instanceof ScoreError || error instanceof RetentionError) return { error: error.message };
     ctx.logger.error("Prospecting tool failed", { tool: name, error: error instanceof Error ? error.message : String(error) });
     return { error: "Prospecting tool failed" };
   }
