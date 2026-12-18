@@ -98,6 +98,13 @@ export const campaignsPreferences = definePreferences({
       default: "off",
       options: EMAIL_BASIS_GATES,
     },
+    // W1-20 (plan PAR-20807 rev 3, section 5.2 step 4): the Leads tab on a campaign that has an ICP. Off by default.
+    leadsTab: {
+      type: "bool",
+      label: "Leads tab (lead review)",
+      help: "Shows a Leads tab on a campaign linked to an ICP, where a person reviews the candidates Prospecting found and rejects some or accepts a tranche. Needs the Prospecting plugin. Nothing is sent or bought from it.",
+      default: false,
+    },
   },
   ownCompanyPins: { defaultFromName: "Partners in Biz" },
   isOwnCompany: async (ctx, companyId) => (await ctx.companies.get(companyId))?.issuePrefix === OWN_COMPANY_PREFIX,
@@ -112,6 +119,15 @@ export const readCampaignPreferences = (ctx: PluginContext, companyId: string) =
 export async function readEmailBasisGate(ctx: PluginContext, companyId: string, options: { strict?: boolean } = {}): Promise<EmailBasisGate> {
   const values = await readPreferences(ctx, companyId, campaignsPreferences, { strict: options.strict === true });
   return parseEmailBasisGate(values.emailBasisGate);
+}
+
+/** The Leads tab switch. A failed read is off: the tab only ever hides. */
+export async function readLeadsTab(ctx: PluginContext, companyId: string): Promise<boolean> {
+  try {
+    return (await readPreferences(ctx, companyId, campaignsPreferences)).leadsTab === true;
+  } catch {
+    return false;
+  }
 }
 
 export async function preferencesLoad(ctx: PluginContext, companyId: string) {

@@ -12,6 +12,7 @@ import { NAMESPACE, PLUGIN_ID, PLUGIN_VERSION } from "./namespace.js";
 import { registerSuppressionCopy } from "./suppressions.js";
 import { registerCampaignsClient } from "./campaigns-client.js";
 import { SKILLS } from "./skills.js";
+import { acceptTranche, LeadsError, listLeads, rejectLeads } from "./leads.js";
 
 function requiredCompany(context: PluginPerformActionContext): string {
   const companyId = context.companyId;
@@ -64,6 +65,19 @@ const plugin = definePlugin({
       });
     }
     guard.action("prospecting.status", async (_params, context) => prospectingStatus(ctx, requiredCompany(context)));
+    // The Campaigns Leads tab (W1-20): list, reject, accept a tranche. A refusal is an answer, never a thrown 500.
+    const leadsAction = (name: string, run: (companyId: string, params: Record<string, unknown>) => Promise<unknown>) =>
+      guard.action(name, async (params, context) => {
+        try {
+          return { ok: true, ...(await run(requiredCompany(context), params && typeof params === "object" ? (params as Record<string, unknown>) : {}) as object) };
+        } catch (error) {
+          if (error instanceof LeadsError) return { ok: false, error: error.message };
+          throw error;
+        }
+      });
+    leadsAction("prospecting.leads-list", (companyId, params) => listLeads(ctx, companyId, params));
+    leadsAction("prospecting.leads-reject", (companyId, params) => rejectLeads(ctx, companyId, params));
+    leadsAction("prospecting.leads-accept", (companyId, params) => acceptTranche(ctx, companyId, params));
   },
   async onHealth() {
     return { status: "ok", message: `Prospecting ${PLUGIN_VERSION}` };

@@ -55,6 +55,7 @@ import { WeeklyReview } from "./weekly-review.js";
 import { OutreachRulesEditor, type RulesChangeResult } from "./outreach-rules.js";
 import type { RulesView } from "../outreach-editor.js";
 import { runCrmAction, type AddPeopleApi, type ApplyResult, type ClientLeadsResult, type CrmCall, type ImportCounts, type ListMember, type PickResult, type PreviewResult } from "./add-people.js";
+import { prospectingCall, type LeadsApi, type LeadsPageData } from "./leads.js";
 import { CampaignDetail, ModePill, audienceText, type CampaignDetailData } from "./detail.js";
 import type { CampaignChange } from "../db.js";
 import type { ResultsPayload } from "./results.js";
@@ -570,6 +571,18 @@ function CampaignsPageBody({ context }: PluginPageProps) {
     };
   }, [openCampaignId, context.companyId, audiencePreview, audienceImport, audienceAdd, audienceContacts, audienceTick, audienceMembers, audienceLeads, audiencePickLeads]);
 
+  const leadsApi = useMemo<LeadsApi | undefined>(() => {
+    const icpId = detail?.campaign.icpId;
+    if (!icpId || !context.companyId) return undefined;
+    const companyId = context.companyId;
+    const call = (action: string, params: Record<string, unknown>) => runCrmAction(companyId, prospectingCall(action, { icpId, ...params }));
+    return {
+      list: ({ status, cursor }) => call("prospecting.leads-list", { status, cursor }) as Promise<LeadsPageData>,
+      reject: (candidateIds) => call("prospecting.leads-reject", { candidateIds }) as Promise<{ ok?: boolean; error?: string; rejected: number }>,
+      accept: (candidateIds) => call("prospecting.leads-accept", { candidateIds }) as Promise<{ ok?: boolean; error?: string; accepted: number; held: Array<{ id: string; reason: string }> }>,
+    };
+  }, [detail?.campaign.icpId, context.companyId]);
+
   const body = (
     <>
       <ModuleOffBanner companyId={context.companyId} pluginKey={PLUGIN_ID} />
@@ -613,6 +626,7 @@ function CampaignsPageBody({ context }: PluginPageProps) {
                 if (window.confirm("Clear the declared winner? New people are split between A and B again.")) void run(() => clearWinner({ campaignId: detail.campaign.id }), "Winner cleared. New people are split between A and B again.");
               },
               addPeople: addPeopleApi,
+              leads: leadsApi,
               onPeopleAdded: (text) => void run(async () => undefined, text),
               onEnrollPerson: (contactId) => void run(() => enrollPerson({ campaignId: detail.campaign.id, contactId }), "Enrolled. Their first email follows the campaign's timing."),
               onChanges: () => loadChanges({ campaignId: detail.campaign.id }) as Promise<{ changes: CampaignChange[] }>,

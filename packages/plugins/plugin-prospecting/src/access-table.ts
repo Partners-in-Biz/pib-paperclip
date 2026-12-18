@@ -29,4 +29,9 @@ export const PROSPECTING_ACCESS_TABLE: AccessTable = Object.freeze({
   "tool:score-candidates": leads("edit"),
   // Asks Campaigns for the ICP's draft campaign (W1-14): it creates a draft, so edit. It never launches.
   "tool:propose-campaign": leads("edit"),
+  // The Campaigns Leads tab (W1-20): reading is view; rejecting changes a row (and tombstones the address), so edit;
+  // accepting a tranche is the person's approval, so approve.
+  "prospecting.leads-list": leads("view"),
+  "prospecting.leads-reject": leads("edit"),
+  "prospecting.leads-accept": leads("approve"),
 });
