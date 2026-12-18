@@ -98,11 +98,67 @@ describe("a failed gate read holds the step (S6)", () => {
     const { harness, db } = await boot({ store: s });
     const query = db.query.bind(db);
     (db as unknown as { query: typeof db.query }).query = (async (sql: string, params?: unknown[]) => {
-      if (sql.includes("suppressions")) throw new Error("suppressions down");
+      if (sql.includes("suppressed_domains")) throw new Error("domain rows down");
       return query(sql, params as never);
     }) as typeof db.query;
     await harness.runJob("open-due-steps");
     expect(s.outbox).toEqual([]);
     expect(s.campaign_enrollments![0]).toMatchObject({ status: "running", step_position: 1, next_due_at: PAST, sending_key: null, open_issue_id: null });
+  });
+
+  describe("an emailed step (automatic delivery) re-runs the gate before the send", () => {
+    function emailed(contactId: string) {
+      const s = store({ status: "active", delivery: "email" });
+      s.campaign_enrollments!.push(enrollment("e1", "camp-1", contactId, { next_due_at: PAST }));
+      return s;
+    }
+    it("positive control: an untagged contact is emailed", async () => {
+      const s = emailed("bob");
+      const { harness } = await boot({ store: s });
+      await harness.runJob("open-due-steps");
+      expect(s.outbox ?? []).toHaveLength(1);
+    });
+    it("B2: an outbound: contact who became a customer after enrolment gets no step 2 and is stopped", async () => {
+      const s = emailed("olly");
+      s.crm_contacts!.find((row) => row.id === "olly")!.lifecycle = "customer";
+      s.campaign_enrollments![0].step_position = 2;
+      s.campaign_steps!.push(step("camp-1", 2, "a", "Following up", "Hello again. Reply STOP to stop these emails.", 3));
+      const { harness } = await boot({ store: s });
+      await harness.runJob("open-due-steps");
+      expect(s.outbox ?? []).toEqual([]);
+      expect(s.campaign_enrollments![0]).toMatchObject({ status: "stopped", next_due_at: null });
+    });
+  });
+
+  describe("a step sent by hand (issue delivery) is gated the same way", () => {
+    function handSent(contactId: string) {
+      const s = store({ status: "active", delivery: "issue" });
+      s.campaign_enrollments!.push(enrollment("e1", "camp-1", contactId, { next_due_at: PAST }));
+      return s;
+    }
+    it("positive control: an untagged contact gets the step issue", async () => {
+      const s = handSent("bob");
+      const { harness } = await boot({ store: s });
+      await harness.runJob("open-due-steps");
+      expect(s.campaign_enrollments![0].open_issue_id).toBeTruthy();
+    });
+    it("an outbound: contact who became a customer after enrolment is stopped and gets no issue", async () => {
+      const s = handSent("olly");
+      s.crm_contacts!.find((row) => row.id === "olly")!.lifecycle = "customer";
+      const { harness } = await boot({ store: s });
+      await harness.runJob("open-due-steps");
+      expect(s.campaign_enrollments![0]).toMatchObject({ status: "stopped", next_due_at: null, open_issue_id: null });
+    });
+    it("an outbound: contact whose gate read throws gets no issue and the enrollment is held as it was", async () => {
+      const s = handSent("olly");
+      const { harness, db } = await boot({ store: s });
+      const query = db.query.bind(db);
+      (db as unknown as { query: typeof db.query }).query = (async (sql: string, params?: unknown[]) => {
+        if (sql.includes("suppressed_domains")) throw new Error("domain rows down");
+        return query(sql, params as never);
+      }) as typeof db.query;
+      await harness.runJob("open-due-steps");
+      expect(s.campaign_enrollments![0]).toMatchObject({ status: "running", step_position: 1, next_due_at: PAST, open_issue_id: null });
+    });
   });
 });
