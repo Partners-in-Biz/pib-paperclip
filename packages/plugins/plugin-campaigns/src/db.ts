@@ -277,6 +277,30 @@ export interface ContactBasis {
   icpId: string | null;
 }
 
+/** Where we got a contact's details (`basis_source`), or null: unknown contact, none recorded, or the read failed. Never throws. */
+export async function contactBasisSource(ctx: PluginContext, companyId: string, contactId: string): Promise<string | null> {
+  try {
+    const rows = await ctx.db.query<{ basis_source: string | null }>(`SELECT basis_source FROM ${ctx.db.namespace}.crm_contacts WHERE company_id = $1 AND deleted = false AND id = $2`, [companyId, contactId]);
+    return rows[0]?.basis_source?.trim() || null;
+  } catch {
+    return null;
+  }
+}
+
+/** The CRM may hold the UK as "GB" (ISO), "UK" or the name; all count as GB. */
+const COUNTRY_ALIASES: Record<string, string[]> = { GB: ["GB", "UK", "UNITED KINGDOM", "GREAT BRITAIN"] };
+
+/** How many of these contacts have this country (ISO code; GB also matches UK and the name). Null when the read failed: unknown, never 0. */
+export async function countContactsInCountry(ctx: PluginContext, companyId: string, contactIds: readonly string[], country: string): Promise<number | null> {
+  if (contactIds.length === 0) return 0;
+  try {
+    const rows = await ctx.db.query<{ n: string | number }>(`SELECT count(*) AS n FROM ${ctx.db.namespace}.crm_contacts WHERE company_id = $1 AND deleted = false AND upper(trim(country)) = ANY(${textArrayParam(2)}) AND id = ANY(${textArrayParam(3)})`, [companyId, JSON.stringify(COUNTRY_ALIASES[country.toUpperCase()] ?? [country.toUpperCase()]), JSON.stringify([...new Set(contactIds)])]);
+    return Number(rows[0]?.n ?? 0);
+  } catch {
+    return null;
+  }
+}
+
 export function mapContactBasis(row: ContactBasisRow): ContactBasis {
   return {
     country: row.country ?? null,

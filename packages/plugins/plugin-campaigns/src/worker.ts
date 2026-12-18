@@ -127,6 +127,7 @@ import { SKILLS } from "./skills.js";
 import { firstName, nextSend } from "./detail.js";
 import { channelsUsed, firstChannel, launchAudience, type LaunchAudience } from "./audience.js";
 import { gateApprovalLines, type LeftOutReason } from "./left-out.js";
+import { isColdCampaign } from "./client-exclusion.js";
 import { audienceChangedMessage, audienceFingerprint, CLIENT_YES_MISSING, customerCount } from "./approval-audience.js";
 import { approveAction, reviewApprovalTool, sendBackAction, type ApprovalPaths } from "./approve.js";
 import { CHANNEL_LABELS, describeWindows, isMessagingChannel, smsLength } from "./channels.js";
@@ -1758,6 +1759,8 @@ async function requestApproval(ctx: PluginContext, companyId: string, params: Re
     const info = preflight.channels.find((entry) => entry.channel === channel);
     return `- **${CHANNEL_LABELS[channel]}:** from ${info?.sentFrom ?? "the sender number"}. Only sent ${describeWindows(setup.config.windows)} (${setup.config.timezone}). ${reach[channel]} of ${contacts.length} contacts have a mobile number and a recorded opt-in for this sender; the rest skip these steps.${agentRecorded[channel] ? ` **${agentRecorded[channel]} of those opt-ins were recorded by an agent** (typed-in evidence, not a form or an import): ask to see the evidence before approving.` : ""} Every message says how to opt out (reply STOP).`;
   });
+  const postalAddress = String((await readCampaignPreferences(ctx, companyId).catch(() => ({ postalAddress: "" }))).postalAddress ?? "").replace(/\s+/g, " ").trim();
+  const postalAddressLine = postalAddress ? `${postalAddress} (and where we got the person's details, from the contact's record)` : "not set";
   const automatic = isAutomatic(campaign.delivery);
   const deliveryLine = campaign.delivery === "auto"
     ? "- **Delivery:** automatic. Each due step goes out on its own channel: email through the Mailbox as marketing mail, SMS and WhatsApp through the messaging provider. {{first_name}} and the other tokens are filled in per contact."
@@ -1776,6 +1779,8 @@ async function requestApproval(ctx: PluginContext, companyId: string, params: Re
     deliveryLine,
     ...(automatic && preflight.sentAs ? [`- **Sent as:** ${preflight.sentAs}.`] : []),
     ...(automatic && used.includes("email") ? ["- **Added to every email:** who sent it and how to stop (an unsubscribe link and \"reply STOP\"), after the text below."] : []),
+    ...(used.includes("email") ? [`- **Footer address:** ${postalAddressLine}.`] : []),
+    ...(campaign.liAssessment?.trim() ? [`- **Legitimate-interest assessment (UK):** ${campaign.liAssessment.trim().replace(/\s+/g, " ").slice(0, 1500)}`] : isColdCampaign(campaign) ? ["- **Legitimate-interest assessment (UK):** none written. UK contacts block the launch until there is one."] : []),
     ...(!automatic && used.includes("email") ? ["- **Added to every step issue:** the same footer (who sent it, the person's own unsubscribe link, \"reply STOP\"), after the text below, for the agent to send whole."] : []),
     ...(automatic ? channelLines : []),
     `- **Starts:** ${start}.`,
