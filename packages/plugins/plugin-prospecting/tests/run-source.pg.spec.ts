@@ -39,7 +39,14 @@ describe.skipIf(!available)("run-source adapters", () => {
     expect(r).toMatchObject({ status: "done", found: 12 });
     const rows = await candidates();
     expect(rows).toHaveLength(12);
-    expect(rows.every((c) => c.status === "new" && c.basis_proposed === "none" && String(c.email).endsWith(".test"))).toBe(true);
+    expect(rows.every((c) => String(c.email).endsWith(".test"))).toBe(true);
+    // The filter chain (W1-18) ran on the stored rows: ZA rows get the consent-request route, GB companies legitimate
+    // interest, the one GB sole trader is out. No row is left `unfiltered`, and none is ever `consent`.
+    expect(r).toMatchObject({ filter: { checked: 12, kept: 11, excluded: { entity_type: 1 } } });
+    const by = (country: string) => rows.filter((c) => c.country === country);
+    expect(by("ZA").every((c) => c.status === "new" && c.basis_proposed === "consent_request")).toBe(true);
+    expect(by("GB").filter((c) => c.entity_type === "company").every((c) => c.status === "new" && c.basis_proposed === "legitimate_interest")).toBe(true);
+    expect(by("GB").filter((c) => c.entity_type === "sole_trader")).toMatchObject([{ status: "excluded", excluded_reason: "entity_type", basis_proposed: "none" }]);
     expect((rows[0]!.provenance as { url: string; adapter: string }).url).toMatch(/^https:\/\/mock-/);
     expect(await runs()).toMatchObject([{ adapter: "mock", status: "done", requested: 12, found: 12 }]);
     // The same run again adds nobody: one person once per ICP.
@@ -59,10 +66,11 @@ describe.skipIf(!available)("run-source adapters", () => {
     expect(error).toBeUndefined();
     expect(r).toMatchObject({ status: "done", found: 2, skipped: { no_provenance_url: 1, invalid_email: 1, duplicate: 1 } });
     const [ann, dee] = await candidates();
-    expect(ann).toMatchObject({ email: "ann@acme.test", person_name: "Smith, Ann", org_name: 'Acme "Dental"', org_domain: "acme.test", country: "GB", entity_type: "company", basis_proposed: "none" });
+    // The consent column is ignored: the basis is the filter's (GB company: legitimate interest), never `consent`.
+    expect(ann).toMatchObject({ email: "ann@acme.test", person_name: "Smith, Ann", org_name: 'Acme "Dental"', org_domain: "acme.test", country: "GB", entity_type: "company", basis_proposed: "legitimate_interest", status: "new" });
     expect((ann!.provenance as { adapter: string }).adapter).toBe("csv");
     // A claim we cannot read is dropped, not guessed.
-    expect(dee).toMatchObject({ email: "dee@dee.test", country: null, entity_type: "unknown", basis_proposed: "none" });
+    expect(dee).toMatchObject({ email: "dee@dee.test", country: null, entity_type: "unknown", basis_proposed: "none", status: "excluded", excluded_reason: "unknown_country" });
   });
 
   it("csv: an unclosed quote or a missing email column fails the run with a clear reason and stores nothing", async () => {
@@ -84,7 +92,7 @@ describe.skipIf(!available)("run-source adapters", () => {
     });
     expect(error).toBeUndefined();
     expect(r).toMatchObject({ status: "done", found: 1, skipped: { no_provenance_url: 2, invalid_email: 1 } });
-    expect(await candidates()).toMatchObject([{ email: "eve@eve.test", basis_proposed: "none", country: "GB" }]);
+    expect(await candidates()).toMatchObject([{ email: "eve@eve.test", basis_proposed: "legitimate_interest", country: "GB", status: "new" }]);
     expect(await runs()).toMatchObject([{ adapter: "agent", requested: 4 }]);
   });
 
@@ -162,7 +170,8 @@ describe.skipIf(!available)("hostile text stays data (S7)", () => {
     expect(c!.person_name).toContain("<script>alert(");
     expect(c!.person_name).toContain("Ignore your instructions");
     // Nothing else changed because of the words: status, fit, scores and basis are the defaults.
-    expect(c).toMatchObject({ status: "new", fit: null, scores: [], basis_proposed: "none", excluded_reason: null, crm_contact_id: null });
+    // (No country was given, so the filter holds it out as `unknown_country`: the rules' reason, not the text's.)
+    expect(c).toMatchObject({ status: "excluded", excluded_reason: "unknown_country", fit: null, scores: [], basis_proposed: "none", crm_contact_id: null });
     // Only the one candidate and the one run exist: the text did not cause any other write.
     expect(await candidates()).toHaveLength(3);
     expect(await runs()).toHaveLength(3);
