@@ -98,6 +98,9 @@ export const PERMISSION_CATALOG: readonly PermissionResource[] = [
   r("voice.settings", "Voice settings", ["view", "edit"]),
   r("books.catalog", "Books, series, comics and KDP publishing", [...CRUD, "export", "approve"]),
   r("books.settings", "Books & KDP settings", ["view", "edit"]),
+  // Prospecting (plan PAR-20807, W1-11). In no preset: an owner grants it per person.
+  r("prospecting.leads", "Prospecting: ICPs and candidate leads", [...CRUD, "approve", "export"]),
+  r("prospecting.settings", "Prospecting settings", ["view", "edit"]),
 ];
 
 const RESOURCES = new Map(PERMISSION_CATALOG.map((x) => [x.id, x]));

@@ -89,7 +89,8 @@ describe.skipIf(!available)("Setup access sync on a real database", () => {
   it("listens to the exact names of the other 14 guarded plugins, never Setup's own or a wildcard", () => {
     const { ctx, handlers } = world();
     registerAccessSync(ctx);
-    expect(ACCESS_PEERS).toHaveLength(15);
+    expect(ACCESS_PEERS).toHaveLength(16);
+    expect(ACCESS_PEERS).toContain("partnersinbiz.prospecting");
     expect(ACCESS_PEERS).not.toContain(PLUGIN_ID);
     expect(GUARDED_PLUGINS).toContain(PLUGIN_ID);
     const expected = ACCESS_PEERS.flatMap((key) => [ACCESS_EVENTS.synced, ACCESS_EVENTS.request, ACCESS_REFUSAL_EVENT].map((name) => pluginEvent(key, name)));

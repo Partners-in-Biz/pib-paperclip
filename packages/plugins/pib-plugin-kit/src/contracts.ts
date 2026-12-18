@@ -23,9 +23,34 @@ export const PIB_PLUGINS = {
   payroll: "partnersinbiz.payroll",
   setup: "partnersinbiz.setup",
   cockpit: "partnersinbiz.cockpit",
+  /** Lead sourcing: ICPs and the candidate pool (plan PAR-20807 5.1, W1-11). Also a guarded plugin (`GUARDED_PLUGINS`). */
+  prospecting: "partnersinbiz.prospecting",
 } as const;
 
 export type PibPluginKey = (typeof PIB_PLUGINS)[keyof typeof PIB_PLUGINS];
+
+/**
+ * The plugins Campaigns answers on its server request/reply routes (W1-02 spike answer (b), PAR-20817). The host
+ * delivers a plugin's emit as `plugin.<emitterId>.<name>` with the emitter id set by the host, so Campaigns subscribes
+ * once per caller listed here and never hears a plugin that is not on the list. Nothing subscribes yet: Campaigns
+ * wires the route in W1-14. A receiver must still scope every request by `event.companyId` (the host checks only the
+ * emitter, `plugin-host-services.ts`).
+ */
+export const CAMPAIGNS_ROUTE_CALLERS: readonly string[] = Object.freeze([PIB_PLUGINS.prospecting]);
+
+/** Event names of the Campaigns request/reply routes. Replies are emitted by Campaigns (`plugin.partnersinbiz.campaigns.<name>`). */
+export const CAMPAIGNS_ROUTE_EVENTS = {
+  /** Caller -> Campaigns: `{ requestId, name, description?, icpId? }`. Creates a draft in Safe, never launched. */
+  draftRequested: "campaign.draft.requested",
+  /** Campaigns -> caller: `{ requestId, campaign: { id, status, autopilotMode } }`. */
+  draftCreated: "campaign.draft.created",
+  /** Campaigns -> caller: `{ requestId, reason }`. */
+  draftFailed: "campaign.draft.failed",
+  /** Caller -> Campaigns: `{ requestId, emails, senderKey }` (at most 200). Suppressions older than the caller's install. */
+  suppressionsRequested: "suppressions.check.requested",
+  /** Campaigns -> caller: `{ requestId, suppressed: string[] }`. */
+  suppressionsRead: "suppressions.check.read",
+} as const;
 
 /** Full event type for an event `name` emitted by `pluginKey`. */
 export function pluginEvent(pluginKey: string, name: string): `plugin.${string}` {

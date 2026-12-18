@@ -196,6 +196,10 @@ Core keeps sending the run's person in `onBehalfOfUserId` for older kits, also f
 
 `outreach-verdict.ts` is the pure legal verdict for one cold email contact (`outreachVerdict`, `regimeFor`, `hasZaSignal`, `isValidEmailConsent`), shared by Campaigns and Prospecting. Reasons: `no_basis`, `country_blocked`, `unknown_country`, `needs_consent`. Consent is only an email row from Campaigns `channel_consents` (source `form` or `reply`, evidence); CRM `consent_records` is not read. A ZA signal overrides the declared country. Tests: `tests/outreach-verdict.spec.ts`.
 
+## Prospecting joins the PiB plugins (0.43.0, PAR-20827)
+
+`PIB_PLUGINS.prospecting` (`partnersinbiz.prospecting`) is new, so it is also in `GUARDED_PLUGINS` (17), `PLUGIN_AREAS` (`prospecting`) and the Cockpit and Setup listener lists. Setup holds a company's `enforce` switch until Prospecting confirms the access revision, so the kit bump, Setup and Prospecting 0.1.0 go out in one release (W1-02 finding). New permission resources `prospecting.leads` and `prospecting.settings` are in no preset. `CAMPAIGNS_ROUTE_CALLERS` (`[prospecting]`) and `CAMPAIGNS_ROUTE_EVENTS` are the allow-list and event names of Campaigns' request/reply routes; nothing subscribes until Campaigns W1-14.
+
 ## Budgets and rules to keep
 
 * Skills stay <= 18,000 characters; the Cockpit manual <= 16,000. The Cockpit Operator skill sits at 17,944 against its own test's 17,950, so the shared asking section was rewritten to grow by 3 characters only. Any further growth of `ASKING_SECTION` needs room made in the Cockpit skills first (move reference material into the skill's references).
