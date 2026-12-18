@@ -138,6 +138,14 @@ describe("mail the client did not ask for is held for a person (PAR-12249)", () 
     expect(rows.get(made.data!.id)).toBeTruthy();
   });
 
+  it("W1-28: a person's send (mailbox.send-draft action, no agent) to a cold contact is not refused as cold", async () => {
+    const { harness, crm } = await boot();
+    crm.cold.add("lead@cold.co.za");
+    const made = await harness.executeTool<Result>("create-draft", { accountId: "acc-1", subject: "Hello", to: "lead@cold.co.za", purpose: "outreach" }, agent);
+    const done = await harness.performAction<{ status: string }>("mailbox.send-draft", { messageId: made.data!.id }, { companyId: CO, actor: { type: "user", userId: "user-peet" } } as never);
+    expect(done.status).toBe("queued");
+  });
+
   it("a newer draft with the same purpose and recipient replaces the older open one", async () => {
     const { harness, rows } = await boot();
     const first = await harness.executeTool<Result>("create-draft", { accountId: "acc-1", subject: "v1", to: "ann@client.co.za", purpose: "proposal" }, agent);

@@ -79,6 +79,22 @@ describe.skipIf(!available)("held drafts and existing clients (real Postgres)", 
     );
   };
 
+  describe("SqlStore.coldRecipients (W1-28): the outbound:* tag, executed", () => {
+    const tagged = (id: string, emails: string[], tags: string[], fields: { deleted?: boolean; companyId?: string } = {}) =>
+      sql(`INSERT INTO ${NAMESPACE}.crm_contacts (id, company_id, name, emails, lifecycle, tags, account_ids, deleted, updated_at) VALUES ($1, $2, $1, $3, 'lead', $4, '{}', $5, now())`, [id, fields.companyId ?? CO, emails, tags, fields.deleted ?? false]);
+
+    it("matches an outbound:* tag in any case; not other tags, a deleted contact or another company's", async () => {
+      await tagged("cold", ["Cold@X.co.za"], ["Outbound:saas"]);
+      await tagged("plain", ["plain@x.co.za"], ["lead"]);
+      await tagged("lookalike", ["look@x.co.za"], ["outboundish"]);
+      await tagged("gone", ["gone@x.co.za"], ["outbound:saas"], { deleted: true });
+      await tagged("theirs", ["theirs@x.co.za"], ["outbound:saas"], { companyId: OTHER_CO });
+      const store = new SqlStore(pg.db);
+      expect(await store.coldRecipients(CO, ["cold@x.co.za", "plain@x.co.za", "look@x.co.za", "gone@x.co.za", "theirs@x.co.za"])).toEqual(["cold@x.co.za"]);
+      expect(await store.coldRecipients(CO, [])).toEqual([]);
+    });
+  });
+
   describe("SqlStore.clientRecipients: each rule, executed", () => {
     it("a contact of a customer account is a client, even when the contact itself is a lead", async () => {
       await company("acme", { domain: "acme.co.za", lifecycle: "customer" });
