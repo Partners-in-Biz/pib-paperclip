@@ -415,8 +415,8 @@ describe("TikTok", () => {
     expect((out as { error: string }).error).toMatch(/upload failed/i);
   });
 
-  it("always asks TikTok to show the consent page", () => {
-    const { url } = tiktokProvider.authorize(env("tiktok"), "st");
+  it("always asks TikTok to show the consent page", async () => {
+    const { url } = await tiktokProvider.authorize!(env("tiktok"), "st", {});
     expect(new URL(url).searchParams.get("disable_auto_auth")).toBe("1");
   });
 
