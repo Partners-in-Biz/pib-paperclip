@@ -21,6 +21,9 @@ import { count, guard, images, requireCode, videos } from "./common.js";
 
 const API = "https://open.tiktokapis.com/v2";
 export const TIKTOK_SCOPES = ["user.info.basic", "video.publish", "video.list"];
+// Every field here must be covered by TIKTOK_SCOPES (open_id, display_name, avatar_url = user.info.basic).
+// username needs user.info.profile and makes TikTok refuse the whole call with 401.
+export const TIKTOK_USER_INFO_FIELDS = ["open_id", "display_name", "avatar_url"];
 
 interface TikTokEnvelope<T> {
   data?: T;
@@ -236,8 +239,8 @@ export const tiktokProvider: SocialProvider = {
       redirect_uri: env.redirectUri,
     }, {}, "TikTok code exchange");
     if (!data.access_token) throw new Error(data.error_description ?? data.error ?? "TikTok did not return an access token");
-    const info = unwrap(await getJson<TikTokEnvelope<{ user?: { open_id?: string; display_name?: string; avatar_url?: string; username?: string } }>>(
-      `${API}/user/info/?fields=open_id,display_name,avatar_url,username`,
+    const info = unwrap(await getJson<TikTokEnvelope<{ user?: { open_id?: string; display_name?: string; avatar_url?: string } }>>(
+      `${API}/user/info/?fields=${TIKTOK_USER_INFO_FIELDS.join(",")}`,
       { Authorization: `Bearer ${data.access_token}` },
       "TikTok profile",
     ), "TikTok profile");
@@ -251,8 +254,9 @@ export const tiktokProvider: SocialProvider = {
         platform: "tiktok",
         kind: "profile",
         externalId: openId,
-        displayName: info.user?.display_name ?? info.user?.username ?? "TikTok",
-        handle: info.user?.username ?? null,
+        displayName: info.user?.display_name ?? "TikTok",
+        // username needs user.info.profile, which we do not request: no handle.
+        handle: null,
         avatarUrl: info.user?.avatar_url ?? null,
         token: { accessToken: data.access_token, refreshToken: data.refresh_token, expiresAt, refreshExpiresAt: expiresAtFrom(data.refresh_expires_in), scopes },
         expiresAt,
