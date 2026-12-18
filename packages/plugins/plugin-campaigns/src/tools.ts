@@ -83,7 +83,7 @@ export const CAMPAIGN_TOOLS: PluginToolDeclaration[] = [
     displayName: "Create campaign",
     description:
       "Create a draft email program. Pass client for a client's campaign (it must exist in the CRM); omit it for PiB's own work. Returns the campaign id; next add steps, then request-campaign-approval.",
-    parametersSchema: schema(["name"], { ...campaignFields, autopilotMode: { ...autopilotMode, description: "The mode it starts in: safe (default) or off. In Off an agent may not create, edit, enroll into a draft, ask for approval or read results; a person creates it in Off. An agent cannot create a campaign in full (Auto)." } }),
+    parametersSchema: schema(["name"], { ...campaignFields, autopilotMode: { ...autopilotMode, description: "The mode it starts in: safe (default) or off. In Off an agent may not create, edit, enroll into a draft, ask for approval or read results; a person creates it in Off. An agent cannot create a campaign in full (Auto)." }, icpId: str("The Prospecting ICP this campaign targets (from create-icp or list-icps). It makes the campaign cold: a draft in Safe with email steps only. Its lead pool policy (minimum fit, tranche size, daily cap, countries) is set by a person on the campaign screen, never by an agent.") }),
   },
   {
     name: "update-campaign",

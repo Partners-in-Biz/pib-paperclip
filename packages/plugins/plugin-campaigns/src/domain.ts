@@ -207,6 +207,8 @@ export function createCampaign(input: {
   ownerAgentId?: string | null;
   autopilotMode?: CampaignMode;
   id?: string;
+  /** The ICP it is built from (W1-14). Set only at creation; editing a draft keeps it. */
+  icpId?: string | null;
 }): CampaignDraft {
   const name = input.name.trim();
   if (!name) throw new CampaignError("Campaign name is required");
@@ -235,6 +237,7 @@ export function createCampaign(input: {
     ownerUserId: input.ownerUserId ?? null,
     ownerAgentId: input.ownerAgentId ?? null,
     autopilotMode: input.autopilotMode ?? DEFAULT_CAMPAIGN_MODE,
+    ...(input.icpId ? { icpId: input.icpId } : {}),
   };
 }
 

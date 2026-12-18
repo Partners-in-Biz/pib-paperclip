@@ -147,6 +147,8 @@ import { campaignsPreferences, ownerOnlyRefusal, preferencesLoad, preferencesSav
 import { coldEnrolmentMessage, coldEnrolmentRefusal, hasColdLane } from "./cold-lane.js";
 import { installAskEffects, OUTREACH_LOOSEN_EFFECT, registerAskEffect, savePreferences } from "@partnersinbiz/pib-plugin-kit";
 import { changeOutreachRule, gateWarnReport, loosenEffect, outreachRulesView, reannounceLoosenings } from "./outreach-editor.js";
+import { assertIcpChannel, ICP_SAFE_ONLY, readIcpId, refusePoolPolicyParam, savePoolPolicyAction } from "./icp-campaign.js";
+import { registerProspectingRoute } from "./prospecting-route.js";
 import { growthApproveExperiment, growthDecideChange, growthRejectExperiment, growthReviewLoad } from "./growth-review.js";
 import { identityChanged, listSenderIdentities, preflightCampaign, recordChannelConsent, removeSenderIdentity, setSenderIdentity, suppressPhone } from "./sender-tools.js";
 import { composeMessage, sendMessagingStep } from "./sms.js";
@@ -199,7 +201,7 @@ import { PLUGIN_ID } from "./namespace.js";
 import { campaignsGrowthStore, campaignsGrowthToolsHost } from "./growth-host.js";
 import { linkCampaignToExperiment, measureExperimentsJob } from "./growth-measure.js";
 import { weeklyReviewJob } from "./weekly-review.js";
-import { campaignMergeValues, suppressedDomainRows, enrolledContactIds, listCampaignChanges, enrollmentsWithFailedSend, eventCounts, eventDays, runningEnrollments } from "./db.js";
+import { campaignMergeValues, findIcpDraft, suppressedEmails, suppressedDomainRows, enrolledContactIds, listCampaignChanges, enrollmentsWithFailedSend, eventCounts, eventDays, runningEnrollments } from "./db.js";
 import { ownClientCounts } from "./client-summary.js";
 import { eventTotals, weeklySends } from "./series.js";
 import { knownCompanies, publishAllSetupStatus, rememberCompany, setupStatus } from "./setup-status.js";
@@ -257,6 +259,11 @@ const plugin = definePlugin({
     // Stage 4e: a client's leads come from the CRM on request; a CRM erase deletes the list rows copied from those leads.
     // The erase runs with the module off too: POPIA does not wait for a setting.
     registerClientLeadsReplies(ctx);
+    // W1-14: Prospecting (kit CAMPAIGNS_ROUTE_CALLERS) asks for an ICP's draft campaign and for old suppressions.
+    registerProspectingRoute(ctx, {
+      createDraft: (companyId, input) => createIcpDraft(ctx, companyId, input),
+      suppressed: (companyId, emails, senderKey) => suppressedEmails(ctx, companyId, emails, senderKey),
+    });
     ctx.events.on(pluginEvent(PIB_PLUGINS.crm, CLIENT_LEADS_EVENTS.erased), async (event) => {
       try {
         await onClientLeadsErased(ctx, event);
@@ -323,6 +330,8 @@ const plugin = definePlugin({
     // The rules editor (W1-10, S5): anyone may read; only the company owner changes; a loosening waits for the owner's Cockpit card.
     g.action("campaigns.outreach-rules", (_params, context) => outreachRulesView(ctx, context));
     g.action("campaigns.outreach-rules-change", (params, context) => changeOutreachRule(ctx, context, params));
+    // The lead pool policy of an ICP campaign (W1-14, S3): a signed-in person only; countries never wider than the rules.
+    g.action("campaigns.pool-policy-save", (params, context) => savePoolPolicyAction(ctx, context, params));
     act("campaigns.detail", (params, context) => campaignDetail(ctx, requiredCompany(context), params));
     act("campaigns.results", (params, context) => campaignResultsView(ctx, requiredCompany(context), params, actionActor(context)));
     // The change list (Stage 5a): pauses, resumes, completes, modes and winners, newest first. Stage 6 draws the timeline.
@@ -1006,9 +1015,26 @@ function columnMapOf(value: unknown): ColumnMap {
   return { name: pick("name"), email: pick("email"), phone: pick("phone") };
 }
 
+/**
+ * Prospecting's request (W1-14): the ICP's draft, found or created in Safe with no owner. Runs as an unknown caller,
+ * so the mode gate treats it as an agent. Two requests at the same moment may make two drafts (no unique index):
+ * harmless, both are drafts a person can delete.
+ */
+async function createIcpDraft(ctx: PluginContext, companyId: string, input: { name: string; description: string | null; icpId: string; client: string | null }) {
+  const existing = await findIcpDraft(ctx, companyId, input.icpId);
+  const params: Record<string, unknown> = { name: input.name, description: input.description ?? undefined, icpId: input.icpId, autopilotMode: "safe" };
+  if (input.client) params.client = input.client;
+  const campaign = existing ? publicCampaign(existing) : await createCampaignRecord(ctx, companyId, params, { userId: null, agentId: null }, null);
+  return { id: campaign.id, status: campaign.status, autopilotMode: campaign.autopilotMode, icpId: input.icpId, existing: Boolean(existing) };
+}
+
 /** Create (tool and page). A new draft is an edit of a draft (plan 5.2): an agent may not create one in Off. One entry. */
 async function createCampaignRecord(ctx: PluginContext, companyId: string, params: Record<string, unknown>, owner: Owner, actor: CampaignActor | null) {
+  refusePoolPolicyParam(params);
+  const icpId = readIcpId(params);
   const autopilotMode = creationMode(params, owner);
+  // An ICP campaign is a draft in Safe (W1-14); a call naming another mode is refused, not quietly changed.
+  if (icpId && autopilotMode !== undefined && autopilotMode !== "safe") throw new CampaignError(ICP_SAFE_ONLY);
   const client = await requireClient(ctx, companyId, readClientScope(params) ?? null);
   if (client && !client.id.startsWith("canary-")) {
     const enabled = await hasCrmClientService(ctx, ctx.db.namespace, companyId, { kind: client.kind, id: client.id }, "campaigns");
@@ -1029,7 +1055,8 @@ async function createCampaignRecord(ctx: PluginContext, companyId: string, param
     delivery: optionalString(params, "delivery"),
     ownerUserId: owner.userId ?? null,
     ownerAgentId: owner.agentId ?? null,
-    autopilotMode,
+    autopilotMode: icpId ? "safe" : autopilotMode,
+    icpId: icpId ?? null,
   });
   await assertAgentMay(ctx, companyId, campaign, actor, "edit-draft");
   await insertCampaign(ctx, campaign);
@@ -1039,6 +1066,8 @@ async function createCampaignRecord(ctx: PluginContext, companyId: string, param
 
 /** Edits a draft. `client` moves it to a client (or `null` to own work); omitted fields stay. Gated (edit-draft); one entry. */
 async function updateCampaignRecord(ctx: PluginContext, companyId: string, params: Record<string, unknown>, actor: CampaignActor | null) {
+  refusePoolPolicyParam(params);
+  if (params.icpId !== undefined) throw new CampaignError("A campaign's ICP is set when it is created and does not change.");
   const original = await requireCampaign(ctx, companyId, requiredString(params, "campaignId"));
   let campaign = original;
   if (campaign.status !== "draft") throw new CampaignError("Only a draft campaign can be edited");
@@ -1068,6 +1097,7 @@ async function updateCampaignRecord(ctx: PluginContext, companyId: string, param
     ownerUserId: campaign.ownerUserId,
     ownerAgentId: campaign.ownerAgentId,
     autopilotMode: campaign.autopilotMode,
+    icpId: campaign.icpId ?? null,
   });
   if (edited.delivery !== "auto") {
     // SMS and WhatsApp are sent by the plugin itself, so a campaign that has such a step cannot go back to a delivery that cannot send them.
@@ -1099,6 +1129,7 @@ async function addStep(ctx: PluginContext, companyId: string, params: Record<str
   await assertAgentMay(ctx, companyId, campaign, actor, "edit-draft");
   const steps = await listSteps(ctx, campaign.id);
   const channel = assertChannel(params.channel);
+  assertIcpChannel(campaign, channel);
   assertStepFitsDelivery(campaign.delivery, channel);
   const body = optionalString(params, "body") ?? "";
   if (channel !== "email" && !body) throw new CampaignError("An SMS or WhatsApp step needs body text.");
@@ -2155,6 +2186,7 @@ function publicCampaign(campaign: CampaignDraft) {
     launchError: campaign.launchError ?? null,
     autopilotMode: campaign.autopilotMode ?? "safe",
     pausedBy: campaign.pausedBy ?? null,
+    icpId: campaign.icpId ?? null,
   };
 }
 

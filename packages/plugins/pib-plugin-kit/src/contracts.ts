@@ -32,17 +32,17 @@ export type PibPluginKey = (typeof PIB_PLUGINS)[keyof typeof PIB_PLUGINS];
 /**
  * The plugins Campaigns answers on its server request/reply routes (W1-02 spike answer (b), PAR-20817). The host
  * delivers a plugin's emit as `plugin.<emitterId>.<name>` with the emitter id set by the host, so Campaigns subscribes
- * once per caller listed here and never hears a plugin that is not on the list. Nothing subscribes yet: Campaigns
- * wires the route in W1-14. A receiver must still scope every request by `event.companyId` (the host checks only the
+ * once per caller listed here and never hears a plugin that is not on the list. Campaigns wires the route in
+ * `plugin-campaigns/src/prospecting-route.ts` (W1-14). A receiver must still scope every request by `event.companyId` (the host checks only the
  * emitter, `plugin-host-services.ts`).
  */
 export const CAMPAIGNS_ROUTE_CALLERS: readonly string[] = Object.freeze([PIB_PLUGINS.prospecting]);
 
 /** Event names of the Campaigns request/reply routes. Replies are emitted by Campaigns (`plugin.partnersinbiz.campaigns.<name>`). */
 export const CAMPAIGNS_ROUTE_EVENTS = {
-  /** Caller -> Campaigns: `{ requestId, name, description?, icpId? }`. Creates a draft in Safe, never launched. */
+  /** Caller -> Campaigns: `{ requestId, name, icpId, description?, client? }` (`client` `company:<id>` for a brand ICP). Finds or creates the ICP's one draft in Safe, never launched. */
   draftRequested: "campaign.draft.requested",
-  /** Campaigns -> caller: `{ requestId, campaign: { id, status, autopilotMode } }`. */
+  /** Campaigns -> caller: `{ requestId, campaign: { id, status, autopilotMode, icpId, existing } }`. */
   draftCreated: "campaign.draft.created",
   /** Campaigns -> caller: `{ requestId, reason }`. */
   draftFailed: "campaign.draft.failed",
