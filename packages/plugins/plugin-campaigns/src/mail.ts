@@ -85,6 +85,7 @@ import {
   type ReplyKind,
 } from "./domain.js";
 import { CHANNEL_LABELS } from "./channels.js";
+import { isColdCampaign, isOutboundContact } from "./client-exclusion.js";
 import { jevConfigFor, REPLY_QUESTIONS, replyState } from "./jev.js";
 import { appendHtmlFooter, emailFooter, unsubscribeLinks } from "./links.js";
 import { readCampaignPreferences } from "./preferences.js";
@@ -327,6 +328,9 @@ export async function sendCampaignStep(
     labels: ["PiB/Campaigns"],
     // Marketing: the Mailbox skips suppressed addresses and adds List-Unsubscribe.
     marketing: true,
+    // Cold (W1-25, kit 0.44.0): an icp campaign's every step, and any contact tagged `outbound:*`. The Mailbox never
+    // sends it through Resend/SES or the default account; in wave 1 it fails unless the company is in dry run.
+    ...(isColdCampaign(campaign) || isOutboundContact(contact.tags ?? []) ? { cold: true } : {}),
   };
   const { created } = await enqueue(ctx, enrollment.companyId, MAIL_EVENTS.sendRequested, payload as unknown as { key: string } & Record<string, unknown>);
   await saveEnrollment(ctx, { ...enrollment, sendingKey: key });
