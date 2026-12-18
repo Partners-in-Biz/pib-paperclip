@@ -56,7 +56,7 @@ describeEmbeddedPostgres("Prospecting install and uninstall beside Campaigns", (
     const ns = derivePluginDatabaseNamespace(prospecting.id, prospecting.database?.namespaceSlug);
     expect(ns).toBe("plugin_prospecting_8ed884ee55");
     expect(await applied(prospectingId)).toEqual(["001_prospecting.sql"]);
-    expect(await tables(ns)).toEqual(["candidates", "crm_companies", "crm_contacts", "icps", "source_runs", "suppressed_addresses", "tombstones"]);
+    expect(await tables(ns)).toEqual(["candidates", "crm_companies", "crm_contacts", "icps", "source_runs", "suppressed_addresses", "suppressed_domains", "tombstones"]);
     const index = Array.from(await db.execute(sql`SELECT indexdef FROM pg_indexes WHERE schemaname = ${ns} AND indexname = 'candidates_icp_email'`) as Iterable<{ indexdef: string }>);
     expect(index[0]?.indexdef).toMatch(/UNIQUE INDEX candidates_icp_email .*\(icp_id, lower\(email\)\)/);
 

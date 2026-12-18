@@ -46,7 +46,7 @@ export interface PgHarness {
   stop: () => Promise<void>;
 }
 
-const TABLES = ["candidates", "source_runs", "icps", "tombstones", "crm_contacts", "crm_companies", "suppressed_addresses"];
+const TABLES = ["candidates", "source_runs", "icps", "tombstones", "crm_contacts", "crm_companies", "suppressed_addresses", "suppressed_domains"];
 
 export async function startPg(): Promise<PgHarness> {
   const { default: EmbeddedPostgres } = (await import(EMBEDDED)) as { default: new (opts: Record<string, unknown>) => { initialise: () => Promise<void>; start: () => Promise<void>; stop: () => Promise<void>; getPgClient: () => PgClient } };

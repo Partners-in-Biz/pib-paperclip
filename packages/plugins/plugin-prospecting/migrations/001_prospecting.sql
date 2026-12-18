@@ -3,7 +3,8 @@
 -- No cost columns and no spend_ledger: nothing spends in wave 1 (Stage 4 adds them with its own stop-first migration).
 -- Lists (criteria, keywords, markets) are jsonb arrays: the host passes params as JSON.
 -- crm_companies and crm_contacts are the kit CRM projection (registerCrmProjection, with the outreach columns).
--- suppressed_addresses is a local copy of contact.suppressed from Campaigns, the CRM and the Mailbox, for every sender key.
+-- suppressed_addresses is a local copy of contact.suppressed from Campaigns, the CRM and the Mailbox, for every sender key;
+-- suppressed_domains holds the whole-domain rows of the same event (kit 0.42.2, Campaigns W1-09).
 -- Rollback: uninstall Prospecting. A plain uninstall is a soft delete (plugin-registry.ts `uninstall`): the worker stops,
 -- this namespace and its rows stay, and a reinstall reuses them. Campaigns, the CRM and the Mailbox read nothing here.
 -- Before a hard delete (`removeData`), export the tombstone hashes (`export-tombstones`, W1-24): without them rejected or
@@ -155,4 +156,17 @@ CREATE TABLE plugin_prospecting_8ed884ee55.suppressed_addresses (
   received_at timestamptz NOT NULL DEFAULT now(),
   PRIMARY KEY (company_id, email, sender_key),
   CONSTRAINT suppressed_addresses_scope CHECK (scope IN ('marketing', 'all'))
+);
+
+-- Local copy of whole-domain suppressions (contact.suppressed with `domain` and an empty `email`).
+CREATE TABLE plugin_prospecting_8ed884ee55.suppressed_domains (
+  company_id text NOT NULL,
+  domain text NOT NULL,
+  sender_key text NOT NULL DEFAULT '',
+  reason text NOT NULL,
+  source text NOT NULL,
+  suppressed_at timestamptz NOT NULL,
+  received_at timestamptz NOT NULL DEFAULT now(),
+  PRIMARY KEY (company_id, domain, sender_key),
+  CONSTRAINT suppressed_domains_lower CHECK (domain = lower(domain) AND domain <> '')
 );

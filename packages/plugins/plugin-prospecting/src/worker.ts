@@ -22,21 +22,23 @@ export interface ProspectingStatus {
   candidates: number;
   tombstones: number;
   suppressedAddresses: number;
+  suppressedDomains: number;
   crmContacts: number;
 }
 
 /** Counts for one company: the install proof on a staging company, and the base of later status pages. */
 export async function prospectingStatus(ctx: PluginContext, companyId: string): Promise<ProspectingStatus> {
-  const rows = await ctx.db.query<{ icps: number; candidates: number; tombstones: number; suppressed: number; contacts: number }>(
+  const rows = await ctx.db.query<{ icps: number; candidates: number; tombstones: number; suppressed: number; domains: number; contacts: number }>(
     `SELECT (SELECT count(*)::int FROM ${NAMESPACE}.icps WHERE company_id = $1) AS icps,
             (SELECT count(*)::int FROM ${NAMESPACE}.candidates WHERE company_id = $1) AS candidates,
             (SELECT count(*)::int FROM ${NAMESPACE}.tombstones WHERE company_id = $1) AS tombstones,
             (SELECT count(*)::int FROM ${NAMESPACE}.suppressed_addresses WHERE company_id = $1) AS suppressed,
+            (SELECT count(*)::int FROM ${NAMESPACE}.suppressed_domains WHERE company_id = $1) AS domains,
             (SELECT count(*)::int FROM ${NAMESPACE}.crm_contacts WHERE company_id = $1 AND NOT deleted) AS contacts`,
     [companyId],
   );
   const r = rows[0];
-  return { version: PLUGIN_VERSION, icps: r?.icps ?? 0, candidates: r?.candidates ?? 0, tombstones: r?.tombstones ?? 0, suppressedAddresses: r?.suppressed ?? 0, crmContacts: r?.contacts ?? 0 };
+  return { version: PLUGIN_VERSION, icps: r?.icps ?? 0, candidates: r?.candidates ?? 0, tombstones: r?.tombstones ?? 0, suppressedAddresses: r?.suppressed ?? 0, suppressedDomains: r?.domains ?? 0, crmContacts: r?.contacts ?? 0 };
 }
 
 const plugin = definePlugin({

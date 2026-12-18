@@ -62,7 +62,7 @@ describe.skipIf(!available)("001_prospecting on a real database", () => {
     const cols = (await pg.client.query(`SELECT column_name FROM information_schema.columns WHERE table_schema = $1 AND table_name = 'source_runs'`, [NAMESPACE])).rows.map((r) => (r as { column_name: string }).column_name);
     expect(cols.filter((c) => /cost|cap/.test(c))).toEqual([]);
     const tables = (await pg.client.query(`SELECT table_name FROM information_schema.tables WHERE table_schema = $1 ORDER BY table_name`, [NAMESPACE])).rows.map((r) => (r as { table_name: string }).table_name);
-    expect(tables).toEqual(["candidates", "crm_companies", "crm_contacts", "icps", "source_runs", "suppressed_addresses", "tombstones"]);
+    expect(tables).toEqual(["candidates", "crm_companies", "crm_contacts", "icps", "source_runs", "suppressed_addresses", "suppressed_domains", "tombstones"]);
   });
 
   it("keeps the CRM projection with the outreach facts", async () => {
@@ -91,6 +91,18 @@ describe.skipIf(!available)("001_prospecting on a real database", () => {
       { email: "cy@initech.test", sender_key: "", scope: "all", source: "partnersinbiz.crm" },
     ]);
     expect(await count(`SELECT count(*) AS n FROM ${NAMESPACE}.suppressed_addresses WHERE company_id = $1`, [OTHER])).toBe(1);
+  });
+
+  it("copies a whole-domain suppression (empty email, kit 0.42.2) per sender key; a bad domain is dropped", async () => {
+    const at = "2026-12-01T10:00:00Z";
+    const ev = pluginEvent("partnersinbiz.campaigns", HANDOFF_EVENTS.contactSuppressed);
+    await pg.deliver(ev, CO, { email: "", domain: "@Globex.TEST", reason: "manual", senderKey: "own", at });
+    await pg.deliver(ev, CO, { email: "", domain: "globex.test", reason: "manual", senderKey: "own", at });
+    await pg.deliver(ev, CO, { email: "", domain: "not a domain", reason: "manual", at });
+    const rows = (await pg.client.query(`SELECT domain, sender_key, source FROM ${NAMESPACE}.suppressed_domains WHERE company_id = $1`, [CO])).rows;
+    expect(rows).toEqual([{ domain: "globex.test", sender_key: "own", source: "partnersinbiz.campaigns" }]);
+    expect(await count(`SELECT count(*) AS n FROM ${NAMESPACE}.suppressed_addresses`)).toBe(0);
+    await expect(pg.client.query(`INSERT INTO ${NAMESPACE}.suppressed_domains (company_id, domain, reason, source, suppressed_at) VALUES ($1, 'Upper.test', 'x', 'y', now())`, [CO])).rejects.toThrow(/suppressed_domains_lower/);
   });
 
   it("erasure deletes the person's candidates in that company only, keeps a hash tombstone, and answers the CRM", async () => {

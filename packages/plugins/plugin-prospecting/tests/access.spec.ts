@@ -13,7 +13,7 @@ import { PROSPECTING_ACCESS_TABLE } from "../src/access-table.js";
 import { NAMESPACE } from "../src/namespace.js";
 
 const SRC = fileURLToPath(new URL("../src", import.meta.url));
-const COUNTS = { icps: 2, candidates: 5, tombstones: 1, suppressed: 3, contacts: 4 };
+const COUNTS = { icps: 2, candidates: 5, tombstones: 1, suppressed: 3, domains: 2, contacts: 4 };
 
 /** A db that answers the status query; anything else is an empty result. */
 const fakeDb = () => ({ namespace: NAMESPACE, query: async (sql: string) => (/count\(\*\)/.test(sql) ? [COUNTS] : []), execute: async () => ({ rowCount: 0 }) });
@@ -47,7 +47,7 @@ describe("Prospecting answers through the guard", () => {
     const as = (userId: string) => ({ companyId, actor: { type: "user" as const, userId } });
     return { harness, as };
   }
-  const expected = { version: "0.1.0", icps: 2, candidates: 5, tombstones: 1, suppressedAddresses: 3, crmContacts: 4 };
+  const expected = { version: "0.1.0", icps: 2, candidates: 5, tombstones: 1, suppressedAddresses: 3, suppressedDomains: 2, crmContacts: 4 };
 
   it("switch absent: an operator with no grant reads the status as today", async () => {
     const { harness, as } = await boot(T.absent, null);

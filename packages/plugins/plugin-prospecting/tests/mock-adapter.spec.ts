@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { createMockAdapter, MOCK_MAX_ROWS } from "../src/adapters/mock.js";
-import { suppressionRow } from "../src/suppressions.js";
+import { domainSuppressionRow, suppressionRow } from "../src/suppressions.js";
 import { tombstoneHash } from "../src/erase.js";
 
 const now = () => new Date("2026-12-18T00:00:00Z");
@@ -32,6 +32,14 @@ describe("suppression row and tombstone hash", () => {
     });
     expect(suppressionRow("partnersinbiz.crm", { email: "" })).toBeNull();
     expect(suppressionRow("partnersinbiz.crm", null)).toBeNull();
+  });
+
+  it("reads a domain row only when the email is empty", () => {
+    expect(domainSuppressionRow("partnersinbiz.campaigns", { email: "", domain: ".Acme.Test.", at: "2026-12-01T00:00:00Z" }, now())).toEqual({
+      domain: "acme.test", senderKey: "", reason: "manual", source: "partnersinbiz.campaigns", at: "2026-12-01T00:00:00Z",
+    });
+    expect(domainSuppressionRow("partnersinbiz.campaigns", { email: "a@acme.test", domain: "acme.test" })).toBeNull();
+    expect(domainSuppressionRow("partnersinbiz.campaigns", { email: "", domain: "localhost" })).toBeNull();
   });
 
   it("hashes case-insensitively and never returns the input", () => {
