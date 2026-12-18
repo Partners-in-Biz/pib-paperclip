@@ -2,7 +2,8 @@
  * W1-08 call sites: the footer facts reach composeEmail and handSentEmail, gatherPreflight gathers the address and the
  * UK count, and the approval shows the address and the LI assessment. Each fails when its wiring is removed.
  */
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import { PIB_PLUGINS, PROSPECTING_ROUTE_EVENTS } from "@partnersinbiz/pib-plugin-kit";
 import { composeEmail, handSentEmail } from "../src/mail.js";
 import { countContactsInCountry } from "../src/db.js";
 import { getCampaign, listSteps } from "../src/db.js";
@@ -164,6 +165,13 @@ describe("W1-08 approval of a cold campaign", () => {
     const { harness } = await boot({ store: store({ icp_id: "icp-1" }) });
     await setAddress(harness, ADDRESS);
     routeGbCount(harness, 0);
+    // Prospecting answers the tranche read an ICP campaign's approval makes (W1-21).
+    const H = (c: string) => c.repeat(64);
+    vi.mocked(harness.ctx.events.emit).mockImplementation(async (name: string, companyId: string, payload: unknown) => {
+      if (name !== PROSPECTING_ROUTE_EVENTS.trancheRequested) return;
+      const snapshot = { icp: { id: "icp-1", name: "ICP", scope: "own", status: "active", criteria: {}, criteriaHash: H("a") }, tranche: { count: 1, hash: H("b"), byBasis: {}, byCountry: {}, clientsExcluded: 0, samples: [] } };
+      setTimeout(() => void harness.emit(`plugin.${PIB_PLUGINS.prospecting}.${PROSPECTING_ROUTE_EVENTS.trancheRead}`, { requestId: (payload as { requestId: string }).requestId, snapshot }, { companyId }), 1);
+    });
     const result = await harness.executeTool<{ data?: Record<string, unknown>; error?: string }>("request-campaign-approval", { campaignId: "camp-1" }, { companyId: CO, agentId: "agent-camp" });
     expect(result.error).toBeUndefined();
     const issue = await harness.ctx.issues.get(String(result.data!.approvalIssueId), CO);

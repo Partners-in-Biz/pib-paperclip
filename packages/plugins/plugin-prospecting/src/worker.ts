@@ -13,6 +13,7 @@ import { registerSuppressionCopy } from "./suppressions.js";
 import { registerCampaignsClient } from "./campaigns-client.js";
 import { SKILLS } from "./skills.js";
 import { acceptTranche, LeadsError, listLeads, rejectLeads } from "./leads.js";
+import { registerTrancheRoute } from "./tranche.js";
 
 function requiredCompany(context: PluginPerformActionContext): string {
   const companyId = context.companyId;
@@ -58,6 +59,8 @@ const plugin = definePlugin({
     registerProspectingErasure(ctx);
     // Campaigns' replies (W1-14): propose-campaign waits for the draft it asked for.
     registerCampaignsClient(ctx);
+    // The tranche snapshot Campaigns stores with a tranche approval and checks again before it launches (W1-21).
+    registerTrancheRoute(ctx);
     for (const tool of PROSPECTING_TOOLS) {
       guard.tool(tool.name, tool, async (params, run) => {
         await skillSync.soon(run.companyId);

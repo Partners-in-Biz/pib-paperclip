@@ -4,6 +4,10 @@ Lead sourcing for Campaigns: ideal customer profiles (ICPs), source runs and the
 
 It can be uninstalled alone: no other plugin reads its tables or waits on it. Campaigns will call it only from the Leads tab (W1-20), which must show an "ask the owner" state when the plugin is missing or the person has no grant (W1-02 finding).
 
+## 0.9.0 (W1-21, PAR-20839): the tranche snapshot for Campaigns approvals
+
+- **Route** `tranche.snapshot.requested` (kit `PROSPECTING_ROUTE_EVENTS`; callers on `PROSPECTING_ROUTE_CALLERS`, only Campaigns; company from the host-set `event.companyId`). Answers `tranche.snapshot.read` with the ICP criteria and `criteriaHash`, and the ICP's `accepted` candidates: count, hash (sha256 over sorted id and lower-case address), basis and country breakdown, clients left out (`excluded` with reason `client`) and 10 sample rows without addresses (`src/tranche.ts`). Unknown ICP or bad input: `tranche.snapshot.failed`. Read-only; no schema or capability change. **Release order:** before Campaigns 0.49.0. **Rollback:** reinstall 0.8.0 (Campaigns then refuses ICP approvals: Prospecting does not answer).
+
 ## 0.8.0 (W1-20, PAR-20838): page actions for the Campaigns Leads tab
 
 - **Actions** `prospecting.leads-list` (`prospecting.leads` view), `prospecting.leads-reject` (edit) and `prospecting.leads-accept` (approve), all `{icpId, ...}` (`src/leads.ts`). List: an ICP's `scored`, `accepted` or `rejected` rows, best fit first, with plain-words flags and per-status counts. Reject: moves rows to `rejected` and tombstones the address (hash only). Accept: moves only rows that are `scored` right now, after the filter chain runs again on them (a person who opted out, became a client or is in a closed country since scoring is held back with the reason); fit never selects or authorises. Nothing is sent, bought or written to the CRM. No schema or capability change. **Release order:** with Campaigns 0.48.0 (which shows the tab; flag `leadsTab`, default off). **Rollback:** reinstall 0.7.0.

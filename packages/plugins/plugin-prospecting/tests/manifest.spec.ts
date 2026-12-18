@@ -14,7 +14,7 @@ async function hostManifestSchema(): Promise<SafeParse> {
   return ((await import(/* @vite-ignore */ url)) as { pluginManifestV1Schema: SafeParse }).pluginManifestV1Schema;
 }
 
-describe("Prospecting manifest 0.8.0", () => {
+describe("Prospecting manifest 0.9.0", () => {
   it("passes the host manifest validator", async () => {
     const result = (await hostManifestSchema()).safeParse(manifest);
     expect(result.success ? [] : result.error.issues.map((i) => `${i.path.join(".")}: ${i.message}`)).toEqual([]);
@@ -23,7 +23,7 @@ describe("Prospecting manifest 0.8.0", () => {
   it("is the kit's PIB_PLUGINS.prospecting, a guarded plugin, at one version everywhere", () => {
     expect(PLUGIN_ID).toBe(PIB_PLUGINS.prospecting);
     expect(isGuardedPlugin(PLUGIN_ID)).toBe(true);
-    expect([manifest.version, PLUGIN_VERSION, pkg.version]).toEqual(["0.8.0", "0.8.0", "0.8.0"]);
+    expect([manifest.version, PLUGIN_VERSION, pkg.version]).toEqual(["0.9.0", "0.9.0", "0.9.0"]);
   });
 
   it("declares exactly the wave 1 capabilities: outbound HTTP and secrets only for the scorer; no webhooks, routes, mail or CRM writes", () => {
