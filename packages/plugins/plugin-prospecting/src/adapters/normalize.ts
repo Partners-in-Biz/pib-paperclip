@@ -15,14 +15,15 @@ export const MAX_EMAIL = 254;
 export const MAX_URL = 2000;
 export const FIELD_MAX = { personName: 200, title: 200, orgName: 200, orgDomain: 253, orgSize: 50, industry: 200 } as const;
 
-/** C0 and C1 controls (NUL included), line and paragraph separators, zero-width and bidi override characters, BOM. */
-// eslint-disable-next-line no-control-regex
-const CONTROL = /[\u0000-\u001f\u007f-\u009f\u00ad\u200b-\u200f\u2028-\u202e\u2060-\u2069\ufeff]/g;
-// eslint-disable-next-line no-control-regex
-const HAS_CONTROL = /[\u0000-\u001f\u007f-\u009f\u00ad\u200b-\u200f\u2028-\u202e\u2060-\u2069\ufeff]/;
+/**
+ * Controls (Cc), every format character (Cf: zero-width, bidi marks and overrides, soft hyphen, BOM, the invisible
+ * "tag" block U+E0000-E007F, U+061C), line and paragraph separators (Zl, Zp), and variation selectors (U+180B-180F,
+ * U+FE00-FE0F, U+E0100-E01EF), which can carry hidden data. Visible text is left alone.
+ */
+const CONTROL = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\u180b-\u180f\ufe00-\ufe0f\u{e0100}-\u{e01ef}]/gu;
+const HAS_CONTROL = new RegExp(CONTROL.source, "u");
 const EMAIL = /^[A-Za-z0-9.!#$%&*+/=?^_`{|}~-]{1,64}@[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)+$/;
 const COUNTRY = /^[A-Z]{2}$/;
-const EMAIL_STATUS = ["verified", "catch_all", "unknown"] as const;
 const ENTITY_TYPE = ["company", "sole_trader", "unknown"] as const;
 
 export type SkipReason = "invalid_row" | "invalid_email" | "no_provenance_url" | "duplicate";
@@ -31,7 +32,7 @@ export interface NormalizedCandidate {
   personName: string | null;
   title: string | null;
   email: string;
-  emailStatus: (typeof EMAIL_STATUS)[number];
+  emailStatus: "unknown";
   orgName: string | null;
   orgDomain: string | null;
   orgSize: string | null;
@@ -45,7 +46,8 @@ export interface NormalizedCandidate {
 /** Text as data: controls out (a run of them becomes one space), whitespace collapsed, capped. Never throws. */
 export function cleanText(value: unknown, max: number): string | null {
   if (typeof value !== "string") return null;
-  const v = value.replace(CONTROL, " ").replace(/\s+/g, " ").trim().slice(0, max).trim();
+  // Cut by code point so the cap never leaves half an emoji (a lone surrogate).
+  const v = Array.from(value.replace(CONTROL, " ").replace(/\s+/g, " ").trim()).slice(0, max).join("").trim();
   return v || null;
 }
 
@@ -62,6 +64,8 @@ function cleanUrl(value: unknown): string | null {
   if (!v || v.length > MAX_URL || HAS_CONTROL.test(v) || /\s/.test(v)) return null;
   try {
     const url = new URL(v);
+    // No credentials in the address: it is shown to the person later ("where we found you").
+    if (url.username || url.password) return null;
     return (url.protocol === "http:" || url.protocol === "https:") && url.hostname ? url.toString().slice(0, MAX_URL) : null;
   } catch {
     return null;
@@ -88,7 +92,8 @@ export function normalizeCandidate(row: unknown, adapter: AdapterKey, retrievedA
       personName: cleanText(r.personName, FIELD_MAX.personName),
       title: cleanText(r.title, FIELD_MAX.title),
       email,
-      emailStatus: pick(r.emailStatus, EMAIL_STATUS, "unknown"),
+      // Verification is ours to do (the verifier step), not a claim a source can make: stored as unknown.
+      emailStatus: "unknown",
       orgName: cleanText(r.orgName, FIELD_MAX.orgName),
       orgDomain: cleanText(typeof r.orgDomain === "string" ? r.orgDomain.toLowerCase() : null, FIELD_MAX.orgDomain),
       orgSize: cleanText(r.orgSize, FIELD_MAX.orgSize),
