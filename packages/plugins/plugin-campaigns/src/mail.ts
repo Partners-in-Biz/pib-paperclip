@@ -88,7 +88,8 @@ import { CHANNEL_LABELS } from "./channels.js";
 import { isColdCampaign, isOutboundContact } from "./client-exclusion.js";
 import { jevConfigFor, REPLY_QUESTIONS, replyState } from "./jev.js";
 import { appendHtmlFooter, emailFooter, unsubscribeLinks } from "./links.js";
-import { readCampaignPreferences } from "./preferences.js";
+import { readCampaignPreferences, readEmailBasisGate } from "./preferences.js";
+import { launchAudience } from "./audience.js";
 import { renderGaps } from "./merge.js";
 import { firstHeldLog } from "./messaging.js";
 import { PLUGIN_ID } from "./namespace.js";
@@ -275,9 +276,40 @@ export function mergeGapNote(gaps: string[]): string {
   return `The value of the merge field ${fields.join(", ")} is missing for this contact (or cannot go in a link), so the text is not shown: add it with \`partnersinbiz.campaigns:set-campaign-merge-values\`. Never send the step with the field unfilled.`;
 }
 
+export type StepGateAnswer = "send" | "stop" | "hold";
+
+/**
+ * The gate at send time (W1-27, plan PAR-20807 rev 3, section 7; B2, B3, S6). For an icp campaign, a contact tagged
+ * `outbound:*`, or a company whose email gate is `enforce`, each email step re-runs the audience for this one contact:
+ * the basis verdict (per `emailBasisGate`), the W1-23 client rule and, for icp, an opt-out under any sender and the
+ * domain rows. `send` when they are still in, `stop` when they are now left out, `hold` when a read failed (nothing is
+ * sent and the enrollment stays as it is: icp and `outbound:*` fail closed). A manual campaign under `off` or `warn`
+ * is today's answer: `send`, and the caller's own per-sender suppression check decides.
+ */
+export async function stepGate(
+  ctx: PluginContext,
+  input: { companyId: string; campaign: CampaignDraft; step: CampaignStepDraft; contactId: string; tags: readonly string[] },
+): Promise<StepGateAnswer> {
+  const cold = isColdCampaign(input.campaign) || isOutboundContact([...input.tags]);
+  if (!cold) {
+    const gate = await readEmailBasisGate(ctx, input.companyId).catch(() => "off" as const);
+    if (gate !== "enforce") return "send";
+  }
+  let audience: Awaited<ReturnType<typeof launchAudience>> | null;
+  try {
+    audience = await launchAudience(ctx, input.companyId, input.campaign, [input.step], [input.contactId], undefined, { atStep: true });
+  } catch (error) {
+    if (!cold) throw error;
+    ctx.logger.warn("Campaign step held: a gate read failed", { campaignId: input.campaign.id, error: message(error) });
+    audience = null;
+  }
+  if (!audience || audience.rulesUnreadable) return "hold";
+  return audience.eligible.some((contact) => contact.id === input.contactId) ? "send" : "stop";
+}
+
 /**
  * Sends one due step of an active email campaign. A suppressed address stops
- * the enrollment; a contact without an address gets the usual step issue; a
+ * the enrollment, as does a contact the send-time gate now leaves out (`stepGate`); a contact without an address gets the usual step issue; a
  * campaign with no sender (a client without a connected mailbox) sends nothing
  * and says so (`held`): its email must never go out as PiB.
  */
@@ -300,6 +332,16 @@ export async function sendCampaignStep(
   // A list member is only ever emailed by the sender whose list holds them; a suppressed address never.
   if ((contact.senderKey && contact.senderKey !== sender.senderKey) || (await isSuppressed(ctx, enrollment.companyId, to, sender.senderKey))) {
     await saveEnrollment(ctx, { ...enrollment, status: "stopped", nextDueAt: null });
+    return "stopped";
+  }
+  const gate = await stepGate(ctx, { companyId: enrollment.companyId, campaign, step, contactId: contact.id, tags: contact.tags ?? [] });
+  if (gate === "hold") {
+    if (firstHeldLog(`${campaign.id}:email:gate-unreadable`)) ctx.logger.warn("Campaign email held: the gate could not be read", { campaignId: campaign.id });
+    return "held";
+  }
+  if (gate === "stop") {
+    await saveEnrollment(ctx, { ...enrollment, status: "stopped", nextDueAt: null });
+    ctx.logger.info("Campaign email stopped: the send-time gate leaves this contact out", { campaignId: campaign.id, enrollmentId: enrollment.id, step: step.position });
     return "stopped";
   }
   const composed = await composeEmail(ctx, { companyId: enrollment.companyId, step, contact, email: to, senderKey: sender.senderKey, senderName: sender.fromName, campaign });
