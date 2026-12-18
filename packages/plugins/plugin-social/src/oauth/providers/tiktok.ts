@@ -223,6 +223,8 @@ export const tiktokProvider: SocialProvider = {
       response_type: "code",
       redirect_uri: env.redirectUri,
       state,
+      // Always show TikTok's consent page, and let the user pick another TikTok account.
+      disable_auto_auth: "1",
     });
     return { url: `https://www.tiktok.com/v2/auth/authorize/?${qs.toString()}` };
   },
