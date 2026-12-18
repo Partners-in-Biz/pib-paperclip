@@ -275,6 +275,8 @@ export interface GmailStore {
    * (customer, churned or not set: unsure counts as a client). Returns the matching addresses, lower case.
    */
   clientRecipients(companyId: string, emails: string[], domains: string[]): Promise<string[]>;
+  /** Of these addresses, the ones of a cold contact: tagged `outbound:*` in the CRM projection (W1-28; the Mailbox projection has no icp_id column). */
+  coldRecipients(companyId: string, emails: string[]): Promise<string[]>;
   // client mail mappings
   listClientMaps(companyId: string): Promise<ClientMapRow[]>;
   insertClientMap(row: { companyId: string; matchType: ClientMapType; pattern: string; clientKind: "company" | "contact"; clientRef: string; clientName: string | null; note: string | null; createdBy: string | null; countOnly?: boolean }): Promise<ClientMapRow>;
@@ -1306,6 +1308,19 @@ export class SqlStore implements GmailStore {
                               OR (${DOMAIN_SQL_CO} <> '' AND ${DOMAIN_SQL_CO} = split_part(lower(e.email), '@', 2)
                                   AND split_part(lower(e.email), '@', 2) IN (SELECT lower(jsonb_array_elements_text($3::jsonb))))))`,
       [companyId, JSON.stringify(emails), JSON.stringify(domains)],
+    );
+    return rows.map((r) => r.email);
+  }
+
+  async coldRecipients(companyId: string, emails: string[]): Promise<string[]> {
+    if (!emails.length) return [];
+    const rows = await this.db.query<{ email: string }>(
+      `SELECT DISTINCT lower(e.email) AS email FROM jsonb_array_elements_text($2::jsonb) AS e(email)
+        WHERE EXISTS (SELECT 1 FROM ${this.t("crm_contacts")} c
+                       WHERE c.company_id = $1 AND c.deleted = false
+                         AND EXISTS (SELECT 1 FROM unnest(c.emails) AS ce WHERE lower(ce) = lower(e.email))
+                         AND EXISTS (SELECT 1 FROM unnest(c.tags) AS tg WHERE lower(btrim(tg)) LIKE 'outbound:%'))`,
+      [companyId, JSON.stringify(emails)],
     );
     return rows.map((r) => r.email);
   }

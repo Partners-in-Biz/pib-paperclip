@@ -1051,6 +1051,21 @@ export function assertCanEmail(status: EmailStatus | undefined): void {
   if (status === "bounced") throw new CrmError("This contact's email bounced, so they cannot join an email sequence");
 }
 
+/** Why a cold contact never joins or gets a sequence step (W1-28, plan PAR-20807 rev 3, section 7). */
+export const COLD_CONTACT_REFUSED = "cold contact: Campaigns only";
+
+/** Cold = tagged `outbound:*` or carrying `custom.icp_id` (sourced by the prospecting flow). Only Campaigns may reach them. */
+export function isColdContact(contact: Pick<ContactDraft, "tags" | "custom">): boolean {
+  if ((contact.tags ?? []).some((tag) => tag.trim().toLowerCase().startsWith("outbound:"))) return true;
+  const icp = (contact.custom ?? {}).icp_id;
+  return typeof icp === "string" ? icp.trim() !== "" : icp != null && icp !== false;
+}
+
+/** Refuses a cold contact (CRM sequences are not a cold lane). */
+export function assertNotCold(contact: Pick<ContactDraft, "tags" | "custom">): void {
+  if (isColdContact(contact)) throw new CrmError(`Not enrolled: ${COLD_CONTACT_REFUSED}. This contact was sourced for cold outreach; only a Campaign may reach them.`);
+}
+
 export interface PersonalVars {
   name: string;
   email?: string | null;
