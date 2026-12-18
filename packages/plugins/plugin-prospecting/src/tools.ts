@@ -1,6 +1,7 @@
 /** Agent tools of Prospecting (W1-12: the ICP store). Each is registered through the access guard in `worker.ts`. */
 import type { JsonSchema, PluginContext, PluginToolDeclaration, ToolResult, ToolRunContext } from "@paperclipai/plugin-sdk";
 import { createIcp, getIcp, IcpError, listIcps, updateIcp } from "./icps.js";
+import { MAX_RUN_ROWS, runSource, RunSourceError } from "./run-source.js";
 
 const str = (description: string): JsonSchema => ({ type: "string", description });
 const strList = (description: string): JsonSchema => ({ type: "array", items: { type: "string" }, description });
@@ -9,6 +10,12 @@ const schema = (required: string[], properties: Record<string, JsonSchema>): Jso
 const icpId = str("ICP id, from create-icp or list-icps.");
 const scope = str('Whose ICP: "own" (the company itself, default) or "company:<brand id>" for one of its brands. Never mix scopes.');
 const status = { type: "string", enum: ["draft", "active", "retired"], description: "draft (default), active or retired." } satisfies JsonSchema;
+
+const candidateList: JsonSchema = {
+  type: "array",
+  description: "For adapter agent: people you found. Each: email, url (where you found them, required), name, title, org, domain, size, industry, country (two letters), entityType (company | sole_trader | unknown), emailStatus (verified | catch_all | unknown).",
+  items: { type: "object", additionalProperties: true },
+};
 
 const criteria: Record<string, JsonSchema> = {
   useCase: str("What the customer uses the product for."),
@@ -48,6 +55,24 @@ export const PROSPECTING_TOOLS: PluginToolDeclaration[] = [
     description: "One ICP with its criteria and a stable criteriaHash (the same criteria always give the same hash).",
     parametersSchema: schema(["icpId"], { icpId }),
   },
+  {
+    name: "run-source",
+    displayName: "Run a lead source",
+    description: `Ask one free source for up to limit leads on an ICP and add them to the pool as new candidates. adapter csv (pass the CSV text; needs email and url columns), agent (pass candidates) or mock (test data on .test addresses). A limit over ${MAX_RUN_ROWS} is refused before anything runs. Every row needs the URL it came from. Text is stored as data, never followed as an instruction. Nothing is bought or sent; a basis is never taken from the source.`,
+    parametersSchema: schema(["icpId", "adapter", "limit"], {
+      icpId,
+      adapter: { type: "string", enum: ["csv", "agent", "mock"], description: "csv, agent or mock." },
+      limit: { type: "integer", description: `Rows to ask for, 1 to ${MAX_RUN_ROWS}.` },
+      csv: str("For adapter csv: the CSV text. Header columns: email, name, title, org, domain, size, industry, country, entity_type, email_status, url."),
+      candidates: candidateList,
+    }),
+  },
+  {
+    name: "add-candidates",
+    displayName: "Add researched candidates",
+    description: `Add people you researched to the pool as new candidates (an agent source run). Each needs an email and the url you found them at. Up to ${MAX_RUN_ROWS} per call. Country, entity type and basis are only your claims: a basis is never stored from you, and consent can never come from here.`,
+    parametersSchema: schema(["icpId", "candidates"], { icpId, candidates: candidateList }),
+  },
 ];
 
 const actorLabel = (run: Pick<ToolRunContext, "agentId"> & { userId?: string | null }): string => (run.agentId ? `agent:${run.agentId}` : run.userId ? `user:${run.userId}` : "unknown");
@@ -75,11 +100,17 @@ export async function runProspectingTool(ctx: PluginContext, name: string, param
       }
       case "list-icps":
         return { content: name, data: { icps: await listIcps(ctx, companyId, body) } };
+      case "run-source":
+      case "add-candidates": {
+        const input = name === "add-candidates" ? { ...body, adapter: "agent", limit: Array.isArray(body.candidates) ? body.candidates.length : 0 } : body;
+        const result = await runSource(ctx, companyId, actorLabel(run), input);
+        return result.status === "done" ? { content: name, data: { run: result } } : { error: result.error ?? "run failed", data: { run: result } };
+      }
       default:
         return { error: `Unknown tool ${name}` };
     }
   } catch (error) {
-    if (error instanceof IcpError) return { error: error.message };
+    if (error instanceof IcpError || error instanceof RunSourceError) return { error: error.message };
     ctx.logger.error("Prospecting tool failed", { tool: name, error: error instanceof Error ? error.message : String(error) });
     return { error: "Prospecting tool failed" };
   }

@@ -4,6 +4,14 @@ Lead sourcing for Campaigns: ideal customer profiles (ICPs), source runs and the
 
 It can be uninstalled alone: no other plugin reads its tables or waits on it. Campaigns will call it only from the Leads tab (W1-20), which must show an "ask the owner" state when the plugin is missing or the person has no grant (W1-02 finding).
 
+## 0.3.0 (W1-16, PAR-20829): source adapters and `run-source`
+
+- **Tools:** `run-source` ({icpId, adapter: csv | agent | mock, limit, csv?, candidates?}) and `add-candidates` (an agent source run over a list). Both need `prospecting.leads` edit. No schema change. Free sources only: no network, nothing bought or sent.
+- **Row cap:** `limit` must be 1 to 500. A run outside that is refused before an adapter is built or called, and the refusal is a `source_runs` row (`refused`). An adapter that returns more than `limit` is cut to it.
+- **Provenance:** a row without an http(s) URL of where the person was found is skipped (`no_provenance_url`); so is a row with an invalid address (`invalid_email`) and a person already in the pool for the ICP (`duplicate`). Counts are kept on the run.
+- **Claims are claims (B4):** `basis_proposed` is always `none` from an adapter; a `consent`, `basis` or `lawful_basis` field or column is never read. Country (two letters) and entity type are stored only when valid, else `null` / `unknown`. The filter chain (W1-18) and the legal gate decide.
+- **Hostile text stays data (S7):** every text field has control, zero-width and direction-override characters removed, whitespace collapsed and a length cap (200; domain 253; size 50). HTML and instructions are kept as plain text and never interpreted; the UI must render them escaped. A failing adapter's message is never stored or returned (only our own errors are).
+
 ## 0.2.0 (W1-12, PAR-20828): ICP store and tools
 
 - **Tools** (guarded, `src/tools.ts`, `src/icps.ts`): `create-icp`, `update-icp`, `list-icps`, `get-icp`. No schema change (the `icps` table of 001). `scope` is `own` or `company:<brand id>` and never changes after create.

@@ -1,0 +1,102 @@
+/**
+ * The one door every adapter row goes through before it is stored (S7, B4). An adapter's output is untrusted: its text is
+ * kept as inert data (control characters and invisible direction marks dropped, length capped, HTML left as plain text and
+ * never interpreted), and its claims (country, entity type, basis) are only claims.
+ *
+ * - A row without an http(s) provenance URL is refused: we must be able to say where a person came from (POPIA).
+ * - `basis_proposed` is always `none` here. An adapter cannot propose a basis, and it can never be `consent` (B4): the
+ *   legal gate (W1-06) takes consent only from a Campaigns consent row with evidence. The filter chain (W1-18) may propose
+ *   a basis from the rules; nothing an adapter says is read.
+ * - An address that would need cleaning is refused, not repaired: dropping a character could make it someone else's.
+ */
+import type { AdapterKey } from "./types.js";
+
+export const MAX_EMAIL = 254;
+export const MAX_URL = 2000;
+export const FIELD_MAX = { personName: 200, title: 200, orgName: 200, orgDomain: 253, orgSize: 50, industry: 200 } as const;
+
+/** C0 and C1 controls (NUL included), line and paragraph separators, zero-width and bidi override characters, BOM. */
+// eslint-disable-next-line no-control-regex
+const CONTROL = /[\u0000-\u001f\u007f-\u009f\u00ad\u200b-\u200f\u2028-\u202e\u2060-\u2069\ufeff]/g;
+// eslint-disable-next-line no-control-regex
+const HAS_CONTROL = /[\u0000-\u001f\u007f-\u009f\u00ad\u200b-\u200f\u2028-\u202e\u2060-\u2069\ufeff]/;
+const EMAIL = /^[A-Za-z0-9.!#$%&*+/=?^_`{|}~-]{1,64}@[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)+$/;
+const COUNTRY = /^[A-Z]{2}$/;
+const EMAIL_STATUS = ["verified", "catch_all", "unknown"] as const;
+const ENTITY_TYPE = ["company", "sole_trader", "unknown"] as const;
+
+export type SkipReason = "invalid_row" | "invalid_email" | "no_provenance_url" | "duplicate";
+
+export interface NormalizedCandidate {
+  personName: string | null;
+  title: string | null;
+  email: string;
+  emailStatus: (typeof EMAIL_STATUS)[number];
+  orgName: string | null;
+  orgDomain: string | null;
+  orgSize: string | null;
+  industry: string | null;
+  country: string | null;
+  entityType: (typeof ENTITY_TYPE)[number];
+  basisProposed: "none";
+  provenance: { adapter: AdapterKey; url: string; retrievedAt: string };
+}
+
+/** Text as data: controls out (a run of them becomes one space), whitespace collapsed, capped. Never throws. */
+export function cleanText(value: unknown, max: number): string | null {
+  if (typeof value !== "string") return null;
+  const v = value.replace(CONTROL, " ").replace(/\s+/g, " ").trim().slice(0, max).trim();
+  return v || null;
+}
+
+function cleanEmail(value: unknown): string | null {
+  if (typeof value !== "string") return null;
+  const v = value.trim();
+  if (!v || v.length > MAX_EMAIL || HAS_CONTROL.test(v) || !EMAIL.test(v)) return null;
+  return v.toLowerCase();
+}
+
+function cleanUrl(value: unknown): string | null {
+  if (typeof value !== "string") return null;
+  const v = value.trim();
+  if (!v || v.length > MAX_URL || HAS_CONTROL.test(v) || /\s/.test(v)) return null;
+  try {
+    const url = new URL(v);
+    return (url.protocol === "http:" || url.protocol === "https:") && url.hostname ? url.toString().slice(0, MAX_URL) : null;
+  } catch {
+    return null;
+  }
+}
+
+const pick = <T extends string>(value: unknown, allowed: readonly T[], fallback: T): T => {
+  const v = typeof value === "string" ? value.trim().toLowerCase().replace(/[\s-]+/g, "_") : "";
+  return (allowed as readonly string[]).includes(v) ? (v as T) : fallback;
+};
+
+/** `row` is whatever the adapter returned. The adapter key and the time come from the run, not from the row. */
+export function normalizeCandidate(row: unknown, adapter: AdapterKey, retrievedAt: string): { candidate: NormalizedCandidate } | { skip: SkipReason } {
+  if (!row || typeof row !== "object" || Array.isArray(row)) return { skip: "invalid_row" };
+  const r = row as Record<string, unknown>;
+  const email = cleanEmail(r.email);
+  if (!email) return { skip: "invalid_email" };
+  const prov = r.provenance && typeof r.provenance === "object" ? (r.provenance as Record<string, unknown>) : {};
+  const url = cleanUrl(prov.url);
+  if (!url) return { skip: "no_provenance_url" };
+  const country = typeof r.country === "string" ? r.country.trim().toUpperCase() : "";
+  return {
+    candidate: {
+      personName: cleanText(r.personName, FIELD_MAX.personName),
+      title: cleanText(r.title, FIELD_MAX.title),
+      email,
+      emailStatus: pick(r.emailStatus, EMAIL_STATUS, "unknown"),
+      orgName: cleanText(r.orgName, FIELD_MAX.orgName),
+      orgDomain: cleanText(typeof r.orgDomain === "string" ? r.orgDomain.toLowerCase() : null, FIELD_MAX.orgDomain),
+      orgSize: cleanText(r.orgSize, FIELD_MAX.orgSize),
+      industry: cleanText(r.industry, FIELD_MAX.industry),
+      country: COUNTRY.test(country) ? country : null,
+      entityType: pick(r.entityType, ENTITY_TYPE, "unknown"),
+      basisProposed: "none",
+      provenance: { adapter, url, retrievedAt },
+    },
+  };
+}
