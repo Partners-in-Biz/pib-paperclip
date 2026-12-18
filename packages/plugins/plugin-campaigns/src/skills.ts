@@ -87,11 +87,12 @@ When you close an issue this module opened, it checks the work; if it reopens, i
 - Step issue or "Email not sent": the contact moved on (closing it does that) or was stopped.
 - "Revise campaign": the draft changed after the refusal and approval was asked again.
 - A reply: answered or a decision logged with \`log-reply\`, the contact stopped, or the address suppressed.
-- Waiting on a person (a question only the owner can answer)? Leave the issue blocked and say who must do what.
+- Waiting on a person? Leave it blocked; say who must do what.
 
 ## Do-not-email and do-not-message lists
-- \`suppress-address\` records any opt-out you see anywhere ("stop", "remove me", a complaint) at once. Pass \`client\` for the sender they unsubscribed from; without it the opt-out is for every sender. It stops their campaigns and tells the CRM and the Mailbox. (\`partnersinbiz.crm:set-email-status\` does the same for a CRM contact.)
+- \`suppress-address\` records any opt-out you see ("stop", "remove me", a complaint) at once. Pass \`client\` for the sender they unsubscribed from; without it the opt-out is for every sender. It stops their campaigns and tells the CRM and the Mailbox (\`partnersinbiz.crm:set-email-status\` does the same).
 - \`suppress-phone\` is the same for SMS and WhatsApp.
+- \`suppress-domain\` blocks a whole domain (add only). \`list-suppressed-domains\` lists them.
 - Opt-outs and hard bounces from the CRM and the Mailbox apply here too. A person's erasure request removes their campaign data (references/privacy.md).
 
 ## Results

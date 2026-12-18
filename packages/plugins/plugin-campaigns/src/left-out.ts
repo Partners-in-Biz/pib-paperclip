@@ -4,13 +4,14 @@
  */
 import type { OutreachReason } from "@partnersinbiz/pib-plugin-kit";
 
-export type LeftOutReason = "suppressed" | "not_reachable" | "client" | "rules_unreadable" | OutreachReason;
+export type LeftOutReason = "suppressed" | "domain_suppressed" | "not_reachable" | "client" | "rules_unreadable" | OutreachReason;
 
 /** The order the counts are shown in. */
-export const LEFT_OUT_REASONS: readonly LeftOutReason[] = ["rules_unreadable", "client", "suppressed", "not_reachable", "country_blocked", "unknown_country", "needs_consent", "no_basis"];
+export const LEFT_OUT_REASONS: readonly LeftOutReason[] = ["rules_unreadable", "client", "suppressed", "domain_suppressed", "not_reachable", "country_blocked", "unknown_country", "needs_consent", "no_basis"];
 
 export const LEFT_OUT_LABELS: Record<LeftOutReason, string> = {
   suppressed: "unsubscribed or bounced",
+  domain_suppressed: "domain on the do-not-contact list",
   not_reachable: "no mobile number or no opt-in",
   client: "current or former client",
   rules_unreadable: "rules could not be read",

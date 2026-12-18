@@ -185,6 +185,23 @@ export const CAMPAIGN_TOOLS: PluginToolDeclaration[] = [
     }),
   },
   {
+    name: "suppress-domain",
+    displayName: "Add a domain to the do-not-contact list",
+    description:
+      "Block a whole domain (ahslaw.co.za): nobody at that address or subdomain, and nobody linked to a CRM company with that domain, is ever in a campaign audience, before a lead exists. You can add a domain but not take one off: only the company owner does that on the Campaigns page. Without client the block is for every sender; with client, only that client's list (an icp campaign honours a row under any sender).",
+    parametersSchema: schema(["domain"], {
+      domain: str("The domain, e.g. ahslaw.co.za (a web address or an address @ahslaw.co.za works too). Never a free mail domain."),
+      reason: str("Optional. Why, in one sentence (e.g. a client we never cold-contact)."),
+      client: str("Whose list: company:<CRM company id> or contact:<CRM contact id>, own for PiB's own. Omit for every sender (the safe default)."),
+    }),
+  },
+  {
+    name: "list-suppressed-domains",
+    displayName: "List blocked domains",
+    description: "The domains on the do-not-contact list, with the sender each row is for (every sender, or one list), why, and who added it.",
+    parametersSchema: schema([], {}),
+  },
+  {
     name: "suppress-phone",
     displayName: "Add to do-not-message list",
     description:

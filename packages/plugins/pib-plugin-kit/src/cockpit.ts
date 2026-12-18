@@ -760,6 +760,11 @@ export interface ContactSuppressed {
    * kit 0.2: those stay company-wide, as they were (see `sender-scope.ts`).
    */
   senderKey?: string | null;
+  /**
+   * A whole-domain row (Campaigns W1-09): `email` is empty and `domain` is the suppressed domain (every address and
+   * subdomain under it). Receivers that only know addresses ignore an event with no valid `email`.
+   */
+  domain?: string | null;
   at: string;
 }
 

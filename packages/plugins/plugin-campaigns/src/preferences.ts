@@ -122,15 +122,15 @@ export async function preferencesSave(ctx: PluginContext, context: PreferencesAc
 }
 
 /** Null when the caller is the company owner (or the local board); else why not. Fails closed on a failed role read. */
-async function ownerOnlyRefusal(ctx: PluginContext, context: PreferencesActionContext): Promise<string | null> {
+export async function ownerOnlyRefusal(ctx: PluginContext, context: PreferencesActionContext, what = "change the email gate"): Promise<string | null> {
   const companyId = typeof context.companyId === "string" ? context.companyId.trim() : "";
   const userId = context.actor?.type === "user" && typeof context.actor.userId === "string" ? context.actor.userId.trim() : "";
-  if (!companyId || !userId) return "Only the company owner can change the email gate";
+  if (!companyId || !userId) return `Only the company owner can ${what}`;
   if (userId === LOCAL_BOARD_USER_ID) return null;
   try {
     const members = await ctx.access.members.list({ companyId });
     const role = members.find((m) => m.principalType === "user" && m.principalId === userId && m.status === "active")?.membershipRole;
-    return role === "owner" ? null : "Only the company owner can change the email gate";
+    return role === "owner" ? null : `Only the company owner can ${what}`;
   } catch {
     return "Cannot verify your role";
   }

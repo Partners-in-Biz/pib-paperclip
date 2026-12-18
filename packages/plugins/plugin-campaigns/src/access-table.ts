@@ -75,6 +75,11 @@ export const CAMPAIGNS_ACCESS_TABLE: AccessTable = withScoped({
   "campaigns.sync-skills": settings("edit"),
   // Marking a brand writes the page preference and changes whether a client's yes is needed: a settings change.
   "campaigns.set-own-brand": settings("edit"),
+  // Domain suppression (W1-09): the list is settings; adding and releasing are `edit`, and releasing also needs the company owner (handler).
+  "campaigns.suppressed-domains": settings("view"),
+  "campaigns.suppress-domain": settings("edit"),
+  "campaigns.unsuppress-domain": settings("edit"),
+  "tool:list-suppressed-domains": settings("view"),
 
   // Agent tools.
   ...rows(VIEW, [
@@ -85,6 +90,8 @@ export const CAMPAIGNS_ACCESS_TABLE: AccessTable = withScoped({
   ...rows(EDIT, [
     "tool:update-campaign", "tool:add-campaign-step", "tool:pause-campaign", "tool:complete-campaign", "tool:enroll-contact",
     "tool:stop-enrollment", "tool:suppress-address", "tool:suppress-phone", "tool:record-channel-consent", "tool:log-reply",
+    // Domain suppression (W1-09): an agent adds a row; releasing one is a page action for the owner. Not scoped: a domain is company-wide.
+    "tool:suppress-domain",
     "tool:request-campaign-approval", "tool:create-ab-variant", "tool:record-step-event", "tool:set-step-html",
     "tool:edit-campaign-step", "tool:declare-ab-winner", "tool:propose-playbook-change", "tool:undo-ab-variant", "tool:clear-ab-winner",
     // A campaign's own merge fields (PAR-15826): the values tie a code to a person, so reading them is `edit` too. Not scoped.

@@ -15,11 +15,12 @@
  *   counts null (unknown, never 0) (S6). Launch and approval refuse it while it lasts.
  */
 import type { PluginContext } from "@paperclipai/plugin-sdk";
-import { agentRecordedConsents, audienceContacts, blockedAddresses, consentedAddresses, crmContactsByIds, suppressedEmails, suppressedEmailsAnySender, type AudienceContact } from "./db.js";
+import { agentRecordedConsents, audienceContacts, blockedAddresses, companyDomainsByContact, consentedAddresses, crmContactsByIds, suppressedDomainRows, suppressedEmails, suppressedEmailsAnySender, type AudienceContact } from "./db.js";
 import { clientExcludedIds, isColdCampaign } from "./client-exclusion.js";
 import type { LeftOutReason, ReasonCounts } from "./left-out.js";
 import { basisVerdicts } from "./outreach-rules.js";
 import { readEmailBasisGate, type EmailBasisGate } from "./preferences.js";
+import { emailDomain, matchSuppressedDomain, normalizeDomain } from "./suppress.js";
 import { campaignPhone, isMessagingChannel, type Channel, type MessagingChannel } from "./channels.js";
 import { campaignAddress, campaignSenderKey, stepChannel, type CampaignDraft, type CampaignStepDraft } from "./domain.js";
 
@@ -129,13 +130,25 @@ async function resolveAudience(
   const leftOut: LeftOutPerson[] = [];
   const out = (contact: AudienceContact, reason: LeftOutReason, warnOnly = false) =>
     leftOut.push({ contactId: contact.id, name: contact.name, email: campaignAddress(contact.emails) ?? null, reason, warnOnly });
+  // W1-09: a suppressed domain (their email's, or the CRM company they are linked to) is out first, on every channel, so a client's
+  // firm (AHS Law) shows as `domain_suppressed`. icp: a row under any sender (B3). A failed read throws (fail closed for icp).
+  const domainRows = await suppressedDomainRows(ctx, companyId, cold ? null : campaignSenderKey(campaign));
+  const linked = domainRows.length > 0 ? await companyDomainsByContact(ctx, companyId, matched.map((contact) => contact.id)) : new Map<string, string[]>();
+  const domainBlocked = (contact: AudienceContact): boolean => {
+    if (domainRows.length === 0) return false;
+    const hosts = [...contact.emails.map((email) => emailDomain(email.trim())), ...(linked.get(contact.id) ?? []).map((domain) => normalizeDomain(domain))].filter((host): host is string => Boolean(host));
+    return matchSuppressedDomain(domainRows, hosts) !== null;
+  };
+  const blockedByDomain = new Set(matched.filter(domainBlocked).map((contact) => contact.id));
+  for (const contact of matched) if (blockedByDomain.has(contact.id)) out(contact, "domain_suppressed");
+  const afterDomains = blockedByDomain.size === 0 ? matched : matched.filter((contact) => !blockedByDomain.has(contact.id));
   // Clients are out before anything is counted; a failed CRM read fails the launch (fail closed).
-  const clients = await clientExcludedIds(ctx, companyId, campaign, matched);
-  for (const contact of matched) if (clients.has(contact.id)) out(contact, "client");
-  const contacts = clients.size === 0 ? matched : matched.filter((contact) => !clients.has(contact.id));
+  const clients = await clientExcludedIds(ctx, companyId, campaign, afterDomains);
+  for (const contact of afterDomains) if (clients.has(contact.id)) out(contact, "client");
+  const contacts = clients.size === 0 ? afterDomains : afterDomains.filter((contact) => !clients.has(contact.id));
+  const senderKey = campaignSenderKey(campaign);
   // icp: a failed read throws (fail closed); manual: a failed read is `off`, today's answer.
   const gate = cold ? await readEmailBasisGate(ctx, companyId, { strict: true }) : await readEmailBasisGate(ctx, companyId).catch(() => "off" as const);
-  const senderKey = campaignSenderKey(campaign);
   const addresses = contacts.map((contact) => campaignAddress(contact.emails) ?? "").filter(Boolean);
   // icp (B3): an opt-out under any sender, a CRM opt-out or an erasure; a CRM contact tagged `unsubscribed` too.
   const suppressed = cold ? await suppressedEmailsAnySender(ctx, companyId, addresses) : await suppressedEmails(ctx, companyId, addresses, senderKey);
