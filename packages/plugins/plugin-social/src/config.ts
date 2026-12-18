@@ -117,6 +117,16 @@ function platformSchema(platform: SocialPlatform): JsonSchema {
       description: "Leave empty for the defaults. Space- or comma-separated.",
     },
   };
+  if (platform === "tiktok") {
+    properties.useSandbox = {
+      type: "boolean",
+      title: "Use the TikTok sandbox app",
+      description: "Off (default): the production client key and secret above. On: the sandbox pair below, for testing before the app is approved. Never leave on for live posting.",
+      default: false,
+    };
+    properties.sandboxClientId = { type: "string", title: "Sandbox client key" };
+    properties.sandboxClientSecret = secretField("Sandbox client secret", "Stored as a Paperclip secret.") as JsonSchema;
+  }
   return {
     type: "object",
     title: PLATFORM_LABELS[platform],
@@ -349,6 +359,15 @@ export function splitScopes(value: string | null): string[] | null {
   return scopes.length ? scopes : null;
 }
 
+/**
+ * Which settings hold a platform's app credentials. TikTok has a sandbox app with its own key pair:
+ * `useSandbox: true` switches to `sandboxClientId` / `sandboxClientSecret`. Off (the default): production.
+ */
+function credentialKeys(platform: SocialPlatform, p: Record<string, unknown>): { id: string; secret: string } {
+  if (platform === "tiktok" && p.useSandbox === true) return { id: "sandboxClientId", secret: "sandboxClientSecret" };
+  return { id: "clientId", secret: "clientSecret" };
+}
+
 export function socialConfigFrom(ctx: PluginContext, companyId: string, raw: Record<string, unknown>, uiBase: string | null = null): SocialConfig {
   const secrets = new SecretResolver(ctx, companyId, raw);
   let publicBaseUrl: string | null = null;
@@ -367,12 +386,13 @@ export function socialConfigFrom(ctx: PluginContext, companyId: string, raw: Rec
 
   const platformStatus = (platform: SocialPlatform): PlatformStatus => {
     const p = obj(platforms[platform]);
-    const clientId = str(p.clientId);
-    const hasSecret = hasValue(p.clientSecret);
+    const keys = credentialKeys(platform, p);
+    const clientId = str(p[keys.id]);
+    const hasSecret = hasValue(p[keys.secret]);
     const missing: string[] = [];
     if (NEEDS_APP_CREDENTIALS[platform]) {
-      if (!clientId) missing.push(`platforms.${platform}.clientId`);
-      if (!hasSecret) missing.push(`platforms.${platform}.clientSecret`);
+      if (!clientId) missing.push(`platforms.${platform}.${keys.id}`);
+      if (!hasSecret) missing.push(`platforms.${platform}.${keys.secret}`);
     }
     return {
       platform,
@@ -449,7 +469,8 @@ export function socialConfigFrom(ctx: PluginContext, companyId: string, raw: Rec
       if (!status.configured) {
         throw new Error(`${PLATFORM_LABELS[platform as SocialPlatform]} is not configured. Add ${status.missing.join(" and ")} in the Social plugin settings.`);
       }
-      const clientSecret = await secrets.require(`platforms.${platform}.clientSecret`, `${PLATFORM_LABELS[platform as SocialPlatform]} client secret`);
+      const secretKey = credentialKeys(platform as SocialPlatform, obj(platforms[platform])).secret;
+      const clientSecret = await secrets.require(`platforms.${platform}.${secretKey}`, `${PLATFORM_LABELS[platform as SocialPlatform]} client secret`);
       return {
         platform: platform as SocialPlatform,
         clientId: status.clientId!,
