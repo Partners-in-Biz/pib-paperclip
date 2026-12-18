@@ -238,6 +238,13 @@ describe("cleanup-canary", () => {
     expect(await tool(harness, "cleanup-canary", { confirm: true })).toMatchObject({ cleaned: false });
     // And the canary can be made again afterwards.
     expect((await tool<Record<string, any>>(harness, "create-canary-client", {})).created).toBe(true);
+    // A second cleanup of the same ids is told too: the hand-off key is per deletion, not per id.
+    emit.mockClear();
+    expect(await tool(harness, "cleanup-canary", { confirm: true })).toMatchObject({ cleaned: true });
+    expect(emit).toHaveBeenCalledWith("contact.deleted", CO, expect.objectContaining({ id: CONTACT }));
+    expect(emit).toHaveBeenCalledWith("company.deleted", CO, expect.objectContaining({ id: ACCOUNT }));
+    expect(store.handoffs.filter((row) => row.event === "contact.deleted")).toHaveLength(2);
+    expect(store.handoffs.filter((row) => row.event === "company.deleted")).toHaveLength(2);
   });
 
   it("only deletes contacts that are flagged AND have only canary addresses: a person with no address, or a flagged one with a real address, is unlinked and kept", async () => {

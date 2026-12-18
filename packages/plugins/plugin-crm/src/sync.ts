@@ -9,6 +9,7 @@
  * full, and on demand through the `crm.resync` action. Consumers upsert
  * idempotently and keep the newest `updatedAt`.
  */
+import { randomUUID } from "node:crypto";
 import type { PluginContext } from "@paperclipai/plugin-sdk";
 import type { CrmCompanyEvent, CrmContactEvent, CrmContactOutreach } from "@partnersinbiz/pib-plugin-kit";
 import { asStringList, table } from "./db.js";
@@ -187,7 +188,9 @@ export async function emitChanges(
 
 /** A merged-away contact. Recorded as a hand-off so it is re-sent for a day (delivery is at most once). */
 export async function emitContactDeleted(ctx: PluginContext, companyId: string, contactId: string): Promise<void> {
-  await sendHandoff(ctx, companyId, "contact.deleted", { key: `contact:${contactId}:deleted`, id: contactId });
+  // The key carries the deletion time: an id can be deleted, made again and deleted again (the canary does), and a fixed key would dedupe every delete after the first.
+  const deletedAt = new Date().toISOString();
+  await sendHandoff(ctx, companyId, "contact.deleted", { key: `contact:${contactId}:deleted:${deletedAt}:${randomUUID().slice(0, 8)}`, id: contactId, deletedAt });
 }
 
 /**
