@@ -4,6 +4,14 @@ Lead sourcing for Campaigns: ideal customer profiles (ICPs), source runs and the
 
 It can be uninstalled alone: no other plugin reads its tables or waits on it. Campaigns will call it only from the Leads tab (W1-20), which must show an "ask the owner" state when the plugin is missing or the person has no grant (W1-02 finding).
 
+## 0.4.0 (W1-18, PAR-20830): the filter chain, with the client match on the CRM projection (B3, B4, B6, S6)
+
+- **`new` means "passed the filter".** A source run stores each row as `excluded` / `unfiltered`, then runs the chain on those rows (`src/filter.ts`). Survivors become `new` with `basis_proposed` `consent_request` (a country that needs consent: ZA) or `legitimate_interest`; never `consent`. A run that stops half-way leaves `unfiltered` rows, which nothing scores. No schema change.
+- **Order, first failure wins:** `tombstoned` (address, email domain or company domain; name and title dropped) -> `suppressed` (the address under ANY sender key, B3) / `domain_suppressed` (domain rows, subdomains included) -> `client` (W1-23 rule on the local projection, `src/client-match.ts`: lifecycle not lead/prospect, `partner`/`supplier` tag, a contact at a non-lead/prospect company, or a company or email domain of a `customer`/`churned` CRM company; free mail never matches by domain, B6) -> kit `outreachVerdict` with the ZA-signal override (`.za` address or company domain, +27 phone on a matching CRM contact, B4): `unknown_country`, `country_blocked`, then the ICP's `excludedCountries` / `markets` (`country_excluded`, `country_not_targeted`) -> `entity_type` (GB: companies only) -> `duplicate` (the address is live in another ICP: scored or further, or an older `new` row).
+- **Fail closed (S6):** a failed read holds the batch out with `client_check_unavailable` (projection), `suppression_check_unavailable` or `dedupe_check_unavailable`. Those rows and `unfiltered` ones are taken again by the next filter run.
+- **Tool `filter-candidates`** ({icpId}, `prospecting.leads` edit): re-checks an ICP's `new` rows and the held-out ones, at most 2000, oldest first. Run it before scoring when suppressions or the CRM changed. Rows already scored, accepted or rejected are never touched.
+- **Limits:** the country rules are the kit defaults; Campaigns' owner overrides (`outreach_rules`) are applied by Campaigns at launch and at each step. Suppressions from before the install arrive only once Campaigns answers `suppressions.check.requested` (W1-14). Two runs on different ICPs at the same moment can both keep one address; the next filter run drops the newer row.
+
 ## 0.3.0 (W1-16, PAR-20829): source adapters and `run-source`
 
 - **Tools:** `run-source` ({icpId, adapter: csv | agent | mock, limit, csv?, candidates?}) and `add-candidates` (an agent source run over a list). Both need `prospecting.leads` edit. No schema change. Free sources only: no network, nothing bought or sent.
