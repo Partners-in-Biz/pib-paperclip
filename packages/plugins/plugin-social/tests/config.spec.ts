@@ -52,6 +52,20 @@ describe("loadSocialConfig", () => {
     expect(resolve).toHaveBeenLastCalledWith(REF("r2"), { companyId: "co-1", configPath: "r2.secretAccessKey" });
   });
 
+  it("TikTok: sandbox switch off uses production credentials, on uses the sandbox pair", async () => {
+    const tiktok = { clientId: "prod-key", clientSecret: REF("fb"), sandboxClientId: "sbx-key", sandboxClientSecret: REF("sbx") };
+    const make = async (extra: Record<string, unknown>) => {
+      const { ctx, resolve } = ctxWith({ ...FULL, platforms: { tiktok: { ...tiktok, ...extra } } });
+      resolve.mockImplementation(async (ref: { secretId: string }) => ({ fb: "prod-secret", sbx: "sandbox-secret" } as Record<string, string>)[ref.secretId] ?? "");
+      return loadSocialConfig(ctx, "co-1");
+    };
+    expect(await (await make({})).app("tiktok")).toMatchObject({ clientId: "prod-key", clientSecret: "prod-secret" });
+    expect(await (await make({ useSandbox: false })).app("tiktok")).toMatchObject({ clientId: "prod-key", clientSecret: "prod-secret" });
+    expect(await (await make({ useSandbox: true })).app("tiktok")).toMatchObject({ clientId: "sbx-key", clientSecret: "sandbox-secret" });
+    const missing = await loadSocialConfig(ctxWith({ ...FULL, platforms: { tiktok: { clientId: "k", clientSecret: REF("fb"), useSandbox: true } } }).ctx, "co-1");
+    expect(missing.platform("tiktok").missing).toEqual(["platforms.tiktok.sandboxClientId", "platforms.tiktok.sandboxClientSecret"]);
+  });
+
   it("reports what is missing per platform", async () => {
     const { ctx } = ctxWith(FULL);
     const config = await loadSocialConfig(ctx, "co-1");
