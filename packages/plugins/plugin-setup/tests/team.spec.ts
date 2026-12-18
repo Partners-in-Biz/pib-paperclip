@@ -560,6 +560,7 @@ describe("the Account Manager (CRM) row", () => {
     expect(extras.map((e) => [e.slug, e.pluginKey, e.installed, e.exists, e.attached])).toEqual([
       ["pib-invoice-draft", "partnersinbiz.billing", true, true, true],
       ["pib-campaigns", "partnersinbiz.campaigns", false, false, false],
+      ["pib-prospecting", null, false, false, false],
       ["pib-mailbox-draft", "partnersinbiz.mailbox", true, true, false],
       ["pib-partner-share", "partnersinbiz.partners", true, false, false],
     ]);

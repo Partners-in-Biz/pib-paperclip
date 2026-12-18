@@ -4,13 +4,14 @@
  * scorer (W1-19) build on this. It never sends mail, never writes the CRM and never spends.
  */
 import { definePlugin, runWorker, type PluginContext, type PluginPerformActionContext } from "@paperclipai/plugin-sdk";
-import { createAccessGuard, registerCrmProjection } from "@partnersinbiz/pib-plugin-kit";
+import { createAccessGuard, createSkillSyncer, registerCompanyBootstrap, registerCrmProjection } from "@partnersinbiz/pib-plugin-kit";
 import { PROSPECTING_ACCESS_TABLE } from "./access-table.js";
 import { PROSPECTING_TOOLS, runProspectingTool } from "./tools.js";
 import { registerProspectingErasure } from "./erase.js";
 import { NAMESPACE, PLUGIN_ID, PLUGIN_VERSION } from "./namespace.js";
 import { registerSuppressionCopy } from "./suppressions.js";
 import { registerCampaignsClient } from "./campaigns-client.js";
+import { SKILLS } from "./skills.js";
 
 function requiredCompany(context: PluginPerformActionContext): string {
   const companyId = context.companyId;
@@ -45,6 +46,9 @@ export async function prospectingStatus(ctx: PluginContext, companyId: string): 
 
 const plugin = definePlugin({
   async setup(ctx) {
+    // The pib-prospecting skill (W1-15): synced for a new company, and soon (never waiting long) before a tool runs.
+    const skillSync = createSkillSyncer(ctx, SKILLS);
+    registerCompanyBootstrap(ctx, { syncer: skillSync });
     // Every action goes through the access guard. With the switch off it is a pass-through.
     const guard = createAccessGuard(ctx, { pluginKey: PLUGIN_ID, table: PROSPECTING_ACCESS_TABLE });
     // The client check (W1-18) reads the CRM locally: lifecycle, domain, account_ids, and the outreach facts.
@@ -53,7 +57,12 @@ const plugin = definePlugin({
     registerProspectingErasure(ctx);
     // Campaigns' replies (W1-14): propose-campaign waits for the draft it asked for.
     registerCampaignsClient(ctx);
-    for (const tool of PROSPECTING_TOOLS) guard.tool(tool.name, tool, (params, run) => runProspectingTool(ctx, tool.name, params, run));
+    for (const tool of PROSPECTING_TOOLS) {
+      guard.tool(tool.name, tool, async (params, run) => {
+        await skillSync.soon(run.companyId);
+        return runProspectingTool(ctx, tool.name, params, run);
+      });
+    }
     guard.action("prospecting.status", async (_params, context) => prospectingStatus(ctx, requiredCompany(context)));
   },
   async onHealth() {

@@ -167,6 +167,7 @@ export const TEAM_ROLES: TeamRole[] = [
     extraSkills: [
       teamSkillKey(PIB_PLUGINS.billing, "invoice-draft"),
       teamSkillKey(PIB_PLUGINS.campaigns, "campaigns"),
+      teamSkillKey(PIB_PLUGINS.prospecting, "prospecting"),
       teamSkillKey(PIB_PLUGINS.mailbox, "mailbox-draft"),
       teamSkillKey(PIB_PLUGINS.partners, "partner-share"),
     ],
@@ -278,7 +279,7 @@ export const TEAM_ROLES: TeamRole[] = [
     required: false,
     setupItemKey: "researcher_agent",
     skills: withOs(teamSkillKey(PIB_PLUGINS.cockpit, "researcher")),
-    extraSkills: [PAPERCLIP_CORE_SKILL_KEY],
+    extraSkills: [PAPERCLIP_CORE_SKILL_KEY, teamSkillKey(PIB_PLUGINS.prospecting, "prospecting")],
     actions: pluginActions("cockpit", "cockpit.resync-agent", { role: "researcher" }),
     pagePath: "/cockpit",
     runProfile: RUN_PROFILES["researcher"],
