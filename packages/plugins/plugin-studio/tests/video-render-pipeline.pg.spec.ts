@@ -314,7 +314,7 @@ describe.skipIf(!available)("Render pipeline against real Postgres (fake ffmpeg)
 const hasContainment = ["/usr/bin/timeout", "/usr/bin/prlimit", "/usr/bin/nice", "/proc/self/limits"].every(existsSync);
 describe.skipIf(!hasContainment)("Multi-pass render (real runContained, fake ffmpeg)", () => {
   vi.setConfig({ testTimeout: 30_000 });
-  type Run = { id: string; pid: number; pgid: number; fsize: string; as: string; timeout: string; ls: string[]; graph: boolean };
+  type Run = { id: string; pid: number; pgid: number; fsize: string; as: string; timeout: string; ls: string[]; graph: boolean; names: boolean };
   let mpBins: { ffmpeg: string; ffprobe: string };
   const log = () => join(scratch, "mp.log");
   const runs = async (): Promise<Run[]> => (await readFile(log(), "utf8").catch(() => "")).split("\n").filter(Boolean).map((l) => JSON.parse(l));
@@ -337,7 +337,7 @@ const stat = fs.readFileSync("/proc/self/stat", "utf8");
 const pgid = Number(stat.slice(stat.lastIndexOf(")") + 2).split(" ")[2]);
 const limit = (name) => fs.readFileSync("/proc/self/limits", "utf8").split("\\n").find((l) => l.startsWith(name)).slice(26).trim().split(/\\s+/)[0];
 const parent = fs.readFileSync("/proc/" + process.ppid + "/cmdline", "utf8").split("\\0");
-fs.appendFileSync(${JSON.stringify(join(scratch, "mp.log"))}, JSON.stringify({ id, pid: process.pid, pgid, fsize: limit("Max file size"), as: limit("Max address space"), timeout: parent[3], ls: fs.readdirSync(root).sort(), graph: fs.existsSync("video.graph") }) + "\\n");
+fs.appendFileSync(${JSON.stringify(join(scratch, "mp.log"))}, JSON.stringify({ id, pid: process.pid, pgid, fsize: limit("Max file size"), as: limit("Max address space"), timeout: parent[3], ls: fs.readdirSync(root).sort(), graph: fs.existsSync("video.graph"), names: parent.join(" ").includes(root) }) + "\\n");
 if (cfg.linger) require("child_process").spawn("sleep", ["30"], { stdio: "ignore" }).unref();
 process.stderr.write("frame=1\\n");
 setTimeout(() => {
@@ -412,7 +412,8 @@ setTimeout(() => {
     expect(r.ended()).toBe(7);
     for (const s of r.started) expect(await pidsInGroup(s.pgid)).toEqual([]);
     // The final pass of an edit with no music and no overlays names the work folder (absolute chunk paths).
-    expect(r.started[6].names).toBe(true);
+    // Asserted from what the fake ffmpeg saw of its own parent command line: reading /proc from the test races a 20 ms child on a loaded host.
+    expect(r.runs[6].names).toBe(true);
     expect(r.runs.every((x) => x.graph)).toBe(true);
     // chunk-1-0 read chunk-0-0/1: gone before chunk-1-1; the final pass only sees what it reads; nothing is left after.
     expect(r.runs[5].ls.filter((f) => f.startsWith("chunk-"))).toEqual(["chunk-0-2", "chunk-0-3", "chunk-1-0", "chunk-1-1"]);
