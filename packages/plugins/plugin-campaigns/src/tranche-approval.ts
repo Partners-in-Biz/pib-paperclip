@@ -1,0 +1,206 @@
+/**
+ * The tranche approval of an ICP campaign (W1-21, plan PAR-20807 rev 3, 5.1 and 5.2 step 4). One approval approves
+ * the copy, the first tranche and the ICP criteria; the snapshot replaces ICP versioning.
+ *
+ * - When approval is asked for, Campaigns asks Prospecting (kit `PROSPECTING_ROUTE_EVENTS`) for the ICP criteria and
+ *   the accepted tranche, writes them into the approval issue and stores them in `campaigns.icp_snapshot`.
+ * - The audience hash of an ICP campaign is sha256 over the CRM audience hash, the tranche hash and the criteria hash.
+ *   The page shows it and the approve action compares it.
+ * - Approving (the button, or the issue marked done by hand, which goes through the launch) reads Prospecting again
+ *   and is refused when the tranche or the criteria changed. A read that fails or times out refuses too (S6).
+ * - Everything Prospecting returns is data: shapes are checked and text is flattened and escaped before it goes into
+ *   the issue's markdown.
+ */
+import { createHash, randomUUID } from "node:crypto";
+import type { PluginContext, PluginEvent } from "@paperclipai/plugin-sdk";
+import { PIB_PLUGINS, pluginEvent, PROSPECTING_ROUTE_EVENTS } from "@partnersinbiz/pib-plugin-kit";
+import { CampaignError, type CampaignDraft } from "./domain.js";
+
+export const PROSPECTING_WAIT_MS = 10_000;
+const HASH = /^[0-9a-f]{64}$/;
+
+export interface TrancheSample { personName: string | null; title: string | null; orgName: string | null; orgDomain: string | null; country: string | null; basis: string; fit: number | null }
+
+/** What Prospecting returns (`plugin-prospecting/src/tranche.ts`), after the shape check. */
+export interface TrancheReading {
+  icp: { id: string; name: string; scope: string; status: string; criteria: Record<string, unknown>; criteriaHash: string };
+  tranche: { count: number; hash: string; byBasis: Record<string, number>; byCountry: Record<string, number>; clientsExcluded: number; samples: TrancheSample[] };
+}
+
+/** What `campaigns.icp_snapshot` holds: the reading the approver saw, and the hashes it was approved under. */
+export interface IcpApprovalSnapshot extends TrancheReading {
+  takenAt: string;
+  crmAudienceHash: string;
+  audienceHash: string;
+}
+
+export type TrancheRead = { ok: true; reading: TrancheReading } | { ok: false; reason: string };
+
+/** The CRM audience, the tranche and the criteria in one hash: any of them changing changes it. Pure. */
+export function icpAudienceHash(crmAudienceHash: string, trancheHash: string, criteriaHash: string): string {
+  return createHash("sha256").update(`${crmAudienceHash}\n${trancheHash}\n${criteriaHash}`).digest("hex");
+}
+
+export function snapshotOf(reading: TrancheReading, crmAudienceHash: string, now = new Date()): IcpApprovalSnapshot {
+  return { ...reading, takenAt: now.toISOString(), crmAudienceHash, audienceHash: icpAudienceHash(crmAudienceHash, reading.tranche.hash, reading.icp.criteriaHash) };
+}
+
+const str = (v: unknown, max = 200): string | null => (typeof v === "string" && v ? v.slice(0, max) : null);
+const count = (v: unknown): number | null => (typeof v === "number" && Number.isInteger(v) && v >= 0 ? v : null);
+const tally = (v: unknown): Record<string, number> => {
+  const out: Record<string, number> = {};
+  if (!v || typeof v !== "object" || Array.isArray(v)) return out;
+  for (const [k, n] of Object.entries(v as Record<string, unknown>).slice(0, 300)) if (count(n) !== null) out[k.slice(0, 40)] = n as number;
+  return out;
+};
+
+/** Checks the shape of a reading (from Prospecting or from the stored column). Null when it is not one. */
+export function parseReading(value: unknown, icpId?: string): TrancheReading | null {
+  if (!value || typeof value !== "object") return null;
+  const v = value as Record<string, unknown>;
+  const icp = v.icp as Record<string, unknown> | undefined;
+  const tranche = v.tranche as Record<string, unknown> | undefined;
+  if (!icp || !tranche || typeof icp !== "object" || typeof tranche !== "object") return null;
+  const id = str(icp.id, 64);
+  const criteriaHash = str(icp.criteriaHash, 64);
+  const hash = str(tranche.hash, 64);
+  const n = count(tranche.count);
+  if (!id || (icpId && id !== icpId) || !criteriaHash || !HASH.test(criteriaHash) || !hash || !HASH.test(hash) || n === null) return null;
+  const criteria = icp.criteria && typeof icp.criteria === "object" && !Array.isArray(icp.criteria) ? (icp.criteria as Record<string, unknown>) : {};
+  const samples = (Array.isArray(tranche.samples) ? tranche.samples : []).slice(0, 10).map((s) => {
+    const o = (s && typeof s === "object" ? s : {}) as Record<string, unknown>;
+    return { personName: str(o.personName), title: str(o.title), orgName: str(o.orgName), orgDomain: str(o.orgDomain), country: str(o.country, 2), basis: str(o.basis, 40) ?? "none", fit: typeof o.fit === "number" ? o.fit : null };
+  });
+  return {
+    icp: { id, name: str(icp.name) ?? id, scope: str(icp.scope, 140) ?? "own", status: str(icp.status, 20) ?? "unknown", criteria, criteriaHash },
+    tranche: { count: n, hash, byBasis: tally(tranche.byBasis), byCountry: tally(tranche.byCountry), clientsExcluded: count(tranche.clientsExcluded) ?? 0, samples },
+  };
+}
+
+/** The stored snapshot, or null when the column is empty or not one (an approval asked for before W1-21). */
+export function storedSnapshot(campaign: Pick<CampaignDraft, "icpId" | "icpSnapshot">): IcpApprovalSnapshot | null {
+  const raw = campaign.icpSnapshot;
+  const reading = parseReading(raw, campaign.icpId ?? undefined);
+  if (!reading || !raw) return null;
+  const crm = str(raw.crmAudienceHash, 64);
+  const audience = str(raw.audienceHash, 64);
+  if (!crm || !HASH.test(crm) || !audience || !HASH.test(audience)) return null;
+  return { ...reading, takenAt: str(raw.takenAt, 40) ?? "", crmAudienceHash: crm, audienceHash: audience };
+}
+
+/** Why the tranche or the criteria no longer match the approval, or null when they do. Pure. */
+export function trancheChange(stored: IcpApprovalSnapshot, now: TrancheReading): string | null {
+  if (now.icp.criteriaHash !== stored.icp.criteriaHash) return `The ICP criteria of ${stored.icp.name} changed since approval was asked for, so this is not what the approver saw. Ask for approval again (request-campaign-approval).`;
+  if (now.tranche.hash !== stored.tranche.hash) return `The tranche changed since approval was asked for (${stored.tranche.count} leads, now ${now.tranche.count}). Ask for approval again (request-campaign-approval).`;
+  return null;
+}
+
+export const NO_SNAPSHOT = "This campaign's approval has no tranche snapshot (it was asked for before tranche approvals). Ask for approval again (request-campaign-approval).";
+
+export function trancheUnreadable(reason: string): string {
+  const why = reason === "no_ack" ? "Prospecting did not answer" : reason === "icp_not_found" ? "Prospecting does not know this campaign's ICP" : "Prospecting could not be read";
+  return `${why}, so the tranche and the ICP criteria could not be checked. Nothing was approved or sent. Try again in a few minutes; if it keeps happening, check that Prospecting is installed.`;
+}
+
+type Ask = (companyId: string, icpId: string, timeoutMs?: number) => Promise<TrancheRead>;
+const clients = new WeakMap<object, Ask>();
+
+/** Subscribes to Prospecting's replies once per worker. Called from `setup`. */
+export function registerProspectingClient(ctx: Pick<PluginContext, "events">): Ask {
+  const pending = new Map<string, { companyId: string; icpId: string; resolve: (r: TrancheRead) => void }>();
+  const answer = (name: string, ok: boolean) =>
+    ctx.events.on(pluginEvent(PIB_PLUGINS.prospecting, name), async (event: PluginEvent) => {
+      const payload = (event.payload ?? {}) as Record<string, unknown>;
+      const requestId = typeof payload.requestId === "string" ? payload.requestId : "";
+      const entry = requestId ? pending.get(requestId) : undefined;
+      // A reply for another company never resolves a request.
+      if (!entry || entry.companyId !== event.companyId) return;
+      pending.delete(requestId);
+      if (!ok) return entry.resolve({ ok: false, reason: str(payload.reason, 300) ?? "failed" });
+      const reading = parseReading(payload.snapshot, entry.icpId);
+      entry.resolve(reading ? { ok: true, reading } : { ok: false, reason: "bad_reply" });
+    });
+  answer(PROSPECTING_ROUTE_EVENTS.trancheRead, true);
+  answer(PROSPECTING_ROUTE_EVENTS.trancheFailed, false);
+  const ask: Ask = (companyId, icpId, timeoutMs = PROSPECTING_WAIT_MS) =>
+    new Promise<TrancheRead>((resolve) => {
+      const requestId = randomUUID();
+      const timer = setTimeout(() => {
+        pending.delete(requestId);
+        resolve({ ok: false, reason: "no_ack" });
+      }, timeoutMs);
+      pending.set(requestId, { companyId, icpId, resolve: (r) => { clearTimeout(timer); resolve(r); } });
+      ctx.events.emit(PROSPECTING_ROUTE_EVENTS.trancheRequested, companyId, { icpId, requestId }).catch(() => {
+        if (!pending.delete(requestId)) return;
+        clearTimeout(timer);
+        resolve({ ok: false, reason: "emit_failed" });
+      });
+    });
+  clients.set(ctx.events, ask);
+  return ask;
+}
+
+/** The ICP criteria and accepted tranche now. Not registered (no setup) reads as a failure, never as empty. */
+export async function readTranche(ctx: Pick<PluginContext, "events">, companyId: string, icpId: string): Promise<TrancheRead> {
+  const ask = clients.get(ctx.events);
+  return ask ? ask(companyId, icpId) : { ok: false, reason: "not_registered" };
+}
+
+/**
+ * An ICP campaign's approval still stands: its snapshot is stored, Prospecting answers, and neither the tranche nor
+ * the criteria changed. Throws the reason otherwise. Used by the approve action and by the first launch.
+ */
+export async function assertTrancheUnchanged(ctx: Pick<PluginContext, "events">, companyId: string, campaign: Pick<CampaignDraft, "icpId" | "icpSnapshot">): Promise<IcpApprovalSnapshot> {
+  const stored = storedSnapshot(campaign);
+  if (!campaign.icpId || !stored) throw new CampaignError(NO_SNAPSHOT);
+  const read = await readTranche(ctx, companyId, campaign.icpId);
+  if (!read.ok) throw new CampaignError(trancheUnreadable(read.reason));
+  const change = trancheChange(stored, read.reading);
+  if (change) throw new CampaignError(change);
+  return stored;
+}
+
+/** Scraped or typed text on one markdown line: no line breaks, markup characters escaped. */
+export function plain(value: unknown, max = 160): string {
+  const text = typeof value === "string" ? value : value == null ? "" : String(value);
+  return text.replace(/[\u0000-\u001f\u007f]+/g, " ").replace(/\s+/g, " ").trim().slice(0, max).replace(/([\\`*_{}\[\]()<>#+!|~])/g, "\\$1");
+}
+
+const BASIS: Record<string, string> = { legitimate_interest: "fair business reason", consent_request: "consent request first", existing_customer: "existing customer", none: "no basis" };
+const breakdown = (t: Record<string, number>, label: (k: string) => string = (k) => k) =>
+  Object.entries(t).sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])).map(([k, n]) => `${plain(label(k), 40)} ${n}`).join(", ") || "none";
+const CRITERIA_LABELS: Array<[string, string]> = [
+  ["useCase", "Use case"], ["pain", "Pain"], ["decisionMaker", "Decision maker"], ["positive", "Fits"], ["negative", "Does not fit"], ["exampleClients", "Example clients"],
+  ["keywords", "Keywords"], ["markets", "Markets"], ["excludedCountries", "Countries left out"], ["sizeBands", "Size bands"],
+];
+
+/** The approval issue's tranche section (markdown). */
+export function trancheApprovalLines(s: IcpApprovalSnapshot): string[] {
+  const criteria = CRITERIA_LABELS.map(([key, label]) => {
+    const v = s.icp.criteria[key];
+    const text = Array.isArray(v) ? v.slice(0, 50).map((x) => plain(x, 120)).filter(Boolean).join("; ") : plain(v, 600);
+    return `  - ${label}: ${text || "(none)"}`;
+  });
+  const samples = s.tranche.samples.map((r, i) => {
+    const who = [plain(r.personName, 80) || "(no name)", plain(r.title, 80), [plain(r.orgName, 80), plain(r.orgDomain, 80)].filter(Boolean).join(" · ")].filter(Boolean).join(", ");
+    return `${i + 1}. ${who}. Country ${plain(r.country, 2) || "unknown"}, ${plain(BASIS[r.basis] ?? r.basis, 40)}, fit ${r.fit ?? "none"}`;
+  });
+  return [
+    "",
+    `**Tranche and ICP criteria.** Approving this also approves the ICP criteria below and this tranche of leads. If either changes before a person approves, the approval is refused and has to be asked for again.`,
+    "",
+    `- **ICP:** ${plain(s.icp.name, 200)} (\`${s.icp.id}\`, ${s.icp.scope === "own" ? "our own work" : `brand \`${plain(s.icp.scope, 140)}\``})`,
+    `- **ICP criteria hash:** \`${s.icp.criteriaHash}\``,
+    ...criteria,
+    `- **Tranche:** ${s.tranche.count} accepted lead${s.tranche.count === 1 ? "" : "s"}. Nothing goes to the CRM and nobody is enrolled before this approval.`,
+    `- **By basis:** ${breakdown(s.tranche.byBasis, (k) => BASIS[k] ?? k)}`,
+    `- **By country:** ${breakdown(s.tranche.byCountry)}`,
+    `- **Clients left out:** ${s.tranche.clientsExcluded}`,
+    `- **Tranche hash:** \`${s.tranche.hash}\``,
+    `- **Audience hash** (CRM audience, tranche and criteria): \`${s.audienceHash}\``,
+    "",
+    `**${samples.length} sample lead${samples.length === 1 ? "" : "s"}** (best fit first; addresses are on the Leads tab):`,
+    "",
+    ...samples,
+  ];
+}

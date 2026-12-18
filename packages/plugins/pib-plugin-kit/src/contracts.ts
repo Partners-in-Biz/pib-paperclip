@@ -52,6 +52,22 @@ export const CAMPAIGNS_ROUTE_EVENTS = {
   suppressionsRead: "suppressions.check.read",
 } as const;
 
+/**
+ * The plugins Prospecting answers on its request/reply route (W1-21): the other direction of the route above, same
+ * shape. Prospecting subscribes once per caller listed here and scopes every request by the host-set `event.companyId`.
+ */
+export const PROSPECTING_ROUTE_CALLERS: readonly string[] = Object.freeze([PIB_PLUGINS.campaigns]);
+
+/** Event names of the Prospecting request/reply route. Replies are emitted by Prospecting (`plugin.partnersinbiz.prospecting.<name>`). */
+export const PROSPECTING_ROUTE_EVENTS = {
+  /** Caller -> Prospecting: `{ requestId, icpId }`. The ICP criteria and the accepted tranche as they are now. */
+  trancheRequested: "tranche.snapshot.requested",
+  /** Prospecting -> caller: `{ requestId, snapshot }` (`TrancheSnapshot` in `plugin-prospecting/src/tranche.ts`). */
+  trancheRead: "tranche.snapshot.read",
+  /** Prospecting -> caller: `{ requestId, reason }` (`icp_not_found`, `invalid_input`, or a read error). */
+  trancheFailed: "tranche.snapshot.failed",
+} as const;
+
 /** Full event type for an event `name` emitted by `pluginKey`. */
 export function pluginEvent(pluginKey: string, name: string): `plugin.${string}` {
   return `plugin.${pluginKey}.${name}`;

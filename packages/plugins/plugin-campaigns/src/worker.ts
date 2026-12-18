@@ -149,6 +149,7 @@ import { installAskEffects, OUTREACH_LOOSEN_EFFECT, registerAskEffect, savePrefe
 import { changeOutreachRule, gateWarnReport, loosenEffect, outreachRulesView, reannounceLoosenings } from "./outreach-editor.js";
 import { assertIcpChannel, ICP_SAFE_ONLY, readIcpId, refusePoolPolicyParam, savePoolPolicyAction } from "./icp-campaign.js";
 import { registerProspectingRoute } from "./prospecting-route.js";
+import { assertTrancheUnchanged, icpAudienceHash, readTranche, registerProspectingClient, snapshotOf, storedSnapshot, trancheApprovalLines, trancheUnreadable } from "./tranche-approval.js";
 import { growthApproveExperiment, growthDecideChange, growthRejectExperiment, growthReviewLoad } from "./growth-review.js";
 import { identityChanged, listSenderIdentities, preflightCampaign, recordChannelConsent, removeSenderIdentity, setSenderIdentity, suppressPhone } from "./sender-tools.js";
 import { composeMessage, sendMessagingStep } from "./sms.js";
@@ -201,7 +202,7 @@ import { PLUGIN_ID } from "./namespace.js";
 import { campaignsGrowthStore, campaignsGrowthToolsHost } from "./growth-host.js";
 import { linkCampaignToExperiment, measureExperimentsJob } from "./growth-measure.js";
 import { weeklyReviewJob } from "./weekly-review.js";
-import { campaignMergeValues, findIcpDraft, suppressedEmails, suppressedDomainRows, enrolledContactIds, listCampaignChanges, enrollmentsWithFailedSend, eventCounts, eventDays, runningEnrollments } from "./db.js";
+import { campaignMergeValues, setIcpSnapshot, findIcpDraft, suppressedEmails, suppressedDomainRows, enrolledContactIds, listCampaignChanges, enrollmentsWithFailedSend, eventCounts, eventDays, runningEnrollments } from "./db.js";
 import { ownClientCounts } from "./client-summary.js";
 import { eventTotals, weeklySends } from "./series.js";
 import { knownCompanies, publishAllSetupStatus, rememberCompany, setupStatus } from "./setup-status.js";
@@ -264,6 +265,8 @@ const plugin = definePlugin({
       createDraft: (companyId, input) => createIcpDraft(ctx, companyId, input),
       suppressed: (companyId, emails, senderKey) => suppressedEmails(ctx, companyId, emails, senderKey),
     });
+    // The other direction (W1-21): the ICP criteria and accepted tranche a tranche approval shows and checks again.
+    registerProspectingClient(ctx);
     ctx.events.on(pluginEvent(PIB_PLUGINS.crm, CLIENT_LEADS_EVENTS.erased), async (event) => {
       try {
         await onClientLeadsErased(ctx, event);
@@ -817,7 +820,8 @@ async function campaignDetail(ctx: PluginContext, companyId: string, params: Rec
           customers,
           // The count was asked for and the CRM read failed: the bar says unknown, never 0 (S6).
           customersUnknown: countsCustomers && customers === null,
-          hash: fingerprint!.hash,
+          // An ICP campaign's hash also covers the tranche and criteria its approval showed (W1-21).
+          hash: detailHash(campaign, fingerprint!.hash),
         }
       : null,
     enrolled: {
@@ -1195,6 +1199,8 @@ export interface LaunchResult {
   audience: string;
   /** True when another launch got there first. */
   alreadyLaunched?: boolean;
+  /** An ICP campaign before a cold lane exists (W1-21): the approval approved the tranche and criteria; nobody enrolled. */
+  trancheApproved?: boolean;
   firstStepAt: string;
 }
 
@@ -1276,6 +1282,9 @@ async function launchCampaign(
     const now = audienceFingerprint(eligible.map((contact) => contact.id));
     if (now.hash !== campaign.approvalAudienceHash) throw new CampaignError(audienceChangedMessage(campaign.approvalAudienceCount, now.count));
   }
+  // An ICP campaign launches only with the tranche and criteria its approval showed (W1-21), whichever way it was
+  // approved: the button, or the issue marked done by hand. Prospecting not answering holds it (S6).
+  if (campaign.status === "draft" && campaign.approvalIssueId && isColdCampaign(campaign)) await assertTrancheUnchanged(ctx, companyId, campaign);
   const audience = audienceLine(campaign, eligible.length);
   const start = enrollmentStart(new Date(), campaign.startAt);
   if (!(await claimLaunch(ctx, campaign, campaign.status, options.approvedByUserId))) {
@@ -1329,6 +1338,9 @@ function launchSummary(result: LaunchResult): string {
 /** A person marked the approval done: launch now, or hand the approval back with the reason. */
 async function launchOnApproval(ctx: PluginContext, companyId: string, campaign: CampaignDraft, issueId: string, approvedByUserId: string | null): Promise<LaunchResult | null> {
   try {
+    // An ICP campaign in wave 1 (W1-21, B1): no cold lane, so the approval approves the tranche and the criteria and
+    // enrolls nobody. A changed tranche or criteria, or Prospecting not answering, hands the approval back (catch below).
+    if (campaign.status === "draft" && isColdCampaign(campaign) && !hasColdLane(campaign)) return await approveTranche(ctx, companyId, campaign, issueId, approvedByUserId);
     // A person approved it (the issue event, the sweep or Approve and launch); an unnamed one is the plugin acting on it.
     const actor: CampaignActor = approvedByUserId ? { kind: "user", id: approvedByUserId } : { kind: "auto" };
     const result = await launchCampaign(ctx, companyId, campaign, { approvedByUserId, actor });
@@ -1350,6 +1362,23 @@ async function launchOnApproval(ctx: PluginContext, companyId: string, campaign:
     }
     return null;
   }
+}
+
+/**
+ * Records a tranche approval on the snapshot (who, when, which approval issue). Promotion into the CRM (W1-22) reads
+ * it. Idempotent: the catch-up job finds the done issue again and does nothing.
+ */
+async function approveTranche(ctx: PluginContext, companyId: string, campaign: CampaignDraft, issueId: string, approvedByUserId: string | null): Promise<LaunchResult> {
+  const base = { campaignId: campaign.id, status: campaign.status, enrolled: 0, skippedSuppressed: 0, skippedRunning: 0, audience: "the approved tranche", firstStepAt: "", trancheApproved: true };
+  const raw = campaign.icpSnapshot ?? {};
+  if (raw.approvedAt && raw.approvalIssueId === issueId) return { ...base, alreadyLaunched: true };
+  if (!approvedByUserId) throw new CampaignError("A person approves a tranche: open the campaign and click Approve, or mark this issue done yourself.");
+  const snapshot = await assertTrancheUnchanged(ctx, companyId, campaign);
+  await setIcpSnapshot(ctx, campaign.id, { ...snapshot, approvedAt: new Date().toISOString(), approvedByUserId, approvalIssueId: issueId });
+  await setLaunchError(ctx, campaign.id, null);
+  await logCampaignActivity(ctx, { companyId, actor: { kind: "user", id: approvedByUserId }, action: "approve-tranche", summary: "approved the tranche and ICP criteria of", campaign, details: { approvalIssueId: issueId, tranche: snapshot.tranche.count, criteriaHash: snapshot.icp.criteriaHash, audienceHash: snapshot.audienceHash } });
+  await commentOn(ctx, companyId, issueId, `Approved: the copy, the tranche of ${snapshot.tranche.count} lead${snapshot.tranche.count === 1 ? "" : "s"} and the ICP criteria (hash \`${snapshot.icp.criteriaHash}\`). Nobody was enrolled and nothing was sent: a campaign built from an ICP enrolls nobody until there is a cold sending lane.`);
+  return base;
 }
 
 const APPROVAL_PATHS: ApprovalPaths = { launchOnApproval, onApprovalRefused };
@@ -1790,6 +1819,25 @@ function leftOutPeople(audience: LaunchAudience): Array<{ contactId: string; nam
 /** Launch and approval refuse an icp campaign whose rules could not be read (S6). */
 const RULES_UNREADABLE_MESSAGE = "The email rules, the gate setting or the do-not-email list could not be read just now, so this cold campaign reaches nobody and is held. Nothing was sent. Try again in a few minutes.";
 
+function withoutEmptyAudience<T extends { ok: boolean; errors: Array<{ code: string }> }>(preflight: T): T {
+  const errors = preflight.errors.filter((finding) => finding.code !== "empty-audience");
+  return { ...preflight, errors, ok: errors.length === 0 };
+}
+
+/** The tranche snapshot an ICP campaign's approval is asked for with; refuses an unreadable or empty tranche. */
+async function trancheForApproval(ctx: PluginContext, companyId: string, icpId: string, crmAudienceHash: string) {
+  const read = await readTranche(ctx, companyId, icpId);
+  if (!read.ok) throw new CampaignError(trancheUnreadable(read.reason));
+  if (read.reading.tranche.count === 0) throw new CampaignError("No tranche to approve: accept leads on the campaign's Leads tab first, then ask for approval. The first approval approves the copy, the tranche and the ICP criteria together.");
+  return snapshotOf(read.reading, crmAudienceHash);
+}
+
+/** The audience hash the page shows and Approve sends back: for an ICP campaign it covers its approval's snapshot too. */
+function detailHash(campaign: CampaignDraft, crmHash: string): string {
+  const stored = isColdCampaign(campaign) ? storedSnapshot(campaign) : null;
+  return stored ? icpAudienceHash(crmHash, stored.tranche.hash, stored.icp.criteriaHash) : crmHash;
+}
+
 async function requestApproval(ctx: PluginContext, companyId: string, params: Record<string, unknown>, actor: CampaignActor | null) {
   const campaign = await requireCampaign(ctx, companyId, requiredString(params, "campaignId"));
   assertCanRequestApproval(campaign.status);
@@ -1801,7 +1849,10 @@ async function requestApproval(ctx: PluginContext, companyId: string, params: Re
   const steps = await listSteps(ctx, campaign.id);
   if (steps.length === 0) throw new CampaignError("Add at least one step (add-campaign-step) before asking for approval.");
   // The checks first: a client's campaign without its own sender, a channel that is not set up or a broken link never reaches an approver.
-  const preflight = await gatherPreflight(ctx, companyId, campaign, steps, { network: true });
+  const gathered = await gatherPreflight(ctx, companyId, campaign, steps, { network: true });
+  // An ICP campaign's people are its tranche until promotion (W1-21, W1-22): an empty CRM audience is not an error here;
+  // the tranche read below refuses an empty tranche.
+  const preflight = isColdCampaign(campaign) ? withoutEmptyAudience(gathered) : gathered;
   if (!preflight.ok) {
     throw new CampaignError(`Fix these before asking for approval (preflight-campaign shows them again):\n${preflight.errors.map((finding) => `- ${finding.message}${finding.fix ? ` (${finding.fix})` : ""}`).join("\n")}`);
   }
@@ -1809,6 +1860,9 @@ async function requestApproval(ctx: PluginContext, companyId: string, params: Re
   const resolved = await launchAudience(ctx, companyId, campaign, steps, [], setup.config.defaultCountry);
   if (resolved.rulesUnreadable) throw new CampaignError(RULES_UNREADABLE_MESSAGE);
   const { contacts, eligible, suppressedCount, notReachable, reach, agentRecorded } = resolved;
+  const fingerprint = audienceFingerprint(eligible.map((contact) => contact.id));
+  // An ICP campaign's approval also approves its accepted tranche and the ICP criteria (W1-21): read them now.
+  const icpSnapshot = isColdCampaign(campaign) ? await trancheForApproval(ctx, companyId, campaign.icpId!, fingerprint.hash) : null;
   const audience = audienceLine(campaign, contacts.length);
   const start = campaign.startAt && Date.parse(campaign.startAt) > Date.now() ? `on ${campaign.startAt.slice(0, 10)}` : "as soon as it is approved";
   const preview = steps
@@ -1841,6 +1895,8 @@ async function requestApproval(ctx: PluginContext, companyId: string, params: Re
       : `Mark this issue **done** to approve campaign **${campaign.name}**, or click **Approve and launch** on the campaign: it then launches by itself. Cancel the issue to refuse it (its agent gets a task to revise it).`,
     "",
     `See every email, who gets it and when on the Campaigns page: [${campaign.name}](${await campaignPageLink(ctx, companyId, campaign)}).`,
+    // The tranche and criteria come first: a long body is cut at 3,000 characters and they must stay in view (W1-21).
+    ...(icpSnapshot ? trancheApprovalLines(icpSnapshot) : []),
     "",
     `- **Audience:** ${audience}${suppressedCount ? `. ${suppressedCount} unsubscribed or bounced address${suppressedCount === 1 ? " is" : "es are"} left out, so ${eligible.length} get it` : ""}${notReachable ? `. ${notReachable} ha${notReachable === 1 ? "s" : "ve"} no mobile number or no opt-in on record and ${notReachable === 1 ? "is" : "are"} left out` : ""}.`,
     ...gateApprovalLines(resolved),
@@ -1854,6 +1910,7 @@ async function requestApproval(ctx: PluginContext, companyId: string, params: Re
     `- **Starts:** ${start}.`,
     "- **Rules:** every email says who we are, why they get it, and how to opt out (reply STOP, or the unsubscribe link). Opt-outs are honoured automatically (POPIA).",
     ...(preflight.warnings.length ? ["", "**Check before approving:**", ...preflightLines({ ...preflight, errors: [] })] : []),
+    "",
     "",
     preview,
     ...(samples.length ? ["", "**Filled in for one person** (each person gets their own value of the campaign's own fields):", "", ...samples] : []),
@@ -1870,20 +1927,23 @@ async function requestApproval(ctx: PluginContext, companyId: string, params: Re
     capLongDescription: true,
     actorUserId: campaign.ownerUserId,
     reviewerBrief: (route) =>
-      `${launchReviewBrief(campaign, route.approverUserId)}\nGive the verdict with the tool \`review-campaign-approval\` (campaignId \`${campaign.id}\`, verdict pass or changes, your note): it comments and reassigns for you.`,
+      `${launchReviewBrief(campaign, route.approverUserId, Boolean(icpSnapshot))}\nGive the verdict with the tool \`review-campaign-approval\` (campaignId \`${campaign.id}\`, verdict pass or changes, your note): it comments and reassigns for you.`,
     wakeReason: "Review a campaign launch before a person approves it",
   });
   campaign.approvalIssueId = approval.id;
   await saveCampaign(ctx, campaign);
   await setLaunchError(ctx, campaign.id, null);
   // Who this approval is for: a launch compares against it, so someone added to the audience meanwhile is noticed.
-  await setApprovalAudience(ctx, campaign.id, audienceFingerprint(eligible.map((contact) => contact.id)));
-  await logCampaignActivity(ctx, { companyId, actor, action: "request-approval", summary: "asked for approval of", campaign, details: { approvalIssueId: approval.id, willGet: eligible.length } });
+  await setApprovalAudience(ctx, campaign.id, fingerprint);
+  // The tranche and criteria this approval showed: approving or launching compares against them (W1-21).
+  if (icpSnapshot) await setIcpSnapshot(ctx, campaign.id, icpSnapshot as unknown as Record<string, unknown>);
+  await logCampaignActivity(ctx, { companyId, actor, action: "request-approval", summary: "asked for approval of", campaign, details: { approvalIssueId: approval.id, willGet: eligible.length, ...(icpSnapshot ? { tranche: icpSnapshot.tranche.count, criteriaHash: icpSnapshot.icp.criteriaHash, audienceHash: icpSnapshot.audienceHash } : {}) } });
   return {
     campaignId: campaign.id,
     approvalIssueId: approval.id,
     audience,
     willGet: eligible.length,
+    ...(icpSnapshot ? { tranche: icpSnapshot.tranche.count, audienceHash: icpSnapshot.audienceHash } : {}),
     leftOut: suppressedCount,
     routedTo: approval.assignedTo === "reviewer" ? "reviewer" : approval.assignedTo === "person" ? "approver" : approval.assignedTo === "operator" ? "operator" : "unassigned",
     warnings: preflight.warnings.map((finding) => finding.message),
@@ -1899,7 +1959,7 @@ export async function campaignPageLink(ctx: PluginContext, companyId: string, ca
 }
 
 /** What the Reviewer checks on a campaign launch. */
-export function launchReviewBrief(campaign: Pick<CampaignDraft, "name" | "delivery" | "audienceMode" | "audienceTags" | "clientName" | "clientRef">, approverUserId: string | null): string {
+export function launchReviewBrief(campaign: Pick<CampaignDraft, "name" | "delivery" | "audienceMode" | "audienceTags" | "clientName" | "clientRef">, approverUserId: string | null, tranche = false): string {
   const audience = campaign.audienceMode === "tags"
     ? `contacts tagged ${campaign.audienceTags.length ? campaign.audienceTags.map((tag) => `\`${tag}\``).join(", ") : "(no tags: all contacts)"}`
     : campaign.audienceMode === "client_contact"
@@ -1917,6 +1977,7 @@ export function launchReviewBrief(campaign: Pick<CampaignDraft, "name" | "delive
       "Sender: the 'Sent as' line is who the recipient sees (a client's campaign goes out as the client, never from PiB's own Gmail or number), and the reply-to is right.",
       "Texts: an SMS or WhatsApp step only reaches people with a recorded opt-in; check the wording makes sense in a few characters and says who we are.",
       "Compliance (POPIA): says who we are, why they get it, and how to opt out (reply STOP or unsubscribe); makes no claims we cannot back up.",
+      ...(tranche ? ["Tranche and ICP criteria: the criteria say who we mean, the sample leads fit them, no sample is a client or a sole trader without a basis, and the country and basis breakdown has no surprise. Approving approves the criteria too."] : []),
     ],
     handTo: approverUserId ? { userId: approverUserId, label: `the approver (user \`${approverUserId}\`)` } : { label: "a board member (unassign the agent so the board sees it)" },
   });

@@ -693,6 +693,14 @@ export async function setApprovalAudience(ctx: PluginContext, campaignId: string
   );
 }
 
+/** The ICP criteria and tranche an ICP campaign's approval was asked for with (W1-21, `tranche-approval.ts`). */
+export async function setIcpSnapshot(ctx: PluginContext, campaignId: string, snapshot: Record<string, unknown> | null): Promise<void> {
+  await ctx.db.execute(
+    `UPDATE ${table(ctx, "campaigns")} SET icp_snapshot = $2::jsonb, updated_at = now() WHERE id = $1`,
+    [campaignId, snapshot ? JSON.stringify(snapshot) : null],
+  );
+}
+
 /** Records where the client said yes to this copy and who recorded it; null `ref` clears it. */
 export async function setClientYes(ctx: PluginContext, campaignId: string, yes: { ref: string; by: string } | null): Promise<void> {
   await ctx.db.execute(
@@ -714,7 +722,7 @@ export async function approvedDrafts(ctx: PluginContext, limit = 50): Promise<Ar
   const rows = await ctx.db.query<ApprovalIssueRow>(
     `SELECT c.${CAMPAIGN_COLUMNS.split(", ").join(", c.")}, i.status AS issue_status, i.assignee_agent_id AS issue_agent_id, i.assignee_user_id AS issue_user_id
        FROM ${table(ctx, "campaigns")} c JOIN public.issues i ON i.id::text = c.approval_issue_id
-      WHERE c.status = 'draft' AND i.status = 'done'
+      WHERE c.status = 'draft' AND i.status = 'done' AND (c.icp_snapshot->>'approvedAt') IS NULL
       ORDER BY c.updated_at
       LIMIT ${Math.max(1, Math.min(limit, 200))}`,
   );

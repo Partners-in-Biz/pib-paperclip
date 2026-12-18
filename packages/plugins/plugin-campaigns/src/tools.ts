@@ -303,7 +303,7 @@ export const CAMPAIGN_TOOLS: PluginToolDeclaration[] = [
     name: "request-campaign-approval",
     displayName: "Request campaign approval",
     description:
-      "Open the launch approval: the audience with its count ('All contacts (N)' when there are no tags), delivery, start and every step. It goes to the Reviewer first when there is one, else the approver. Once a person marks it done the campaign launches by itself.",
+      "Open the launch approval: the audience with its count ('All contacts (N)' when there are no tags), delivery, start and every step. It goes to the Reviewer first when there is one, else the approver. Once a person marks it done the campaign launches by itself. A campaign built from an ICP also shows the ICP criteria and the accepted tranche (accept leads on the Leads tab first); approving approves both and enrolls nobody yet, and a change to either before a person approves refuses it.",
     parametersSchema: schema(["campaignId"], { campaignId }),
   },
   {
