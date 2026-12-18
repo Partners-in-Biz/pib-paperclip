@@ -40,7 +40,7 @@ d("outreach loosening card (Postgres)", () => {
     return w;
   }
   const send = (w: Hybrid, payload: Record<string, unknown>, companyId = A) => w.fire(EVENT, { companyId, payload: payload as never });
-  const rows = async (w: Hybrid) => (await w.client.query(`SELECT * FROM ${NAMESPACE}.asks WHERE company_id = $1 ORDER BY asked_at, id`, [A])).rows as Array<Record<string, any>>;
+  const rows = async (w: Hybrid) => (await w.client.query(`SELECT * FROM ${NAMESPACE}.asks WHERE company_id = $1 ORDER BY asked_at, id`, [A])).rows as Array<Record<string, unknown>>;
   const cards = (w: Hybrid) => [...w.issues.values()].filter((i) => i.originId === loosenOriginId(AUDIT));
 
   it("one decision card for the owner with the internal effect; re-sends and concurrent sends add none", async () => {

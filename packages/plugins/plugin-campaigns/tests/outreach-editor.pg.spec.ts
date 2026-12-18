@@ -87,7 +87,7 @@ describe.skipIf(!available)("rules editor and warn report (postgres)", () => {
   const act = <T = Record<string, unknown>>(key: string, params: Record<string, unknown>, actor: Record<string, unknown>, companyId = A) =>
     harness.performAction<T>(key, params, { companyId, actor } as never);
   const rules = async (companyId = A) => (await q(`SELECT country, regime FROM ${N}.outreach_rules WHERE company_id = $1 ORDER BY country`, [companyId])).rows;
-  const audit = async (companyId = A) => (await q(`SELECT id, actor, direction, status, ask_ref, change FROM ${N}.outreach_audit WHERE company_id = $1 ORDER BY at, id`, [companyId])).rows as Array<Record<string, any>>;
+  const audit = async (companyId = A) => (await q(`SELECT id, actor, direction, status, ask_ref, change FROM ${N}.outreach_audit WHERE company_id = $1 ORDER BY at, id`, [companyId])).rows as Array<Record<string, unknown>>;
   const loosenEvents = () => emit.mock.calls.filter((call) => call[0] === OUTREACH_LOOSEN_EVENT).map((call) => ({ companyId: call[1] as string, payload: call[2] }));
   const answer = async (auditId: string, text: string, by = OWNER, companyId = A) => {
     emit.mockClear();
@@ -169,6 +169,20 @@ describe.skipIf(!available)("rules editor and warn report (postgres)", () => {
     await q(`INSERT INTO ${N}.outreach_rules (company_id, country, regime, updated_by) VALUES ($1, 'IT', 'corporate_only', 'someone') ON CONFLICT (company_id, country) DO UPDATE SET regime = 'corporate_only'`, [A]);
     expect(await answer(it2.auditId, "yes")).toMatchObject({ status: "refused", detail: expect.stringMatching(/changed after this was asked/) });
     expect((await audit()).find((r) => r.id === it2.auditId)).toMatchObject({ status: "stale" });
+  });
+
+  it("a role that cannot be read refuses the owner too (fail closed), on the change and on the answer", async () => {
+    const opened = await act<{ auditId: string }>("campaigns.outreach-rules-change", { country: "ZA", regime: "opt_out" }, ACTORS.owner);
+    const members = harness.ctx.access.members;
+    const list = members.list;
+    members.list = async () => { throw new Error("members down"); };
+    try {
+      await expect(act("campaigns.outreach-rules-change", { country: "GB", regime: "consent_required" }, ACTORS.owner)).rejects.toThrow(/verify/i);
+      expect(await answer(opened.auditId, "yes")).toMatchObject({ status: "refused" });
+    } finally {
+      members.list = list;
+    }
+    expect(await rules()).toEqual([]);
   });
 
   it("DE, AT and CH cannot be opened", async () => {
