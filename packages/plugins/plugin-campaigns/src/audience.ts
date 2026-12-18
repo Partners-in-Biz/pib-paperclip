@@ -8,10 +8,18 @@
  *   step is a text only when they have a mobile number, an opt-in on record for
  *   this sender and channel, and are not on the sender's do-not-contact list. A
  *   later step on another channel is skipped for a contact it cannot reach.
+ * - The email gate (W1-07, `emailBasisGate`): `off` is the answer above, exactly. `warn` keeps the same people and
+ *   counts who the basis verdict (W1-06) would leave out. `enforce` leaves them out. Applied to an email-first campaign.
+ * - An icp (cold) campaign: clients are out (W1-23), an address on ANY sender's list is out (B3), and a failed read of
+ *   the client check, the gate, the suppressions or the rules leaves everyone out with reason `rules_unreadable`, its
+ *   counts null (unknown, never 0) (S6). Launch and approval refuse it while it lasts.
  */
 import type { PluginContext } from "@paperclipai/plugin-sdk";
-import { agentRecordedConsents, audienceContacts, blockedAddresses, consentedAddresses, crmContactsByIds, suppressedEmails, type AudienceContact } from "./db.js";
-import { clientExcludedIds } from "./client-exclusion.js";
+import { agentRecordedConsents, audienceContacts, blockedAddresses, consentedAddresses, crmContactsByIds, suppressedEmails, suppressedEmailsAnySender, type AudienceContact } from "./db.js";
+import { clientExcludedIds, isColdCampaign } from "./client-exclusion.js";
+import type { LeftOutReason, ReasonCounts } from "./left-out.js";
+import { basisVerdicts } from "./outreach-rules.js";
+import { readEmailBasisGate, type EmailBasisGate } from "./preferences.js";
 import { campaignPhone, isMessagingChannel, type Channel, type MessagingChannel } from "./channels.js";
 import { campaignAddress, campaignSenderKey, stepChannel, type CampaignDraft, type CampaignStepDraft } from "./domain.js";
 
@@ -33,17 +41,26 @@ export interface AudienceReach {
   whatsapp: number;
 }
 
+export interface LeftOutPerson {
+  contactId: string;
+  name: string;
+  email: string | null;
+  reason: LeftOutReason;
+  /** `warn` only: the gate would leave them out, but they still get it. */
+  warnOnly: boolean;
+}
+
 export interface LaunchAudience {
-  /** Everyone who matches the audience now. */
+  /** Everyone who matches the audience now (clients taken out). On `rulesUnreadable`, everyone who matches. */
   contacts: AudienceContact[];
   /** Who a launch enrolls. */
   eligible: AudienceContact[];
-  /** Left out because they opted out (or, for a text, are blocked). */
-  suppressedCount: number;
-  /** Left out of a text campaign: no mobile number, or no opt-in on record. */
-  notReachable: number;
-  /** Left out with reason `client` (W1-23): a cold (icp_id) campaign, or an `outbound:*` contact, never reaches a client. */
-  clientExcluded: number;
+  /** Left out because they opted out (or, for a text, are blocked). Null when a read failed (unknown). */
+  suppressedCount: number | null;
+  /** Left out of a text campaign: no mobile number, or no opt-in on record. Null when unknown. */
+  notReachable: number | null;
+  /** Left out with reason `client` (W1-23): a cold (icp_id) campaign, or an `outbound:*` contact, never reaches a client. Null when unknown. */
+  clientExcluded: number | null;
   reach: AudienceReach;
   /**
    * Of the contacts counted in `reach`, how many have their opt-in recorded by an agent
@@ -51,7 +68,20 @@ export interface LaunchAudience {
    * approver sees it: an agent's typed evidence is the weakest proof of consent.
    */
   agentRecorded: Record<MessagingChannel, number>;
+  /** The email gate this answer used. Null when it could not be read (icp campaign: everyone is out). */
+  gate: EmailBasisGate | null;
+  /** Left out, per reason (the gate's reasons only under `enforce`). Null when a read failed: unknown, never 0 (S6). */
+  reasons: ReasonCounts | null;
+  /** `warn`: how many the gate would leave out, per reason; they still get it. Null when the rules could not be read. */
+  gateWarnings: ReasonCounts | null;
+  /** Each person left out (or, under `warn`, flagged), with the reason. Empty when the reads failed. */
+  leftOut: LeftOutPerson[];
+  /** An icp campaign whose rules, gate, client check or suppressions could not be read: nobody is eligible. */
+  rulesUnreadable: boolean;
 }
+
+/** A read the email gate needs failed; the audience fails closed. */
+class GateReadError extends Error {}
 
 export async function launchAudience(
   ctx: PluginContext,
@@ -62,17 +92,64 @@ export async function launchAudience(
   defaultCountry = "+27",
 ): Promise<LaunchAudience> {
   const matched: AudienceContact[] = contactIds.length > 0 ? await crmContactsByIds(ctx, companyId, contactIds) : await audienceContacts(ctx, companyId, campaign);
+  const cold = isColdCampaign(campaign);
+  try {
+    return await resolveAudience(ctx, companyId, campaign, steps, matched, cold, defaultCountry);
+  } catch (error) {
+    // An icp campaign fails closed on any read (S6); a manual one keeps today's behaviour (the error reaches the caller),
+    // except a failed rules read under `enforce`, which also leaves everyone out.
+    if (!cold && !(error instanceof GateReadError)) throw error;
+    ctx.logger.warn("Email gate: a read failed, so nobody in the audience is eligible", { companyId, campaignId: campaign.id, error: error instanceof Error ? error.message : String(error) });
+    return {
+      contacts: matched,
+      eligible: [],
+      suppressedCount: null,
+      notReachable: null,
+      clientExcluded: null,
+      reach: { email: 0, sms: 0, whatsapp: 0 },
+      agentRecorded: { sms: 0, whatsapp: 0 },
+      gate: null,
+      reasons: null,
+      gateWarnings: null,
+      leftOut: [],
+      rulesUnreadable: true,
+    };
+  }
+}
+
+async function resolveAudience(
+  ctx: PluginContext,
+  companyId: string,
+  campaign: CampaignDraft,
+  steps: CampaignStepDraft[],
+  matched: AudienceContact[],
+  cold: boolean,
+  defaultCountry: string,
+): Promise<LaunchAudience> {
+  const leftOut: LeftOutPerson[] = [];
+  const out = (contact: AudienceContact, reason: LeftOutReason, warnOnly = false) =>
+    leftOut.push({ contactId: contact.id, name: contact.name, email: campaignAddress(contact.emails) ?? null, reason, warnOnly });
   // Clients are out before anything is counted; a failed CRM read fails the launch (fail closed).
   const clients = await clientExcludedIds(ctx, companyId, campaign, matched);
+  for (const contact of matched) if (clients.has(contact.id)) out(contact, "client");
   const contacts = clients.size === 0 ? matched : matched.filter((contact) => !clients.has(contact.id));
+  // icp: a failed read throws (fail closed); manual: a failed read is `off`, today's answer.
+  const gate = cold ? await readEmailBasisGate(ctx, companyId, { strict: true }) : await readEmailBasisGate(ctx, companyId).catch(() => "off" as const);
   const senderKey = campaignSenderKey(campaign);
-  const suppressed = await suppressedEmails(ctx, companyId, contacts.map((contact) => campaignAddress(contact.emails) ?? "").filter(Boolean), senderKey);
+  const addresses = contacts.map((contact) => campaignAddress(contact.emails) ?? "").filter(Boolean);
+  // icp (B3): an opt-out under any sender, a CRM opt-out or an erasure; a CRM contact tagged `unsubscribed` too.
+  const suppressed = cold ? await suppressedEmailsAnySender(ctx, companyId, addresses) : await suppressedEmails(ctx, companyId, addresses, senderKey);
+  const optedOut = (contact: AudienceContact): boolean => {
+    const address = campaignAddress(contact.emails);
+    if (address && suppressed.has(address)) return true;
+    return cold && contact.tags.some((tag) => tag.trim().toLowerCase() === "unsubscribed");
+  };
   const phones = new Map<string, string>();
   for (const contact of contacts) {
     const phone = campaignPhone(contact.phones, defaultCountry);
     if (phone) phones.set(contact.id, phone);
   }
-  const reach: AudienceReach = { email: contacts.filter((contact) => { const a = campaignAddress(contact.emails); return Boolean(a) && !suppressed.has(a!); }).length, sms: 0, whatsapp: 0 };
+  const reach: AudienceReach = { email: contacts.filter((contact) => Boolean(campaignAddress(contact.emails)) && !optedOut(contact)).length, sms: 0, whatsapp: 0 };
   const textOk: Record<MessagingChannel, Set<string>> = { sms: new Set(), whatsapp: new Set() };
   const agentRecorded: Record<MessagingChannel, number> = { sms: 0, whatsapp: 0 };
   for (const channel of channelsUsed(steps)) {
@@ -89,19 +166,58 @@ export async function launchAudience(
   }
   const first = firstChannel(steps);
   let eligible: AudienceContact[];
-  let suppressedCount: number;
-  let notReachable = 0;
+  let gateWarnings: ReasonCounts | null = {};
   if (isMessagingChannel(first)) {
     eligible = contacts.filter((contact) => textOk[first].has(contact.id));
     const blocked = await blockedAddresses(ctx, companyId, first, [...phones.values()], senderKey);
-    suppressedCount = contacts.filter((contact) => { const phone = phones.get(contact.id); return Boolean(phone) && blocked.has(phone!); }).length;
-    notReachable = contacts.length - eligible.length - suppressedCount;
+    for (const contact of contacts) {
+      if (textOk[first].has(contact.id)) continue;
+      const phone = phones.get(contact.id);
+      out(contact, phone && blocked.has(phone) ? "suppressed" : "not_reachable");
+    }
   } else {
-    eligible = contacts.filter((contact) => {
-      const address = campaignAddress(contact.emails);
-      return !address || !suppressed.has(address);
-    });
-    suppressedCount = contacts.length - eligible.length;
+    const notSuppressed: AudienceContact[] = [];
+    for (const contact of contacts) {
+      if (optedOut(contact)) out(contact, "suppressed");
+      else notSuppressed.push(contact);
+    }
+    eligible = notSuppressed;
+    if (gate !== "off" && notSuppressed.length > 0) {
+      const verdicts = await basisVerdicts(ctx, companyId, notSuppressed.map((contact) => contact.id), senderKey).catch((error: unknown) => {
+        // `enforce` (or any icp campaign) cannot go on without the rules; `warn` keeps the set and shows the counts as unknown.
+        if (gate === "enforce" || cold) throw new GateReadError(error instanceof Error ? error.message : String(error));
+        return null;
+      });
+      if (!verdicts) gateWarnings = null;
+      else {
+        const warnOnly = gate === "warn";
+        const failing = new Set<string>();
+        for (const contact of notSuppressed) {
+          const verdict = verdicts.get(contact.id);
+          if (verdict?.allowed) continue;
+          const reason = verdict?.reason ?? "no_basis";
+          failing.add(contact.id);
+          out(contact, reason, warnOnly);
+          if (warnOnly) gateWarnings![reason] = (gateWarnings![reason] ?? 0) + 1;
+        }
+        if (!warnOnly) eligible = notSuppressed.filter((contact) => !failing.has(contact.id));
+      }
+    }
   }
-  return { contacts, eligible, suppressedCount, notReachable, clientExcluded: matched.length - contacts.length, reach, agentRecorded };
+  const reasons: ReasonCounts = {};
+  for (const person of leftOut) if (!person.warnOnly) reasons[person.reason] = (reasons[person.reason] ?? 0) + 1;
+  return {
+    contacts,
+    eligible,
+    suppressedCount: reasons.suppressed ?? 0,
+    notReachable: reasons.not_reachable ?? 0,
+    clientExcluded: reasons.client ?? 0,
+    reach,
+    agentRecorded,
+    gate,
+    reasons,
+    gateWarnings,
+    leftOut,
+    rulesUnreadable: false,
+  };
 }

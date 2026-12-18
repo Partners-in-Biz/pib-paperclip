@@ -1,12 +1,14 @@
 import { describe, expect, it } from "vitest";
 import { createTestHarness } from "@paperclipai/plugin-sdk/testing";
 import manifest from "../src/manifest.js";
-import { campaignsPreferences, preferencesLoad, preferencesSave, readCampaignPreferences } from "../src/preferences.js";
+import { campaignsPreferences, preferencesLoad, preferencesSave, readCampaignPreferences, readEmailBasisGate } from "../src/preferences.js";
 import { clearMessagingCache, messagingSetup } from "../src/messaging.js";
 
 const PAR = "co-par";
 /** Q6 defaults for the automatic pause (PAR-9249), in hundredths of a percent. */
 const AUTO_PAUSE = { autoPauseMinSends: 50, autoPauseHardBounceBp: 500, autoPauseComplaintBp: 30, autoPauseOptOutBp: 200 };
+/** W1-07: one default, `off`, everywhere. */
+const GATE = { emailBasisGate: "off" };
 const CLIENT = "co-client";
 const member = (companyId: string, principalId: string, membershipRole: string) =>
   ({ id: `${companyId}:${principalId}`, companyId, principalType: "user", principalId, status: "active", membershipRole, grants: [] }) as never;
@@ -18,7 +20,7 @@ function boot(config: Record<string, unknown> = {}, capabilities = manifest.capa
       { id: PAR, name: "Partners in Biz", issuePrefix: "PAR" } as never,
       { id: CLIENT, name: "Acme Plumbing", issuePrefix: "ACM" } as never,
     ],
-    accessMembers: [member(PAR, "u-owner", "owner"), member(CLIENT, "u-owner", "owner"), member(CLIENT, "u-viewer", "viewer")],
+    accessMembers: [member(PAR, "u-owner", "owner"), member(CLIENT, "u-owner", "owner"), member(CLIENT, "u-viewer", "viewer"), member(CLIENT, "u-admin", "admin")],
   });
   return harness.ctx;
 }
@@ -28,22 +30,22 @@ describe("campaigns preferences", () => {
     clearMessagingCache();
     const ctx = boot();
     const values = await readCampaignPreferences(ctx, CLIENT);
-    expect(values).toEqual({ timezone: "Africa/Johannesburg", defaultFromName: "Acme Plumbing", ownBrands: "", ...AUTO_PAUSE });
+    expect(values).toEqual({ timezone: "Africa/Johannesburg", defaultFromName: "Acme Plumbing", ownBrands: "", ...AUTO_PAUSE, ...GATE });
     expect(JSON.stringify(values)).not.toMatch(/PiB|Partners in Biz/);
     expect((await preferencesLoad(ctx, CLIENT)).fields.map((f) => JSON.stringify(f)).join()).not.toMatch(/PiB|Partners in Biz/);
   });
 
   it("falls back to an explicitly saved host setting, and a saved preference wins over it", async () => {
     const ctx = boot({ timezone: "Africa/Cairo", defaultFromName: "Acme Heating" });
-    expect(await readCampaignPreferences(ctx, CLIENT)).toEqual({ timezone: "Africa/Cairo", defaultFromName: "Acme Heating", ownBrands: "", ...AUTO_PAUSE });
+    expect(await readCampaignPreferences(ctx, CLIENT)).toEqual({ timezone: "Africa/Cairo", defaultFromName: "Acme Heating", ownBrands: "", ...AUTO_PAUSE, ...GATE });
     const saved = await preferencesSave(ctx, { companyId: CLIENT, actor: { type: "user", userId: "u-owner" } }, { defaultFromName: "Acme Plumbing Co" });
     expect(saved.ok).toBe(true);
-    expect(await readCampaignPreferences(ctx, CLIENT)).toEqual({ timezone: "Africa/Cairo", defaultFromName: "Acme Plumbing Co", ownBrands: "", ...AUTO_PAUSE });
+    expect(await readCampaignPreferences(ctx, CLIENT)).toEqual({ timezone: "Africa/Cairo", defaultFromName: "Acme Plumbing Co", ownBrands: "", ...AUTO_PAUSE, ...GATE });
   });
 
   it("keeps PAR's old values: the pinned sender name, and its saved timezone", async () => {
-    expect(await readCampaignPreferences(boot(), PAR)).toEqual({ timezone: "Africa/Johannesburg", defaultFromName: "Partners in Biz", ownBrands: "", ...AUTO_PAUSE });
-    expect(await readCampaignPreferences(boot({ timezone: "Africa/Lagos", defaultFromName: "PiB Growth" }), PAR)).toEqual({ timezone: "Africa/Lagos", defaultFromName: "PiB Growth", ownBrands: "", ...AUTO_PAUSE });
+    expect(await readCampaignPreferences(boot(), PAR)).toEqual({ timezone: "Africa/Johannesburg", defaultFromName: "Partners in Biz", ownBrands: "", ...AUTO_PAUSE, ...GATE });
+    expect(await readCampaignPreferences(boot({ timezone: "Africa/Lagos", defaultFromName: "PiB Growth" }), PAR)).toEqual({ timezone: "Africa/Lagos", defaultFromName: "PiB Growth", ownBrands: "", ...AUTO_PAUSE, ...GATE });
   });
 
   it("the send window clock follows the preference", async () => {
@@ -72,7 +74,31 @@ describe("campaigns preferences", () => {
     expect(result).toMatchObject({ ok: false });
   });
 
-  it("only exposes the two moved fields, the list of our own brands and the automatic pause limits", () => {
-    expect(Object.keys(campaignsPreferences.fields)).toEqual(["timezone", "defaultFromName", "ownBrands", ...Object.keys(AUTO_PAUSE)]);
+  it("only exposes the two moved fields, the list of our own brands, the automatic pause limits and the email gate", () => {
+    expect(Object.keys(campaignsPreferences.fields)).toEqual(["timezone", "defaultFromName", "ownBrands", ...Object.keys(AUTO_PAUSE), "emailBasisGate"]);
+  });
+
+  it("the email gate is off on every company, the own one too, and only the owner changes it", async () => {
+    const ctx = boot();
+    expect((await readEmailBasisGate(ctx, PAR))).toBe("off");
+    expect((await readEmailBasisGate(ctx, CLIENT))).toBe("off");
+    const as = (userId: string, type = "user") => ({ companyId: CLIENT, actor: { type, userId } });
+    expect(await preferencesSave(ctx, as("u-admin"), { emailBasisGate: "enforce" })).toMatchObject({ ok: false, error: expect.stringMatching(/owner/) });
+    expect(await preferencesSave(ctx, as("u-viewer"), { emailBasisGate: "warn" })).toMatchObject({ ok: false });
+    expect(await preferencesSave(ctx, as("agent-1", "agent"), { emailBasisGate: "warn" })).toMatchObject({ ok: false });
+    // An admin still changes the other preferences, and clearing the gate is owner-only too.
+    expect((await preferencesSave(ctx, as("u-admin"), { timezone: "Africa/Lagos" })).ok).toBe(true);
+    expect((await preferencesSave(ctx, as("u-admin"), { emailBasisGate: null })).ok).toBe(false);
+    expect(await readEmailBasisGate(ctx, CLIENT)).toBe("off");
+    expect((await preferencesSave(ctx, as("u-owner"), { emailBasisGate: "warn" })).ok).toBe(true);
+    expect(await readEmailBasisGate(ctx, CLIENT, { strict: true })).toBe("warn");
+    expect((await preferencesSave(ctx, as("u-owner"), { emailBasisGate: "loose" })).ok).toBe(false);
+  });
+
+  it("a strict read throws when the saved row cannot be read; a plain read falls back to off", async () => {
+    const ctx = boot();
+    const broken = { ...ctx, state: { ...ctx.state, get: async () => { throw new Error("state down"); } } } as typeof ctx;
+    await expect(readEmailBasisGate(broken, CLIENT, { strict: true })).rejects.toThrow(/state down/);
+    expect(await readEmailBasisGate(broken, CLIENT)).toBe("off");
   });
 });

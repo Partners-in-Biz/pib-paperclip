@@ -43,6 +43,8 @@ export interface PgHarness {
   client: PgClient;
   /** Issues `ctx.issues.get` returns (also insert them into `public.issues` for SQL joins). */
   issues: Map<string, { id: string; companyId: string; status: string; title?: string; originId?: string | null; assigneeAgentId?: string | null }>;
+  /** Plugin state (`ctx.state`), by scope; company preferences live here. Cleared on reset. */
+  state: Map<string, unknown>;
   reset: () => Promise<void>;
   stop: () => Promise<void>;
 }
@@ -72,6 +74,8 @@ export async function startPg(): Promise<PgHarness> {
     await client.query(sql);
   }
   const issues: PgHarness["issues"] = new Map();
+  const state: PgHarness["state"] = new Map();
+  const stateKey = (scope: Record<string, unknown>) => JSON.stringify([scope.scopeKind, scope.scopeId ?? null, scope.namespace ?? null, scope.stateKey]);
   const ctx = {
     db: {
       namespace: NAMESPACE,
@@ -90,16 +94,23 @@ export async function startPg(): Promise<PgHarness> {
       },
     },
     issues: { get: async (id: string) => issues.get(id) ?? null },
+    state: {
+      get: async (scope: Record<string, unknown>) => state.get(stateKey(scope)) ?? null,
+      set: async (scope: Record<string, unknown>, value: unknown) => void state.set(stateKey(scope), value),
+    },
+    companies: { get: async () => null },
     logger: { info: () => undefined, warn: () => undefined, error: () => undefined, debug: () => undefined },
   } as unknown as PluginContext;
   return {
     ctx,
     client,
     issues,
+    state,
     async reset() {
       for (const name of TABLES) await client.query(`DELETE FROM ${NAMESPACE}.${name}`);
       await client.query("DELETE FROM public.issues");
       issues.clear();
+      state.clear();
     },
     async stop() {
       await client.end();
