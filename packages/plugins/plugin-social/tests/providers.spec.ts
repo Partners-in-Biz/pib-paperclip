@@ -4,7 +4,7 @@ import { bridgeRedirectUri, type SocialPlatform } from "../src/platforms.js";
 import { blueskyProvider, buildFacets, detectFacets, graphemeLength } from "../src/oauth/providers/bluesky.js";
 import { facebookProvider, instagramProvider, threadsProvider } from "../src/oauth/providers/meta.js";
 import { escapeLinkedInText, linkedinProvider, linkedinVersions } from "../src/oauth/providers/linkedin.js";
-import { chooseTikTokPrivacy, tiktokChunkPlan, tiktokProvider } from "../src/oauth/providers/tiktok.js";
+import { chooseTikTokPrivacy, tiktokChunkPlan, tiktokProvider, TIKTOK_SCOPES } from "../src/oauth/providers/tiktok.js";
 import { xProvider, xWeightedLength } from "../src/oauth/providers/x.js";
 import { redditProvider } from "../src/oauth/providers/reddit.js";
 import type { ProviderAccount, ProviderEnv, PublishRequest } from "../src/oauth/types.js";
@@ -418,14 +418,19 @@ describe("TikTok", () => {
   it("exchanges the code with a form body", async () => {
     const { calls } = mockFetch([
       ["POST https://open.tiktokapis.com/v2/oauth/token/", () => json({ access_token: "tt", refresh_token: "rr", expires_in: 86400, open_id: "o1", scope: "user.info.basic,video.publish" })],
-      ["GET https://open.tiktokapis.com/v2/user/info/", () => json({ data: { user: { open_id: "o1", display_name: "PiB", username: "pib" } }, error: { code: "ok" } })],
+      ["GET https://open.tiktokapis.com/v2/user/info/", () => json({ data: { user: { open_id: "o1", display_name: "PiB", avatar_url: "a" } }, error: { code: "ok" } })],
     ]);
     const result = await tiktokProvider.exchange!(env("tiktok"), { code: "c" }, {});
     expect(calls[0]!.headers.get("content-type")).toBe("application/x-www-form-urlencoded");
     const form = formOf(calls[0]!);
     expect(form.get("client_key")).toBe("app-id");
     expect(form.get("redirect_uri")).toBe(REDIRECT);
-    expect(result.candidates[0]).toMatchObject({ externalId: "o1", handle: "pib" });
+    expect(result.candidates[0]).toMatchObject({ externalId: "o1", handle: null, displayName: "PiB" });
+    // user/info must only ask for fields our scopes cover (username needs user.info.profile).
+    const fields = new URL(calls[1]!.url).searchParams.get("fields")!.split(",");
+    expect(fields).not.toContain("username");
+    const needs: Record<string, string> = { open_id: "user.info.basic", display_name: "user.info.basic", avatar_url: "user.info.basic" };
+    for (const f of fields) expect(TIKTOK_SCOPES).toContain(needs[f]);
   });
 
   it("keeps privacy within the creator's options", () => {
