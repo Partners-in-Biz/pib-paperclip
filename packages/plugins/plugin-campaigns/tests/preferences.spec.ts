@@ -9,7 +9,7 @@ const PAR = "co-par";
 /** Q6 defaults for the automatic pause (PAR-9249), in hundredths of a percent. */
 const AUTO_PAUSE = { autoPauseMinSends: 50, autoPauseHardBounceBp: 500, autoPauseComplaintBp: 30, autoPauseOptOutBp: 200 };
 /** W1-07: one default, `off`, everywhere. */
-const GATE = { emailBasisGate: "off" };
+const GATE = { emailBasisGate: "off", leadsTab: false };
 const CLIENT = "co-client";
 const member = (companyId: string, principalId: string, membershipRole: string) =>
   ({ id: `${companyId}:${principalId}`, companyId, principalType: "user", principalId, status: "active", membershipRole, grants: [] }) as never;
@@ -78,7 +78,7 @@ describe("campaigns preferences", () => {
   });
 
   it("only exposes the two moved fields, the list of our own brands, the automatic pause limits and the email gate", () => {
-    expect(Object.keys(campaignsPreferences.fields)).toEqual(["timezone", "defaultFromName", "ownBrands", ...Object.keys(AUTO_PAUSE), "postalAddress", "emailBasisGate"]);
+    expect(Object.keys(campaignsPreferences.fields)).toEqual(["timezone", "defaultFromName", "ownBrands", ...Object.keys(AUTO_PAUSE), "postalAddress", "emailBasisGate", "leadsTab"]);
   });
 
   it("the email gate is off on every company, the own one too, and only the owner changes it", async () => {

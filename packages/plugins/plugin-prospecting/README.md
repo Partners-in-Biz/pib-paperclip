@@ -4,6 +4,10 @@ Lead sourcing for Campaigns: ideal customer profiles (ICPs), source runs and the
 
 It can be uninstalled alone: no other plugin reads its tables or waits on it. Campaigns will call it only from the Leads tab (W1-20), which must show an "ask the owner" state when the plugin is missing or the person has no grant (W1-02 finding).
 
+## 0.8.0 (W1-20, PAR-20838): page actions for the Campaigns Leads tab
+
+- **Actions** `prospecting.leads-list` (`prospecting.leads` view), `prospecting.leads-reject` (edit) and `prospecting.leads-accept` (approve), all `{icpId, ...}` (`src/leads.ts`). List: an ICP's `scored`, `accepted` or `rejected` rows, best fit first, with plain-words flags and per-status counts. Reject: moves rows to `rejected` and tombstones the address (hash only). Accept: moves only rows that are `scored` right now, after the filter chain runs again on them (a person who opted out, became a client or is in a closed country since scoring is held back with the reason); fit never selects or authorises. Nothing is sent, bought or written to the CRM. No schema or capability change. **Release order:** with Campaigns 0.48.0 (which shows the tab; flag `leadsTab`, default off). **Rollback:** reinstall 0.7.0.
+
 ## 0.7.0 (W1-15, PAR-20837): the skill `pib-prospecting`
 
 - **Managed skill** `pib-prospecting` (`src/skills.ts`), synced for a new company (kit `registerCompanyBootstrap`) and before a tool call (`soon`, never waits long). It is attached to the Researcher (Nia: research, CRM profile, competitors, up to 6 ICPs, one draft campaign each) and the Account Manager (Owen: `run-source`, desk-chat rules) through the kit's team `extraSkills` (kit 0.46.1; Setup attaches them best effort).

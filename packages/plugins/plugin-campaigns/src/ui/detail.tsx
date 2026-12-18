@@ -12,12 +12,13 @@ import { AddPeople, ClientListMembers, NewPeoplePanel, type AddPeopleApi, type N
 import { PeopleTab, type AudiencePerson, type LeftOutRow } from "./people.js";
 import { reasonCountsLine, type ReasonCounts } from "../left-out.js";
 import type { CampaignChange } from "../db.js";
+import { LeadsTab, type LeadsApi } from "./leads.js";
 import { ResultsTab, type ResultsPayload, type ResultsRange } from "./results.js";
 import { LiveChanges, type LiveChangesActions } from "./live-changes.js";
 import type { CampaignState } from "../attention.js";
 import type { CampaignResults, PersonView, ReplyView } from "../people.js";
 
-export type DetailTab = "summary" | "people" | "emails" | "results";
+export type DetailTab = "summary" | "people" | "leads" | "emails" | "results";
 
 export interface DetailStep {
   position: number; delayDays: number; subject: string; body: string; htmlBody?: string | null; variant?: "a" | "b"; channel?: "email" | "sms" | "whatsapp";
@@ -34,6 +35,8 @@ export interface CampaignDetailData {
     name: string;
     description: string;
     status: string;
+    /** The Prospecting ICP this campaign targets (a cold campaign). */
+    icpId?: string | null;
     /** Off, Safe or Auto (`full`): what an agent may do here. Absent from an older worker (Safe). */
     autopilotMode?: "off" | "safe" | "full";
     delivery?: "issue" | "email" | "auto";
@@ -108,10 +111,14 @@ export interface CampaignDetailData {
   changes?: CampaignChange[] | null;
   /** Where a person may move this draft: our own work or one of our own brands (`client` null is our own). Empty when it cannot move. */
   moveTargets?: Array<{ client: string | null; name: string }>;
+  /** The Leads tab is on for this company (default off) and this campaign has an ICP (W1-20). */
+  leadsTab?: boolean;
 }
 
 export interface DetailActions extends Omit<LiveChangesActions, "busy"> {
   busy: boolean;
+  /** The Leads tab's calls into Prospecting. Absent: the tab is not shown. */
+  leads?: LeadsApi;
   onRequestApproval: () => void;
   onLaunch: () => void;
   onAddStep: () => void;
@@ -291,6 +298,7 @@ export function CampaignDetail({ data, actions, linkFor, now = new Date(), initi
         tabs={[
           { id: "summary", label: "Summary", icon: LayoutDashboard },
           { id: "people", label: "People", icon: Users, count: peopleCount },
+          ...(data.leadsTab && campaign.icpId && actions.leads ? [{ id: "leads", label: "Leads", icon: Users }] : []),
           { id: "emails", label: "Emails", icon: Mail, count: steps.length || null },
           { id: "results", label: "Results", icon: ChartColumn },
         ]}
@@ -402,6 +410,8 @@ export function CampaignDetail({ data, actions, linkFor, now = new Date(), initi
           linkFor={linkFor}
         />
       ) : null}
+
+      {tab === "leads" && data.leadsTab && campaign.icpId && actions.leads ? <LeadsTab api={actions.leads} /> : null}
 
       {tab === "emails" ? (
         <>

@@ -143,7 +143,7 @@ import { applyImport, clientLeadsForPicker, listMembersWithReach, person, pickab
 import { CLIENT_LEADS_EVENTS, crmClientLeadsReader, onClientLeadsErased, registerClientLeadsReplies } from "./client-leads.js";
 import { CAMPAIGNS_PROJECT_KEY } from "./namespace.js";
 import { projectForCampaign } from "./projects.js";
-import { campaignsPreferences, ownerOnlyRefusal, preferencesLoad, preferencesSave, readCampaignPreferences, readEmailBasisGate } from "./preferences.js";
+import { campaignsPreferences, ownerOnlyRefusal, preferencesLoad, preferencesSave, readCampaignPreferences, readEmailBasisGate, readLeadsTab } from "./preferences.js";
 import { coldEnrolmentMessage, coldEnrolmentRefusal, hasColdLane } from "./cold-lane.js";
 import { installAskEffects, OUTREACH_LOOSEN_EFFECT, registerAskEffect, savePreferences } from "@partnersinbiz/pib-plugin-kit";
 import { changeOutreachRule, gateWarnReport, loosenEffect, outreachRulesView, reannounceLoosenings } from "./outreach-editor.js";
@@ -793,6 +793,8 @@ async function campaignDetail(ctx: PluginContext, companyId: string, params: Rec
     changes: await listCampaignChanges(ctx, companyId, campaign.id, 100).catch(() => null),
     // Where a person may move it: our own work or one of our own brands. Empty when it cannot move.
     moveTargets: await moveTargets(ctx, companyId, campaign),
+    // The Leads tab (W1-20): only for a campaign with an ICP, and only with the company's switch on (default off).
+    leadsTab: campaign.icpId ? await readLeadsTab(ctx, companyId) : false,
     sender: preflight ? { sentAs: preflight.sentAs, channels: preflight.channels } : null,
     preflight: preflight ? { errors: preflight.errors, warnings: preflight.warnings } : null,
     approval: approval
