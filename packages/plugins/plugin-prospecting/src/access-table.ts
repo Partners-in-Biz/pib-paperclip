@@ -27,4 +27,6 @@ export const PROSPECTING_ACCESS_TABLE: AccessTable = Object.freeze({
   "tool:filter-candidates": leads("edit"),
   // The scorer (W1-19): it moves new candidates to scored, so edit. It never accepts one.
   "tool:score-candidates": leads("edit"),
+  // Asks Campaigns for the ICP's draft campaign (W1-14): it creates a draft, so edit. It never launches.
+  "tool:propose-campaign": leads("edit"),
 });

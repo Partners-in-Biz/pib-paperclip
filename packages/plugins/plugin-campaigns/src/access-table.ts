@@ -83,6 +83,9 @@ export const CAMPAIGNS_ACCESS_TABLE: AccessTable = withScoped({
   // The rules editor (W1-10): reading is settings; a change is `edit` and also needs the company owner (handler).
   "campaigns.outreach-rules": settings("view"),
   "campaigns.outreach-rules-change": settings("edit"),
+  // An ICP campaign's lead pool policy (W1-14, S3): caps and countries are a decision, so `approve`; the handler also
+  // refuses every agent. Not scoped: a limited person does not set it.
+  "campaigns.pool-policy-save": APPROVE,
 
   // Agent tools.
   ...rows(VIEW, [

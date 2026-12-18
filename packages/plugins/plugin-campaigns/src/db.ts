@@ -372,8 +372,8 @@ export async function insertCampaign(ctx: PluginContext, campaign: CampaignDraft
   await ctx.db.execute(
     `INSERT INTO ${table(ctx, "campaigns")}
       (id, company_id, name, description, status, from_name, from_local, reply_to, audience_tags, start_at, end_at, approval_issue_id, winner_variant,
-       client_kind, client_ref, client_name, audience_mode, delivery, owner_user_id, owner_agent_id, feed_url, feed_category, feed_item_keys, autopilot_mode)
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::jsonb, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23::jsonb, $24)`,
+       client_kind, client_ref, client_name, audience_mode, delivery, owner_user_id, owner_agent_id, feed_url, feed_category, feed_item_keys, autopilot_mode, icp_id)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::jsonb, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23::jsonb, $24, $25)`,
     [
       campaign.id,
       campaign.companyId,
@@ -399,7 +399,25 @@ export async function insertCampaign(ctx: PluginContext, campaign: CampaignDraft
       campaign.feedCategory ?? null,
       campaign.feedItemKeys ? JSON.stringify(campaign.feedItemKeys) : null,
       campaign.autopilotMode ?? DEFAULT_CAMPAIGN_MODE,
+      campaign.icpId ?? null,
     ],
+  );
+}
+
+/** The newest draft built from this ICP in this company (W1-14: one ICP gives one draft; a repeated request finds it). */
+export async function findIcpDraft(ctx: PluginContext, companyId: string, icpId: string): Promise<CampaignDraft | null> {
+  const rows = await ctx.db.query<CampaignRow>(
+    `SELECT ${CAMPAIGN_COLUMNS} FROM ${table(ctx, "campaigns")} WHERE company_id = $1 AND icp_id = $2 AND status = 'draft' ORDER BY created_at DESC LIMIT 1`,
+    [companyId, icpId],
+  );
+  return rows[0] ? mapCampaign(rows[0]) : null;
+}
+
+/** Writes `pool_policy` only (W1-14, S3). The caller checked that a signed-in person asked; nothing else writes it. */
+export async function savePoolPolicy(ctx: PluginContext, campaign: Pick<CampaignDraft, "id" | "companyId">, policy: Record<string, unknown>): Promise<void> {
+  await ctx.db.execute(
+    `UPDATE ${table(ctx, "campaigns")} SET pool_policy = $3::jsonb, updated_at = now() WHERE id = $1 AND company_id = $2`,
+    [campaign.id, campaign.companyId, JSON.stringify(policy)],
   );
 }
 

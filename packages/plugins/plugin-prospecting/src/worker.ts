@@ -10,6 +10,7 @@ import { PROSPECTING_TOOLS, runProspectingTool } from "./tools.js";
 import { registerProspectingErasure } from "./erase.js";
 import { NAMESPACE, PLUGIN_ID, PLUGIN_VERSION } from "./namespace.js";
 import { registerSuppressionCopy } from "./suppressions.js";
+import { registerCampaignsClient } from "./campaigns-client.js";
 
 function requiredCompany(context: PluginPerformActionContext): string {
   const companyId = context.companyId;
@@ -50,6 +51,8 @@ const plugin = definePlugin({
     registerCrmProjection(ctx, NAMESPACE, { companies: true, contacts: true, outreach: true });
     registerSuppressionCopy(ctx);
     registerProspectingErasure(ctx);
+    // Campaigns' replies (W1-14): propose-campaign waits for the draft it asked for.
+    registerCampaignsClient(ctx);
     for (const tool of PROSPECTING_TOOLS) guard.tool(tool.name, tool, (params, run) => runProspectingTool(ctx, tool.name, params, run));
     guard.action("prospecting.status", async (_params, context) => prospectingStatus(ctx, requiredCompany(context)));
   },
