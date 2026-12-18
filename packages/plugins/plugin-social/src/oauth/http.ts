@@ -50,6 +50,23 @@ function metaError(body: string): { code?: number; is_transient?: boolean; messa
   }
 }
 
+/** Plain hints for TikTok Direct Post error codes (retrying cannot fix them). */
+const TIKTOK_HINTS: Record<string, string> = {
+  unaudited_client_can_only_post_to_private_accounts:
+    "Until the app passes TikTok's Direct Post audit, the TikTok account itself must be set to Private (TikTok app > Settings and privacy > Privacy > Private account).",
+  privacy_level_option_mismatch: "The chosen privacy level is not offered for this account right now; pick one of the options TikTok lists for the creator.",
+  spam_risk_too_many_posts: "TikTok blocked this because the account hit its daily post limit; try again tomorrow.",
+  reached_active_user_cap: "The app reached TikTok's daily cap of posting users; try again tomorrow.",
+};
+
+/** TikTok error bodies look like {error:{code:string,message,log_id}}; keep the code and add a hint for known ones. */
+function tiktokMessage(e: Record<string, unknown>): string | null {
+  if (typeof e.code !== "string" || !e.code || e.code === "ok" || typeof e.log_id !== "string") return null;
+  const text = typeof e.message === "string" ? e.message : "";
+  const hint = TIKTOK_HINTS[e.code];
+  return `${e.code}${text ? `: ${text}` : ""}${hint ? ` Hint: ${hint}` : ""}`;
+}
+
 /** Pull a readable message out of the many provider error shapes. */
 export function providerMessage(body: string): string | null {
   if (!body) return null;
@@ -64,6 +81,8 @@ export function providerMessage(body: string): string | null {
   const err = p.error;
   if (err && typeof err === "object") {
     const e = err as Record<string, unknown>;
+    const tiktok = tiktokMessage(e);
+    if (tiktok) return tiktok;
     const msg = e.error_user_msg ?? e.message ?? e.description;
     if (typeof msg === "string" && msg) return msg;
     if (typeof e.code === "string" && typeof e.message === "string") return `${e.code}: ${e.message}`;
