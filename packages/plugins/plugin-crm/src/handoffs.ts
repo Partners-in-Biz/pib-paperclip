@@ -661,6 +661,7 @@ export async function deleteCompanyRecord(ctx: PluginContext, companyId: string,
   await ctx.db.execute(`DELETE FROM ${table(ctx, "companies")} WHERE company_id = $1 AND id = $2`, [companyId, account.id]);
   // People who worked there are re-shared so the other modules drop the link.
   for (const link of links) await ctx.db.execute(`UPDATE ${table(ctx, "contacts")} SET updated_at = now() WHERE id = $1`, [link.contactId]);
-  await sendHandoff(ctx, companyId, "company.deleted", { key: `company:${account.id}:deleted`, id: account.id, name: account.name, deletedAt: new Date().toISOString() });
+  const deletedAt = new Date().toISOString();
+  await sendHandoff(ctx, companyId, "company.deleted", { key: `company:${account.id}:deleted:${deletedAt}:${randomUUID().slice(0, 8)}`, id: account.id, name: account.name, deletedAt });
   return { deleted: true, id: account.id, people: links.length, deals: deals.length };
 }
