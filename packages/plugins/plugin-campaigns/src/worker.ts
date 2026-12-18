@@ -127,7 +127,7 @@ import { SKILLS } from "./skills.js";
 import { firstName, nextSend } from "./detail.js";
 import { channelsUsed, firstChannel, launchAudience, type LaunchAudience } from "./audience.js";
 import { gateApprovalLines, type LeftOutReason } from "./left-out.js";
-import { isColdCampaign } from "./client-exclusion.js";
+import { isColdCampaign, isOutboundContact } from "./client-exclusion.js";
 import { audienceChangedMessage, audienceFingerprint, CLIENT_YES_MISSING, customerCount } from "./approval-audience.js";
 import { approveAction, reviewApprovalTool, sendBackAction, type ApprovalPaths } from "./approve.js";
 import { CHANNEL_LABELS, describeWindows, isMessagingChannel, smsLength } from "./channels.js";
@@ -143,7 +143,8 @@ import { applyImport, clientLeadsForPicker, listMembersWithReach, person, pickab
 import { CLIENT_LEADS_EVENTS, crmClientLeadsReader, onClientLeadsErased, registerClientLeadsReplies } from "./client-leads.js";
 import { CAMPAIGNS_PROJECT_KEY } from "./namespace.js";
 import { projectForCampaign } from "./projects.js";
-import { campaignsPreferences, ownerOnlyRefusal, preferencesLoad, preferencesSave, readCampaignPreferences } from "./preferences.js";
+import { campaignsPreferences, ownerOnlyRefusal, preferencesLoad, preferencesSave, readCampaignPreferences, readEmailBasisGate } from "./preferences.js";
+import { coldEnrolmentMessage, coldEnrolmentRefusal, hasColdLane } from "./cold-lane.js";
 import { savePreferences } from "@partnersinbiz/pib-plugin-kit";
 import { growthApproveExperiment, growthDecideChange, growthRejectExperiment, growthReviewLoad } from "./growth-review.js";
 import { identityChanged, listSenderIdentities, preflightCampaign, recordChannelConsent, removeSenderIdentity, setSenderIdentity, suppressPhone } from "./sender-tools.js";
@@ -190,7 +191,7 @@ import {
 } from "@partnersinbiz/pib-plugin-kit";
 import type { PluginEvent } from "@paperclipai/plugin-sdk";
 import { onMailDelivery } from "./delivery.js";
-import { abSuggestionFor, campaignAssignee, handSentEmail, onMailReceived, onSendResult, openIssueOnce, personalVars, redeliverMail, sendCampaignStep } from "./mail.js";
+import { abSuggestionFor, campaignAssignee, handSentEmail, onMailReceived, onSendResult, openIssueOnce, personalVars, redeliverMail, sendCampaignStep, stepGate } from "./mail.js";
 import { customKeysOf, gapSentences, hasBlockingGap, mergeGaps } from "./merge.js";
 import { listMergeValuesTool, setMergeValuesTool } from "./merge-values.js";
 import { PLUGIN_ID } from "./namespace.js";
@@ -1175,6 +1176,8 @@ async function launchCampaign(
   // One of our own brands is not a client: it launches like an own campaign.
   const forClient = await isClientCampaign(ctx, companyId, campaign);
   if (campaign.status === "draft" && forClient && !(campaign.clientYesRef && campaign.clientYesAt)) throw new CampaignError(CLIENT_YES_MISSING);
+  // B1 (W1-27): a launch enrolls, and an icp campaign enrolls nobody before a cold lane exists (no_cold_lane).
+  await assertColdEnrolmentAllowed(ctx, companyId, campaign, [], `The campaign "${campaign.name}"`);
   const steps = await listSteps(ctx, campaign.id);
   if (steps.length === 0) throw new CampaignError("A campaign needs at least one step before launch. Add one with add-campaign-step.");
   // Things change between approval and launch (a sender removed, a provider switched off): check again, without the web.
@@ -1495,6 +1498,17 @@ async function stats(ctx: PluginContext, companyId: string, params: Record<strin
 }
 
 /**
+ * Throws `no_cold_lane` (or `cold_gate_not_enforce`) for a cold enrolment: into an icp campaign, or of a contact tagged
+ * `outbound:*` (W1-27, B1). The gate is read only once a cold lane exists; an unreadable gate then refuses (S6).
+ */
+async function assertColdEnrolmentAllowed(ctx: PluginContext, companyId: string, campaign: CampaignDraft, tags: readonly string[], who: string): Promise<void> {
+  if (!isColdCampaign(campaign) && !isOutboundContact([...tags])) return;
+  const gate = hasColdLane(campaign) ? await readEmailBasisGate(ctx, companyId, { strict: true }).catch(() => null) : null;
+  const refusal = coldEnrolmentRefusal(campaign, tags, gate);
+  if (refusal) throw new CampaignError(coldEnrolmentMessage(refusal, who));
+}
+
+/**
  * Enroll one contact (tool and page). Into a draft an agent may in Safe and Auto, not in Off; into a launched campaign
  * a person enrolls, in every mode (plan 5.2, Q4). One entry.
  */
@@ -1505,6 +1519,8 @@ async function enroll(ctx: PluginContext, companyId: string, params: Record<stri
   const contactId = requiredString(params, "contactId");
   const [contact] = await crmContactsByIds(ctx, companyId, [contactId]);
   if (!contact) throw new CampaignError(`CRM contact ${contactId} was not found. The CRM shares new contacts within 15 minutes; try again after that.`);
+  // B1 (W1-27): an icp campaign, or a contact tagged `outbound:*`, is refused until a cold lane exists (no_cold_lane).
+  await assertColdEnrolmentAllowed(ctx, companyId, campaign, contact.tags, contact.name);
   const address = campaignAddress(contact.emails);
   if (address && (await isSuppressed(ctx, companyId, address, campaignSenderKey(campaign)))) {
     throw new CampaignError(`${address} unsubscribed or bounced, so it may not get campaigns.`);
@@ -1598,6 +1614,15 @@ async function openDueSteps(ctx: PluginContext) {
       if (address && campaign && (await isSuppressed(ctx, enrollment.companyId, address, campaignSenderKey(campaign)))) {
         await saveEnrollment(ctx, { ...enrollment, status: "stopped", nextDueAt: null });
         continue;
+      }
+      // The send-time gate (W1-27) holds for a step sent by hand too: left out now stops, a failed read holds (no issue).
+      if (campaign && address) {
+        const gate = await stepGate(ctx, { companyId: enrollment.companyId, campaign, step, contactId: enrollment.contactId, tags: contact?.tags ?? [] });
+        if (gate === "hold") continue;
+        if (gate === "stop") {
+          await saveEnrollment(ctx, { ...enrollment, status: "stopped", nextDueAt: null });
+          continue;
+        }
       }
       await openIssue();
     } catch (error) {
