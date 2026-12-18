@@ -21,7 +21,7 @@ type Tool = { name: string; description?: string; parametersSchema?: Record<stri
 type Skill = { skillKey: string; markdown?: string; files?: Array<{ path: string; content: string }> };
 type Manifest = { id: string; tools?: Tool[]; skills?: Skill[]; jobs?: Array<{ jobKey: string }> };
 
-const PLUGINS = ["cockpit", "crm", "mailbox", "social", "seo", "campaigns", "billing", "accounting", "payroll", "partners", "setup", "ads"] as const;
+const PLUGINS = ["cockpit", "crm", "mailbox", "social", "seo", "campaigns", "billing", "accounting", "payroll", "partners", "setup", "ads", "prospecting"] as const;
 
 async function loadManifests(): Promise<Manifest[]> {
   const out: Manifest[] = [];

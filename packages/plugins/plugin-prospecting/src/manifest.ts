@@ -1,6 +1,7 @@
 import type { JsonSchema, PaperclipPluginManifestV1 } from "@paperclipai/plugin-sdk";
 import { jevConfigSchema } from "@partnersinbiz/pib-plugin-kit";
 import { PROSPECTING_TOOLS } from "./tools.js";
+import { SKILLS } from "./skills.js";
 import { NAMESPACE_SLUG, PLUGIN_ID, PLUGIN_VERSION } from "./namespace.js";
 
 /**
@@ -52,6 +53,7 @@ const manifest: PaperclipPluginManifestV1 = {
   instanceConfigSchema,
   entrypoints: { worker: "./dist/worker.js" },
   tools: PROSPECTING_TOOLS,
+  skills: SKILLS,
   database: { namespaceSlug: NAMESPACE_SLUG, migrationsDir: "migrations" },
 };
 

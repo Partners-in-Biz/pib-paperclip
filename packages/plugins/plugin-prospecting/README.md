@@ -4,6 +4,11 @@ Lead sourcing for Campaigns: ideal customer profiles (ICPs), source runs and the
 
 It can be uninstalled alone: no other plugin reads its tables or waits on it. Campaigns will call it only from the Leads tab (W1-20), which must show an "ask the owner" state when the plugin is missing or the person has no grant (W1-02 finding).
 
+## 0.7.0 (W1-15, PAR-20837): the skill `pib-prospecting`
+
+- **Managed skill** `pib-prospecting` (`src/skills.ts`), synced for a new company (kit `registerCompanyBootstrap`) and before a tool call (`soon`, never waits long). It is attached to the Researcher (Nia: research, CRM profile, competitors, up to 6 ICPs, one draft campaign each) and the Account Manager (Owen: `run-source`, desk-chat rules) through the kit's team `extraSkills` (kit 0.46.1; Setup attaches them best effort).
+- It says: criteria are approved with the first tranche; agents never record consent; every agent row needs a source URL; the cold first launch is Rhea's (PiB if she is out); sourcing is native, a vendor source is optional and off by default. No new tool, capability or schema. **Rollback:** reinstall 0.6.0 (the skill stays in the library until removed).
+
 ## 0.6.0 (W1-14, PAR-20835): `propose-campaign`
 
 - **Tool `propose-campaign`** ({icpId, name?, description?}, `prospecting.leads` edit). It asks Campaigns over the kit request/reply route (`campaign.draft.requested`; Campaigns hears only `CAMPAIGNS_ROUTE_CALLERS`) for the ICP's draft and waits up to 10 s for `campaign.draft.created` / `campaign.draft.failed`, matched by `requestId` and the host-set company (`src/campaigns-client.ts`). One ICP has one draft: a repeat returns it with `existing: true`. A brand ICP sends `client: company:<brand id>`. A retired or unknown ICP is refused before anything is asked; no answer says so (`no_ack`), never guesses. It sends no agent id and no pool policy: the draft has no owner, and the pool policy is a person's on the campaign screen. Nothing is sent or bought. No schema or capability change. **Release order:** Campaigns 0.47.0 first (else the tool answers `no_ack`). **Rollback:** reinstall 0.5.0.

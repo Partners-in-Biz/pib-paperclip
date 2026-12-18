@@ -112,7 +112,7 @@ When you close an issue this module opened, it checks the work; if it reopens, i
 \`{{first_name}}\`, \`{{last_name}}\`, \`{{name}}\`, \`{{company}}\`, \`{{email}}\`. Add a fallback for empty values: \`{{first_name|there}}\`. An unknown token is sent as typed, so check the spelling.
 
 ## Every marketing email (sequences, campaigns, follow-ups you write)
-- **POPIA:** email only people who agreed to hear from us, or existing clients about similar services we sell them. Never bought lists, never a client's leads.
+- **POPIA:** email only people who agreed to hear from us, or existing clients about similar services we sell them. Vendor data only through the gate (sourcing is native by default; a vendor source is optional and off by default), never a client's leads. Lead sourcing is the pib-prospecting skill.
 - **Who we are:** say which company it is and who is writing; use the sender the sequence or Mailbox sets.
 - **Opt-out:** every email says how to stop, e.g. "Reply STOP and we won't email again."
 - **An opt-out is final:** the moment someone asks to stop, by any channel, \`set-email-status\` unsubscribed. Never re-add or re-enroll them; only a person can allow email again.
