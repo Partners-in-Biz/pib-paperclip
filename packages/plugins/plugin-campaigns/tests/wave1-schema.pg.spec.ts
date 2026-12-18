@@ -171,6 +171,27 @@ describe.skipIf(!available)("wave 1 schema (postgres)", () => {
     expect(await facts()).toEqual({ country: null, entity_type: null, lawful_basis: null, basis_source: null, icp_id: null });
   });
 
+  it("with companyCountry on (030, PAR-20856) the projection writes the country, keeps it for an older CRM, clears it on null", async () => {
+    const handlers = new Map<string, (event: unknown) => Promise<void>>();
+    const ctx = { ...h.ctx, events: { on: (name: string, fn: (event: unknown) => Promise<void>) => handlers.set(name, fn) } } as unknown as PluginContext;
+    registerCrmProjection(ctx, N, { companies: true, contacts: true, companyManagers: true, companyServices: true, outreach: true, companyCountry: true });
+    const upsert = [...handlers.entries()].find(([name]) => name.endsWith(".company.upserted"))![1];
+    const company = (updatedAt: string, extra: Record<string, unknown>) =>
+      upsert({ companyId: CO, payload: { id: "co-country", name: "Za Co", domain: "zaco.example", lifecycle: "prospect", updatedAt, ...extra } });
+    const country = async () => ((await q(`SELECT country FROM ${N}.crm_companies WHERE id = 'co-country'`)).rows[0] as { country: string | null }).country;
+
+    await company("2026-12-04T00:00:00Z", { country: "za" });
+    expect(await country()).toBe("ZA");
+    // A CRM older than 0.67.0 sends no `country`: it stays.
+    await company("2026-12-05T00:00:00Z", {});
+    expect(await country()).toBe("ZA");
+    // An older event never overwrites a newer row.
+    await company("2026-12-01T00:00:00Z", { country: "GB" });
+    expect(await country()).toBe("ZA");
+    await company("2026-12-06T00:00:00Z", { country: null });
+    expect(await country()).toBeNull();
+  });
+
   it("outreach_rules: one row per company and country, the regime check holds, and the mapper reads it", async () => {
     const add = (country: string, regime: string) =>
       exec(`INSERT INTO ${N}.outreach_rules (company_id, country, regime, notes, updated_by) VALUES ($1, $2, $3, $4, $5)`, [CO, country, regime, null, "user:peet"]);
