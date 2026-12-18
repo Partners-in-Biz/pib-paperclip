@@ -64,6 +64,10 @@ Listens to `plugin.<sender>.mail.send.requested` for every kit `MAIL_SENDERS` pl
 - A retry first looks the message up by its Message-ID, so an attempt Gmail accepted is not sent twice.
 - Over the rate, Gmail down or the account needs reconnecting: nothing is stored and the sender's outbox retries. No connected account, a bad address, an expired attachment link or a message Gmail refuses: `failed` with `permanent: true`. The Sent tab retries by hand.
 
+## 0.16.0: an agent's send-draft refuses cold contacts (PAR-20842, W1-28)
+
+- `send-draft` by an agent is refused when any recipient is a CRM contact tagged `outbound:*`, whatever the draft's purpose (D9: drafts only for cold mail). It fails closed when the CRM check fails. A person's send from the Mailbox drafts is unchanged.
+
 ## 0.15.0: cold mail never takes Resend, SES or the default account (PAR-20832, W1-25)
 
 - A send request with `cold: true` (kit 0.44.0: an ICP campaign's step, or a contact tagged `outbound:*`) is refused in `pickSender` before any sender is chosen: never the email provider (Resend, Amazon SES: their terms forbid cold mail), never the default Gmail account, never a named account, under every `prefer`, and never a fallback. There is no cold sending lane yet, so it fails for good (`permanent: true`) with the reason, and nothing is sent.

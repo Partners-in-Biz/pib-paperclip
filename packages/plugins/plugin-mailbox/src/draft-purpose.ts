@@ -132,7 +132,10 @@ export async function announceDraftKept(ctx: EventCtx, companyId: string, before
 
 export interface ClientRecipientStore {
   clientRecipients(companyId: string, emails: string[], domains: string[]): Promise<string[]>;
+  coldRecipients(companyId: string, emails: string[]): Promise<string[]>;
 }
+
+export const HOLD_REASON_COLD = "Cold outreach (a contact tagged outbound:*) is never sent by an agent. Only a person sends it, from the Mailbox drafts, and cold mail has no sending lane yet.";
 
 /**
  * An agent's `send-draft` on a held draft (PAR-12249; scope corrected by Peet, 16 Nov 2026: existing clients only).
@@ -144,6 +147,15 @@ export interface ClientRecipientStore {
  * - No recipient matches a customer record (a prospect or lead): the hold does not apply, cold mail goes out.
  */
 export async function assertHeldDraftMaySend(store: ClientRecipientStore, companyId: string, row: Pick<MessageRow, "draft" | "to_addrs" | "cc_addrs" | "bcc_addrs">): Promise<void> {
+  // Cold contacts (W1-28, D9: drafts only): whatever the purpose, an agent never sends to one. Fails closed.
+  const allEmails = [...new Set([...(row.to_addrs ?? []), ...(row.cc_addrs ?? []), ...(row.bcc_addrs ?? [])].map((a) => a.email.trim().toLowerCase()).filter(Boolean))];
+  let cold: string[];
+  try {
+    cold = await store.coldRecipients(companyId, allEmails);
+  } catch (error) {
+    throw new MailboxError(`Not sent: the CRM check for cold contacts failed (${error instanceof Error ? error.message : String(error)}), so it cannot be shown that no recipient is one. A person reads it in the Mailbox drafts and sends it.`);
+  }
+  if (cold.length) throw new MailboxError(`Not sent: ${HOLD_REASON_COLD} ${cold.join(", ")} ${cold.length === 1 ? "is a cold contact" : "are cold contacts"}. Leave it in the drafts; do not send it.`);
   const hold = row.draft?.holdForPerson ?? holdFor(cleanPurpose(row.draft?.purpose), false, row.draft?.replyToMessageId ?? null);
   if (!hold) return;
   const emails = [...new Set([...(row.to_addrs ?? []), ...(row.cc_addrs ?? []), ...(row.bcc_addrs ?? [])].map((a) => a.email.trim().toLowerCase()).filter(Boolean))];

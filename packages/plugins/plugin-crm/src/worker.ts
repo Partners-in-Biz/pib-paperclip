@@ -136,6 +136,7 @@ import {
   applyFieldPatch,
   assertActivityKind,
   assertCanEmail,
+  assertNotCold,
   assertDelivery,
   assertAmountMinor,
   assertCurrency,
@@ -2476,6 +2477,7 @@ async function enroll(ctx: PluginContext, viewer: Viewer, params: Record<string,
   const contact = await requireContact(ctx, viewer, contactIdOf(params));
   const sequence = await getSequence(ctx, requiredString(params, "sequenceId"));
   if (!sequence || sequence.company_id !== viewer.companyId) throw new CrmError("Sequence was not found");
+  assertNotCold(contact);
   if (sequenceDelivery(sequence) === "email") assertCanEmail(contact.emailStatus);
   const steps = await listSteps(ctx, sequence.id);
   const existing = await enrollmentsForContact(ctx, sequence.id, contact.id);

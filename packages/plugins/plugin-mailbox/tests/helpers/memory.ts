@@ -574,6 +574,10 @@ export class MemoryStore implements GmailStore {
       }),
     );
   }
+  async coldRecipients(companyId: string, emails: string[]) {
+    void companyId;
+    return emails.filter((email) => this.crm.some((c) => c.kind === "contact" && c.emails.some((e) => e.toLowerCase() === email) && ((c as { tags?: string[] }).tags ?? []).some((t) => t.trim().toLowerCase().startsWith("outbound:"))));
+  }
   async crmContact(companyId: string, id: string) {
     void companyId;
     return this.crm.find((c) => c.kind === "contact" && c.id === id) ?? null;

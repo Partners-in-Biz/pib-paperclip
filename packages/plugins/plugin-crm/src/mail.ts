@@ -61,7 +61,9 @@ import {
   advanceEnrollment,
   applyFieldPatch,
   assertNextAction,
+  COLD_CONTACT_REFUSED,
   columnKeysFor,
+  isColdContact,
   isReplyKind,
   personalize,
   pushDate,
@@ -618,6 +620,19 @@ export async function sendSequenceStep(
   input: { enrollment: EnrollmentDraft; step: SequenceStepDraft; contact: ContactDraft; issueFallback: (note: string) => Promise<void> },
 ): Promise<"sent" | "stopped" | "issue"> {
   const { enrollment, step, contact } = input;
+  // Cold contact (tag `outbound:*` or custom.icp_id): only Campaigns may reach them, never a CRM sequence (W1-28).
+  if (isColdContact(contact)) {
+    await saveEnrollment(ctx, { ...enrollment, status: "stopped", nextDueAt: null });
+    await insertActivityOnce(ctx, {
+      companyId: enrollment.companyId,
+      recordType: "contact",
+      recordId: contact.id,
+      kind: "note",
+      body: `Sequence stopped: ${COLD_CONTACT_REFUSED}. Nothing was sent.`,
+      sourceKey: `cold:${enrollment.id}:${step.position}`,
+    });
+    return "stopped";
+  }
   if (contact.emailStatus && contact.emailStatus !== "ok") {
     await saveEnrollment(ctx, { ...enrollment, status: "stopped", nextDueAt: null });
     await insertActivityOnce(ctx, {

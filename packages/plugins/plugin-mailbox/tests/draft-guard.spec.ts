@@ -13,12 +13,16 @@ async function boot() {
   const harness = createTestHarness({ manifest, config: { publicBaseUrl: "https://paperclip.example.com", encryptionKey: "x".repeat(20) } });
   const rows = new Map<string, Record<string, unknown>>();
   // The CRM projection behind `clientRecipients`: addresses that belong to a customer, or a failing lookup.
-  const crm = { clients: new Set<string>(), fail: false, lookups: 0, failReplace: false };
+  const crm = { clients: new Set<string>(), cold: new Set<string>(), failCold: false, fail: false, lookups: 0, failReplace: false };
   const db = {
     namespace: NAMESPACE,
     async query(sql: string, params: unknown[] = []) {
       validateRuntimeQuery(sql, NAMESPACE);
       validateParams(sql, params);
+      if (sql.includes("crm_contacts") && sql.includes("LIKE 'outbound:%'")) {
+        if (crm.failCold) throw new Error("crm projection unavailable");
+        return (JSON.parse(String(params[1])) as string[]).filter((e) => crm.cold.has(e)).map((email) => ({ email }));
+      }
       if (sql.includes("crm_contacts") && sql.includes("lower(e.email)")) {
         crm.lookups += 1;
         if (crm.fail) throw new Error("crm projection unavailable");
@@ -70,6 +74,30 @@ describe("mail the client did not ask for is held for a person (PAR-12249)", () 
     expect(sent.error ?? "").not.toMatch(/Not sent|existing client/);
   });
 
+  it("W1-28: an agent's send-draft to a cold contact (tag outbound:*) is held, whatever the purpose; a person's send is not touched", async () => {
+    const { harness, rows, crm } = await boot();
+    crm.cold.add("lead@cold.co.za");
+    for (const [purpose, replyToMessageId] of [["outreach", undefined], ["reply", "in-1"], ["invoice", undefined]] as const) {
+      const made = await harness.executeTool<Result>("create-draft", { accountId: "acc-1", subject: "Hello", to: "lead@cold.co.za", purpose, ...(replyToMessageId ? { replyToMessageId } : {}) }, agent);
+      const sent = await harness.executeTool<Result>("send-draft", { messageId: made.data!.id }, agent);
+      expect(sent.error).toMatch(/Not sent: Cold outreach .* lead@cold.co.za is a cold contact/);
+      expect(rows.get(made.data!.id)!.status).toBe("draft");
+    }
+    // The person path (mailbox.send-draft action) never runs assertHeldDraftMaySend: agentId is null there.
+    const made = await harness.executeTool<Result>("create-draft", { accountId: "acc-1", subject: "Hello", to: "other@prospect.co.za", purpose: "outreach" }, agent);
+    const sent = await harness.executeTool<Result>("send-draft", { messageId: made.data!.id }, agent);
+    expect(sent.error ?? "").not.toMatch(/cold contact/);
+  });
+
+  it("W1-28: a failing cold-contact lookup refuses the agent's send (fail closed)", async () => {
+    const { harness, rows, crm } = await boot();
+    crm.failCold = true;
+    const made = await harness.executeTool<Result>("create-draft", { accountId: "acc-1", subject: "Hi", to: "x@y.co.za", purpose: "reply", replyToMessageId: "in-1" }, agent);
+    const sent = await harness.executeTool<Result>("send-draft", { messageId: made.data!.id }, agent);
+    expect(sent.error).toMatch(/CRM check for cold contacts failed \(crm projection unavailable\)/);
+    expect(rows.get(made.data!.id)!.status).toBe("draft");
+  });
+
   it("a CRM lookup that fails refuses the send, with the reason (fail closed)", async () => {
     const { harness, rows, crm } = await boot();
     crm.fail = true;
@@ -108,6 +136,14 @@ describe("mail the client did not ask for is held for a person (PAR-12249)", () 
     const done = await harness.performAction<{ status: string }>("mailbox.send-draft", { messageId: made.data!.id }, { companyId: CO, actor: { type: "user", userId: "user-peet" } } as never);
     expect(done.status).toBe("queued");
     expect(rows.get(made.data!.id)).toBeTruthy();
+  });
+
+  it("W1-28: a person's send (mailbox.send-draft action, no agent) to a cold contact is not refused as cold", async () => {
+    const { harness, crm } = await boot();
+    crm.cold.add("lead@cold.co.za");
+    const made = await harness.executeTool<Result>("create-draft", { accountId: "acc-1", subject: "Hello", to: "lead@cold.co.za", purpose: "outreach" }, agent);
+    const done = await harness.performAction<{ status: string }>("mailbox.send-draft", { messageId: made.data!.id }, { companyId: CO, actor: { type: "user", userId: "user-peet" } } as never);
+    expect(done.status).toBe("queued");
   });
 
   it("a newer draft with the same purpose and recipient replaces the older open one", async () => {
