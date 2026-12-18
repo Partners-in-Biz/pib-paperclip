@@ -6,6 +6,7 @@
 import { definePlugin, runWorker, type PluginContext, type PluginPerformActionContext } from "@paperclipai/plugin-sdk";
 import { createAccessGuard, registerCrmProjection } from "@partnersinbiz/pib-plugin-kit";
 import { PROSPECTING_ACCESS_TABLE } from "./access-table.js";
+import { PROSPECTING_TOOLS, runProspectingTool } from "./tools.js";
 import { registerProspectingErasure } from "./erase.js";
 import { NAMESPACE, PLUGIN_ID, PLUGIN_VERSION } from "./namespace.js";
 import { registerSuppressionCopy } from "./suppressions.js";
@@ -49,6 +50,7 @@ const plugin = definePlugin({
     registerCrmProjection(ctx, NAMESPACE, { companies: true, contacts: true, outreach: true });
     registerSuppressionCopy(ctx);
     registerProspectingErasure(ctx);
+    for (const tool of PROSPECTING_TOOLS) guard.tool(tool.name, tool, (params, run) => runProspectingTool(ctx, tool.name, params, run));
     guard.action("prospecting.status", async (_params, context) => prospectingStatus(ctx, requiredCompany(context)));
   },
   async onHealth() {

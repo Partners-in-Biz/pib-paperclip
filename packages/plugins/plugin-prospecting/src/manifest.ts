@@ -1,4 +1,5 @@
 import type { PaperclipPluginManifestV1 } from "@paperclipai/plugin-sdk";
+import { PROSPECTING_TOOLS } from "./tools.js";
 import { NAMESPACE_SLUG, PLUGIN_ID, PLUGIN_VERSION } from "./namespace.js";
 
 /**
@@ -37,6 +38,7 @@ const manifest: PaperclipPluginManifestV1 = {
   categories: ["workspace"],
   capabilities: [...CAPABILITIES],
   entrypoints: { worker: "./dist/worker.js" },
+  tools: PROSPECTING_TOOLS,
   database: { namespaceSlug: NAMESPACE_SLUG, migrationsDir: "migrations" },
 };
 

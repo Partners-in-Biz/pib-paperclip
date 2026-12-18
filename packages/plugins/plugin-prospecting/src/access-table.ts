@@ -15,4 +15,9 @@ const leads = (action: PermissionAction): AccessTableEntry => ({ resource: "pros
 
 export const PROSPECTING_ACCESS_TABLE: AccessTable = Object.freeze({
   "prospecting.status": leads("view"),
+  // ICPs (W1-12). Not scoped: a limited person has no Prospecting access in wave 1.
+  "tool:list-icps": leads("view"),
+  "tool:get-icp": leads("view"),
+  "tool:create-icp": leads("edit"),
+  "tool:update-icp": leads("edit"),
 });
