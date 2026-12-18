@@ -4,6 +4,13 @@ Lead sourcing for Campaigns: ideal customer profiles (ICPs), source runs and the
 
 It can be uninstalled alone: no other plugin reads its tables or waits on it. Campaigns will call it only from the Leads tab (W1-20), which must show an "ask the owner" state when the plugin is missing or the person has no grant (W1-02 finding).
 
+## 0.2.0 (W1-12, PAR-20828): ICP store and tools
+
+- **Tools** (guarded, `src/tools.ts`, `src/icps.ts`): `create-icp`, `update-icp`, `list-icps`, `get-icp`. No schema change (the `icps` table of 001). `scope` is `own` or `company:<brand id>` and never changes after create.
+- **No versions.** `get-icp` returns a stable `criteriaHash` (sha256 over the criteria only; lists are trimmed, de-duplicated and sorted, country codes upper-cased). An edit to any criterion changes it; a save that changes nothing, a re-ordered list or a renamed ICP keeps it. W1-21 snapshots criteria and hash into the first tranche approval.
+- **`markets` and `excludedCountries`** accept two-letter country codes only and never widen Campaigns' `outreach_rules`; the gate decides. Free text is stored as data, length capped.
+- Access: `tool:list-icps` and `tool:get-icp` need `prospecting.leads` view; `tool:create-icp` and `tool:update-icp` need edit. Nothing is bought or sent.
+
 ## 0.1.0 (W1-11, PAR-20827): skeleton, stop-first
 
 - **Schema `001_prospecting.sql`:** `icps`, `source_runs` (no cost columns), `candidates` (unique `(icp_id, lower(email))`), `tombstones` (sha256 hashes only), the kit CRM projection (`crm_companies`, `crm_contacts` with the outreach columns) `suppressed_addresses` and `suppressed_domains` (whole-domain rows, kit 0.42.2). No `spend_ledger` (Stage 4).
