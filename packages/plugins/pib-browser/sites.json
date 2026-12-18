@@ -245,6 +245,59 @@
           "close"
         ]
       }
+    },
+    "paperclip-qa": {
+      "label": "Paperclip (PiB board, QA account)",
+      "origins": [
+        "https://paperclip.partnersinbiz.online"
+      ],
+      "loggedIn": {
+        "url": "https://paperclip.partnersinbiz.online/PAR/inbox",
+        "expect": "Inbox"
+      },
+      "confirm": [
+        {
+          "step": "page-loaded",
+          "expect": "New task"
+        }
+      ],
+      "redact": [
+        "input[type=password]",
+        "[data-pib-redact]",
+        "[autocomplete*=password i]"
+      ],
+      "destructive": {
+        "selectors": [
+          "[data-action=delete]",
+          "[aria-label=Delete]",
+          "[aria-label*=Remove i]",
+          "[type=submit]"
+        ],
+        "text": [
+          "delete",
+          "remove",
+          "archive",
+          "terminate",
+          "cancel",
+          "pause",
+          "resume",
+          "approve",
+          "reject",
+          "revoke",
+          "deploy",
+          "restart",
+          "apply",
+          "publish",
+          "send",
+          "invite",
+          "save",
+          "create",
+          "assign",
+          "close",
+          "sign out",
+          "log out"
+        ]
+      }
     }
   }
 }
