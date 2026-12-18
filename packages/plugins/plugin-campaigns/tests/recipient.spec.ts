@@ -15,9 +15,9 @@ async function crmModule<T>(file: string): Promise<T> {
 afterEach(() => setMessagingProvider(null));
 
 describe("resolveRecipient", () => {
-  it("returns the CRM copy of a contact: name, emails, phones, account ids and kind", async () => {
+  it("returns the CRM copy of a contact: name, emails, phones, account ids, tags and kind", async () => {
     const store = seed();
-    store.crm_contacts = [contact("ada", "Ada Lovelace", ["ada@acme.test"], { phones: ["082 123 4567"], account_ids: ["acme"] })];
+    store.crm_contacts = [contact("ada", "Ada Lovelace", ["ada@acme.test"], { phones: ["082 123 4567"], account_ids: ["acme"], tags: ["outbound:w1"] })];
     const { harness } = await boot({ store });
     expect(await resolveRecipient(harness.ctx, CO, "ada")).toEqual({
       id: "ada",
@@ -26,6 +26,7 @@ describe("resolveRecipient", () => {
       emails: ["ada@acme.test"],
       phones: ["082 123 4567"],
       account_ids: ["acme"],
+      tags: ["outbound:w1"],
     });
   });
 

@@ -32,6 +32,8 @@ export interface Recipient {
   phones: string[];
   /** CRM companies the person belongs to (empty for a member). */
   account_ids: string[];
+  /** CRM tags (a contact only; a member has none). `outbound:*` marks a contact sourced for cold outreach (W1-25). */
+  tags?: string[];
   /** A member only: the sender whose list holds them (`senderKeyOf` its client). Suppression and opt-in are per this sender. */
   senderKey?: string;
 }
@@ -77,6 +79,7 @@ export async function resolveRecipient(ctx: PluginContext, companyId: string, re
     emails: contact.emails ?? [],
     phones: contact.phones ?? [],
     account_ids: contact.account_ids ?? [],
+    tags: contact.tags ?? [],
   };
 }
 

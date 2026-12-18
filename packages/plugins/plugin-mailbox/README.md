@@ -64,6 +64,13 @@ Listens to `plugin.<sender>.mail.send.requested` for every kit `MAIL_SENDERS` pl
 - A retry first looks the message up by its Message-ID, so an attempt Gmail accepted is not sent twice.
 - Over the rate, Gmail down or the account needs reconnecting: nothing is stored and the sender's outbox retries. No connected account, a bad address, an expired attachment link or a message Gmail refuses: `failed` with `permanent: true`. The Sent tab retries by hand.
 
+## 0.15.0: cold mail never takes Resend, SES or the default account (PAR-20832, W1-25)
+
+- A send request with `cold: true` (kit 0.44.0: an ICP campaign's step, or a contact tagged `outbound:*`) is refused in `pickSender` before any sender is chosen: never the email provider (Resend, Amazon SES: their terms forbid cold mail), never the default Gmail account, never a named account, under every `prefer`, and never a fallback. There is no cold sending lane yet, so it fails for good (`permanent: true`) with the reason, and nothing is sent.
+- A company in dry run: the cold send goes to the mock outbox as any dry-run send does.
+- `cold: true` also makes the request marketing, and is kept on the stored row, so a retry by hand is refused the same way. Non-cold picks are unchanged (`tests/cold.spec.ts` keeps the table).
+- No migration, no capability change. **Release order:** kit 0.44.0, this, then Campaigns 0.43.0. **Rollback:** reinstall 0.14.0 (it ignores `cold`; keep Campaigns on 0.42.0 or a company in dry run until then).
+
 ## 0.14.0: per-company dry run (PAR-10592, W1-26)
 
 A canary company can run every outbound email flow while nothing leaves.
