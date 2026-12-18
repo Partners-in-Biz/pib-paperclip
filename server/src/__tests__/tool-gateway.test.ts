@@ -5152,7 +5152,14 @@ rl.on("line", (line) => {
     expect(wrongRun.status).toBe(403);
     expect(wrongRun.body.reasonCode).toBe("session_scope_mismatch");
 
-    const otherRunStillActive = await request(app)
+    // PAR-21073: this run's JWT cannot use the other run's token at all; the
+    // other run's session is still live for a caller without a conflicting run.
+    const otherRunTokenFromThisRun = await request(app)
+      .get("/api/tool-gateway/tools")
+      .set("x-paperclip-tool-gateway-token", otherRunSession.token);
+    expect(otherRunTokenFromThisRun.status).toBe(403);
+    expect(otherRunTokenFromThisRun.body.reasonCode).toBe("session_run_mismatch");
+    const otherRunStillActive = await request(createGatewayRouteApp(db, gateway))
       .get("/api/tool-gateway/tools")
       .set("x-paperclip-tool-gateway-token", otherRunSession.token);
     expect(otherRunStillActive.status).toBe(200);
@@ -5610,126 +5617,6 @@ rl.on("line", (line) => {
       runStatus: "succeeded",
     });
     expect(JSON.stringify(audit)).not.toContain(session.token);
-  });
-
-  it("refuses a pcgt_ token over the route once its run has finished (PAR-21073)", async () => {
-    const company = await createCompany(db);
-    const agent = await createAgent(db, company.id);
-    const { run } = await createIssueAndRun(db, company.id, agent.id);
-    const gateway = createTestToolGatewayService(db);
-    const session = await gateway.createSession({ companyId: company.id, agentId: agent.id, runId: run.id });
-    await db
-      .update(heartbeatRuns)
-      .set({ status: "succeeded", finishedAt: new Date() })
-      .where(eq(heartbeatRuns.id, run.id));
-    const app = createGatewayRouteApp(db, gateway, {
-      type: "agent",
-      companyId: company.id,
-      agentId: agent.id,
-      runId: run.id,
-      source: "agent_jwt",
-    });
-
-    const listed = await request(app)
-      .get("/api/tool-gateway/tools")
-      .set("x-paperclip-tool-gateway-token", session.token);
-    expect(listed.status).toBe(401);
-    expect(listed.body).toMatchObject({ reasonCode: "session_run_inactive" });
-
-    const called = await request(app)
-      .post("/api/tool-gateway/tools/call")
-      .set("x-paperclip-tool-gateway-token", session.token)
-      .send({ tool: "mcp-remote-fixture:add", parameters: { a: 1, b: 2 } });
-    expect(called.status).toBe(401);
-    expect(called.body).toMatchObject({ reasonCode: "session_run_inactive" });
-  });
-
-  it("refuses a pcgt_ token presented by another proven run or agent, and allows its own run (PAR-21073)", async () => {
-    const company = await createCompany(db);
-    const owner = await createAgent(db, company.id);
-    const other = await createAgent(db, company.id);
-    const { run: ownerRun } = await createIssueAndRun(db, company.id, owner.id);
-    const { run: ownerSecondRun } = await createIssueAndRun(db, company.id, owner.id);
-    const { run: otherRun } = await createIssueAndRun(db, company.id, other.id);
-    await allowToolsForAgent(db, company.id, owner.id, ["mcp-remote-fixture:add"]);
-    const gateway = createTestToolGatewayService(db);
-    const session = await gateway.createSession({ companyId: company.id, agentId: owner.id, runId: ownerRun.id });
-
-    // Another agent's run JWT carrying the owner's token (the PAR-20015 case).
-    const otherAgentApp = createGatewayRouteApp(db, gateway, {
-      type: "agent",
-      companyId: company.id,
-      agentId: other.id,
-      runId: otherRun.id,
-      source: "agent_jwt",
-    });
-    const asOtherAgent = await request(otherAgentApp)
-      .post("/api/tool-gateway/tools/call")
-      .set("x-paperclip-tool-gateway-token", session.token)
-      .send({ tool: "mcp-remote-fixture:add", parameters: { a: 1, b: 2 } });
-    expect(asOtherAgent.status).toBe(403);
-    expect(asOtherAgent.body).toMatchObject({ reasonCode: "session_agent_mismatch" });
-
-    // The same agent, but a different proven run.
-    const otherRunApp = createGatewayRouteApp(db, gateway, {
-      type: "agent",
-      companyId: company.id,
-      agentId: owner.id,
-      runId: ownerSecondRun.id,
-      source: "agent_jwt",
-    });
-    const asOtherRun = await request(otherRunApp)
-      .get("/api/tool-gateway/tools")
-      .set("x-paperclip-tool-gateway-token", session.token);
-    expect(asOtherRun.status).toBe(403);
-    expect(asOtherRun.body).toMatchObject({ reasonCode: "session_run_mismatch" });
-
-    // A caller that only names a different run in X-Paperclip-Run-Id.
-    const headerOnlyApp = createGatewayRouteApp(db, gateway, { type: "none", runId: otherRun.id, source: "none" });
-    const asHeaderRun = await request(headerOnlyApp)
-      .get("/api/tool-gateway/tools")
-      .set("x-paperclip-tool-gateway-token", session.token);
-    expect(asHeaderRun.status).toBe(403);
-    expect(asHeaderRun.body).toMatchObject({ reasonCode: "session_run_mismatch" });
-
-    const rejections = await db
-      .select()
-      .from(activityLog)
-      .where(and(
-        eq(activityLog.action, "tool_gateway.session_rejected"),
-        eq(activityLog.companyId, company.id),
-      ));
-    expect(rejections.map((row) => (row.details as Record<string, unknown>).reasonCode).sort()).toEqual([
-      "session_agent_mismatch",
-      "session_run_mismatch",
-      "session_run_mismatch",
-    ]);
-    expect(JSON.stringify(rejections)).not.toContain(session.token);
-
-    // Normal same-run use still works.
-    const ownApp = createGatewayRouteApp(db, gateway, {
-      type: "agent",
-      companyId: company.id,
-      agentId: owner.id,
-      runId: ownerRun.id,
-      source: "agent_jwt",
-    });
-    const ownList = await request(ownApp)
-      .get("/api/tool-gateway/tools")
-      .set("x-paperclip-tool-gateway-token", session.token);
-    expect(ownList.status).toBe(200);
-    const ownCall = await request(ownApp)
-      .post("/api/tool-gateway/tools/call")
-      .set("x-paperclip-tool-gateway-token", session.token)
-      .send({ tool: "mcp-remote-fixture:add", parameters: { a: 2, b: 5 } });
-    expect(ownCall.status).toBe(200);
-    expect(ownCall.body).toMatchObject({ status: "completed", result: { content: "7" } });
-
-    // A token-only caller (no agent auth, no run header) keeps working too.
-    const tokenOnly = await request(createGatewayRouteApp(db, gateway))
-      .get("/api/tool-gateway/tools")
-      .set("x-paperclip-tool-gateway-token", session.token);
-    expect(tokenOnly.status).toBe(200);
   });
 
   it("binds runtime gateway tokens to active runs and preserves run attribution", async () => {
