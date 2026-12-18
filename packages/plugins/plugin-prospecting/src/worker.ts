@@ -1,0 +1,58 @@
+/**
+ * Prospecting worker (W1-11 skeleton, plan PAR-20807 Stage 2). It keeps the CRM projection and the suppression copy,
+ * answers erasure requests and reports its counts. ICP tools (W1-12), source runs (W1-16), the filter (W1-18) and the
+ * scorer (W1-19) build on this. It never sends mail, never writes the CRM and never spends.
+ */
+import { definePlugin, runWorker, type PluginContext, type PluginPerformActionContext } from "@paperclipai/plugin-sdk";
+import { createAccessGuard, registerCrmProjection } from "@partnersinbiz/pib-plugin-kit";
+import { PROSPECTING_ACCESS_TABLE } from "./access-table.js";
+import { registerProspectingErasure } from "./erase.js";
+import { NAMESPACE, PLUGIN_ID, PLUGIN_VERSION } from "./namespace.js";
+import { registerSuppressionCopy } from "./suppressions.js";
+
+function requiredCompany(context: PluginPerformActionContext): string {
+  const companyId = context.companyId;
+  if (!companyId) throw new Error("companyId is required");
+  return companyId;
+}
+
+export interface ProspectingStatus {
+  version: string;
+  icps: number;
+  candidates: number;
+  tombstones: number;
+  suppressedAddresses: number;
+  crmContacts: number;
+}
+
+/** Counts for one company: the install proof on a staging company, and the base of later status pages. */
+export async function prospectingStatus(ctx: PluginContext, companyId: string): Promise<ProspectingStatus> {
+  const rows = await ctx.db.query<{ icps: number; candidates: number; tombstones: number; suppressed: number; contacts: number }>(
+    `SELECT (SELECT count(*)::int FROM ${NAMESPACE}.icps WHERE company_id = $1) AS icps,
+            (SELECT count(*)::int FROM ${NAMESPACE}.candidates WHERE company_id = $1) AS candidates,
+            (SELECT count(*)::int FROM ${NAMESPACE}.tombstones WHERE company_id = $1) AS tombstones,
+            (SELECT count(*)::int FROM ${NAMESPACE}.suppressed_addresses WHERE company_id = $1) AS suppressed,
+            (SELECT count(*)::int FROM ${NAMESPACE}.crm_contacts WHERE company_id = $1 AND NOT deleted) AS contacts`,
+    [companyId],
+  );
+  const r = rows[0];
+  return { version: PLUGIN_VERSION, icps: r?.icps ?? 0, candidates: r?.candidates ?? 0, tombstones: r?.tombstones ?? 0, suppressedAddresses: r?.suppressed ?? 0, crmContacts: r?.contacts ?? 0 };
+}
+
+const plugin = definePlugin({
+  async setup(ctx) {
+    // Every action goes through the access guard. With the switch off it is a pass-through.
+    const guard = createAccessGuard(ctx, { pluginKey: PLUGIN_ID, table: PROSPECTING_ACCESS_TABLE });
+    // The client check (W1-18) reads the CRM locally: lifecycle, domain, account_ids, and the outreach facts.
+    registerCrmProjection(ctx, NAMESPACE, { companies: true, contacts: true, outreach: true });
+    registerSuppressionCopy(ctx);
+    registerProspectingErasure(ctx);
+    guard.action("prospecting.status", async (_params, context) => prospectingStatus(ctx, requiredCompany(context)));
+  },
+  async onHealth() {
+    return { status: "ok", message: `Prospecting ${PLUGIN_VERSION}` };
+  },
+});
+
+export default plugin;
+runWorker(plugin, import.meta.url);
