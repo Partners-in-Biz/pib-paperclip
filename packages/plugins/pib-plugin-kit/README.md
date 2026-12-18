@@ -188,6 +188,10 @@ Core keeps sending the run's person in `onBehalfOfUserId` for older kits, also f
 
 `ContactSuppressed` has an optional `domain`: a whole-domain row from Campaigns (`email` is empty). A receiver that needs a valid address ignores it.
 
+## Cold mail flag (0.44.0, PAR-20832)
+
+`MailSendRequested.cold?: boolean`: a step of a campaign built from an ICP, or mail to a contact tagged `outbound:*`. The Mailbox (0.15.0) never sends a cold request through the email provider (Resend, Amazon SES: their terms forbid cold mail) or the default account, under any `prefer`, and never falls back; with no cold lane yet it fails for good, unless the company is in dry run (mock outbox). Campaigns 0.43.0 sets it. **Release order:** kit, Mailbox, then Campaigns.
+
 ## Prospecting joins the PiB plugins (0.43.0, PAR-20827)
 
 `PIB_PLUGINS.prospecting` (`partnersinbiz.prospecting`) is new, so it is also in `GUARDED_PLUGINS` (17), `PLUGIN_AREAS` (`prospecting`) and the Cockpit and Setup listener lists. Setup holds a company's `enforce` switch until Prospecting confirms the access revision, so the kit bump, Setup and Prospecting 0.1.0 go out in one release (W1-02 finding). New permission resources `prospecting.leads` and `prospecting.settings` are in no preset. `CAMPAIGNS_ROUTE_CALLERS` (`[prospecting]`) and `CAMPAIGNS_ROUTE_EVENTS` are the allow-list and event names of Campaigns' request/reply routes; nothing subscribes until Campaigns W1-14.

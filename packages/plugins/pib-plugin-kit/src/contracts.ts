@@ -154,6 +154,13 @@ export interface MailSendRequested {
    * Transactional email (invoices, payslips, replies) leaves it unset.
    */
   marketing?: boolean;
+  /**
+   * Cold outreach (kit 0.44.0, PAR-20832): a step of a campaign built from an ICP, or mail to a contact tagged
+   * `outbound:*`. The Mailbox never sends it through the email provider (Resend, Amazon SES: their terms forbid
+   * cold mail) or the company's default account; with no cold lane yet every cold send fails for good, unless the
+   * company is in dry run (the mock outbox records it). Always set together with `marketing`.
+   */
+  cold?: boolean;
 }
 
 /**
