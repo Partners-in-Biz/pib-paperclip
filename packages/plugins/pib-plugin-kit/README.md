@@ -184,6 +184,10 @@ Core keeps sending the run's person in `onBehalfOfUserId` for older kits, also f
 
 `registerCrmProjection(ctx, ns, { ..., outreach: true })` also keeps a contact's `country`, `entity_type`, `lawful_basis`, `basis_source` and `icp_id` on `crm_contacts` (the consumer adds those nullable text columns; Campaigns 028 has them). The CRM (0.65.0) sends them as `CrmContactEvent.outreach`; `cleanContactOutreach` keeps a country only as two upper-case letters and makes blanks null. `outreach: null` clears them; an event without `outreach` (an older CRM) leaves them alone. A consumer without the option gets the 0.40.1 contact upsert byte for byte (`tests/crm-projection-outreach.spec.ts`), so the other nine consumers behave the same when rebuilt. Release order (plan PAR-20807 N1): kit, CRM 0.65.0, then Campaigns 0.37.0; each step is safe on its own (an old CRM sends no `outreach`, an old Campaigns ignores it).
 
+## Outreach verdict (0.42.0, PAR-20823)
+
+`outreach-verdict.ts` is the pure legal verdict for one cold email contact (`outreachVerdict`, `regimeFor`, `hasZaSignal`, `isValidEmailConsent`), shared by Campaigns and Prospecting. Reasons: `no_basis`, `country_blocked`, `unknown_country`, `needs_consent`. Consent is only an email row from Campaigns `channel_consents` (source `form` or `reply`, evidence); CRM `consent_records` is not read. A ZA signal overrides the declared country. Tests: `tests/outreach-verdict.spec.ts`.
+
 ## Budgets and rules to keep
 
 * Skills stay <= 18,000 characters; the Cockpit manual <= 16,000. The Cockpit Operator skill sits at 17,944 against its own test's 17,950, so the shared asking section was rewritten to grow by 3 characters only. Any further growth of `ASKING_SECTION` needs room made in the Cockpit skills first (move reference material into the skill's references).

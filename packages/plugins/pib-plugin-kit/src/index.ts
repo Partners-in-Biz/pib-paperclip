@@ -15,6 +15,7 @@ export * from "./issues.js";
 export * from "./long-description.js";
 export * from "./crm-projection.js";
 export * from "./client-ref.js";
+export * from "./outreach-verdict.js";
 export * from "./client-sites.js";
 export * from "./agent-hire.js";
 export * from "./grants.js";
