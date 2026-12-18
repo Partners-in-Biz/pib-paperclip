@@ -25,4 +25,6 @@ export const PROSPECTING_ACCESS_TABLE: AccessTable = Object.freeze({
   "tool:add-candidates": leads("edit"),
   // The filter chain (W1-18): it moves candidates between new and excluded, so edit.
   "tool:filter-candidates": leads("edit"),
+  // The scorer (W1-19): it moves new candidates to scored, so edit. It never accepts one.
+  "tool:score-candidates": leads("edit"),
 });

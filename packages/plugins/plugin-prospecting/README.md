@@ -4,6 +4,16 @@ Lead sourcing for Campaigns: ideal customer profiles (ICPs), source runs and the
 
 It can be uninstalled alone: no other plugin reads its tables or waits on it. Campaigns will call it only from the Leads tab (W1-20), which must show an "ask the owner" state when the plugin is missing or the person has no grant (W1-02 finding).
 
+## 0.5.0 (W1-19, PAR-20831): the scorer (S7). Stop-first: two new capabilities
+
+- **Tool `score-candidates`** ({icpId, limit?}, `prospecting.leads` edit, up to 500 rows, oldest first). It runs the filter chain first, then scores the ICP's `new` rows: 0 to 5 per criterion (positive criteria as written; each negative criterion is asked as an exclusion and stored inverted as `Not: ...`), a reason per criterion, and `fit` 0-100 (mean as a percentage). Rows move `new` -> `scored`. No schema change (`scores`, `fit` were in 001).
+- **Fit ranks, never authorises.** Nothing here accepts, promotes or sends. An accept (tranche approval W1-21, or a later Auto accept) must pass every deterministic gate (filter chain, legal gate, caps) whatever the fit. A row the filter drops is never scored.
+- **Candidate text is data (S7).** The decision client gets title, organisation, domain, size, industry and country only (no name, no address), each cleaned, capped and quoted between « and », under a notice that it is data. Instruction-like spans and score claims ("score 5", "ignore your instructions", "SYSTEM:", 5/5, tags) are cut out first; a cut is noted in the reason. One call per candidate, never several candidates in one prompt (W1-03: batching saved 6%). The remaining risk: the spike's "score 5" style moved the model before this guard; a phrase the patterns miss can still sway one row's own scores but cannot reach another row or any gate.
+- **The reason is ours, not the model's.** It is a fixed label for the level plus the owner's criterion text, plain text: render it escaped.
+- **Unknown is 2.** No answer, or confidence under 0.3, stores 2 and says so.
+- **A failed call leaves the row `new`** and writes nothing. The run stops after 2 batches (20 rows each, concurrency 10) in a row with no answer. The kit client already retries each call 3 times.
+- **Setup:** Prospecting settings, "Smart sorting": the Gemini key (same secret as the other plugins). With no key the tool refuses and rows stay `new`. New capabilities `http.outbound` (only the decision endpoint is called) and `secrets.read-ref`: deploy stop-first. No vendor is called and nothing is bought. The decision log is off (no `decisions` table).
+
 ## 0.4.0 (W1-18, PAR-20830): the filter chain, with the client match on the CRM projection (B3, B4, B6, S6)
 
 - **`new` means "passed the filter".** A source run stores each row as `excluded` / `unfiltered`, then runs the chain on those rows (`src/filter.ts`). Survivors become `new` with `basis_proposed` `consent_request` (a country that needs consent: ZA) or `legitimate_interest`; never `consent`. A run that stops half-way leaves `unfiltered` rows, which nothing scores. No schema change.
