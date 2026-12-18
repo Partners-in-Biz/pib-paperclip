@@ -25,7 +25,9 @@ import type { PluginContext } from "@paperclipai/plugin-sdk";
 import { CLAIM_TERMS, isModuleEnabled, PIB_PLUGINS, safeFetch, scoreCreative, CREATIVE_PASS_SCORE } from "@partnersinbiz/pib-plugin-kit";
 import { CHANNEL_LABELS, isMessagingChannel, smsLength, SMS_MAX_CHARS, SMS_SEGMENT_WARN, hasOptOutInstruction, withOptOutLine, WHATSAPP_SESSION_MAX, WHATSAPP_TEMPLATE_MAX, type Channel, type MessagingChannel } from "./channels.js";
 import { launchAudience, channelsUsed, type LaunchAudience } from "./audience.js";
-import { campaignMergeValues, listSenderIdentityRows } from "./db.js";
+import { campaignMergeValues, countContactsInCountry, listSenderIdentityRows } from "./db.js";
+import { isColdCampaign } from "./client-exclusion.js";
+import { readCampaignPreferences, readEmailBasisGate, type EmailBasisGate } from "./preferences.js";
 import { BUILT_IN_MERGE_KEYS, MERGE_TOKEN_SOURCE, stepChannel, type CampaignDraft, type CampaignStepDraft } from "./domain.js";
 import { extractLinks, linkConfig, unsubscribeLinkProblem } from "./links.js";
 import { mergeGaps, namesLine, normalizeTokens, type MergeValues } from "./merge.js";
@@ -65,7 +67,7 @@ export interface LinkCheck {
 }
 
 export interface PreflightFacts {
-  campaign: Pick<CampaignDraft, "name" | "delivery" | "clientKind" | "clientRef" | "clientName"> & Partial<Pick<CampaignDraft, "audienceMode">>;
+  campaign: Pick<CampaignDraft, "name" | "delivery" | "clientKind" | "clientRef" | "clientName"> & Partial<Pick<CampaignDraft, "audienceMode" | "icpId" | "liAssessment">>;
   steps: CampaignStepDraft[];
   email: EmailSender | null;
   emailHealth: SenderHealth | null;
@@ -84,7 +86,16 @@ export interface PreflightFacts {
   /** The brand profile's banned words and the client's approved wordings, for the creative rubric. Missing means none. */
   bannedWords?: string[];
   approvedFacts?: string[];
+  /** W1-08: the company's `postalAddress` setting. Missing means this check was not gathered (a caller with no company facts). */
+  postalAddress?: string | null;
+  /** W1-08: the company's email gate. Null when it could not be read (a cold campaign then fails closed). Missing: not gathered. */
+  emailGate?: EmailBasisGate | null;
+  /** W1-08: how many of the eligible contacts are in the UK (country GB). Null: the read failed. Missing: not gathered. */
+  gbContacts?: number | null;
 }
+
+/** W1-08: the footer must name our address when the gate is on or the campaign is cold (icp). */
+export const POSTAL_ADDRESS_MISSING = "The postal address is not set, and the footer of every email must carry it.";
 
 /** Text that means a step was left unfinished. Whole words, upper case, so ordinary prose ("todo list") is not caught. */
 export const PLACEHOLDER_MARKERS = ["NOT-ISSUED-YET", "TODO", "TBC"] as const;
@@ -152,6 +163,18 @@ export function evaluatePreflight(facts: PreflightFacts): PreflightResult {
   const used = channelsUsed(steps);
   // A campaign that opens an issue per step has an agent send each email by hand: there is no automatic sender to check.
   const automatic = campaign.delivery !== "issue";
+
+  // W1-08 (plan PAR-20807 rev 3, section 7): an email names us, our address and where we got the details. Checked only
+  // when the facts were gathered; a cold campaign always needs the address, others only when the gate is warn or enforce.
+  if (used.includes("email") && facts.postalAddress !== undefined) {
+    const cold = isColdCampaign({ icpId: campaign.icpId ?? null });
+    const gateOn = facts.emailGate === "warn" || facts.emailGate === "enforce";
+    if ((cold || gateOn) && !(facts.postalAddress ?? "").trim()) add("error", "no-postal-address", POSTAL_ADDRESS_MISSING, "set the postal address on the Campaigns page settings");
+  }
+  if (facts.gbContacts !== undefined && isColdCampaign({ icpId: campaign.icpId ?? null }) && !(campaign.liAssessment ?? "").trim()) {
+    if (facts.gbContacts === null) add("error", "li-assessment-unknown", "Could not check whether UK contacts are in the audience, so the legitimate-interest assessment cannot be waived.", "try again");
+    else if (facts.gbContacts > 0) add("error", "no-li-assessment", `${facts.gbContacts} UK contact${facts.gbContacts === 1 ? " is" : "s are"} in the audience and the campaign has no legitimate-interest assessment (UK cold email to named staff is personal data).`, "write the legitimate-interest assessment on the campaign");
+  }
 
   if (steps.length === 0) add("error", "no-steps", "The campaign has no steps.", "add-campaign-step");
   // Stage 4d: a client list is sent to like any audience; its members have the stop paths contacts have (unsubscribe,
@@ -403,6 +426,10 @@ export async function gatherPreflight(ctx: PluginContext, companyId: string, cam
   const automatic = campaign.delivery !== "issue";
   const email = automatic && used.includes("email") ? await resolveEmailSender(ctx, companyId, campaign, identityRows) : null;
   const audience = options.audience === false ? null : await launchAudience(ctx, companyId, campaign, steps, [], setup.config.defaultCountry).catch(() => null);
+  const cold = isColdCampaign(campaign);
+  const emailGate: EmailBasisGate | null = used.includes("email") ? await readEmailBasisGate(ctx, companyId, { strict: cold }).catch(() => null) : null;
+  const postalAddress = used.includes("email") ? await readCampaignPreferences(ctx, companyId).then((values) => (typeof values.postalAddress === "string" ? values.postalAddress : null)).catch(() => null) : undefined;
+  const gbContacts = cold && audience ? await countContactsInCountry(ctx, companyId, audience.eligible.map((contact) => contact.id), "GB") : undefined;
   const facts: PreflightFacts = {
     campaign,
     steps,
@@ -414,6 +441,9 @@ export async function gatherPreflight(ctx: PluginContext, companyId: string, cam
     channels,
     audience,
     merge: { values: await campaignMergeValues(ctx, companyId, campaign.id), contacts: audience ? audience.eligible : null },
+    postalAddress,
+    emailGate,
+    gbContacts,
     liveLinks: options.network ? await checkLinks(ctx, steps.flatMap((step) => extractLinks(`${step.body} ${step.htmlBody ?? ""}`))) : null,
   };
   const result = evaluatePreflight(facts);

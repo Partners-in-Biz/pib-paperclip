@@ -81,6 +81,14 @@ export const campaignsPreferences = definePreferences({
       min: 1,
       max: 10000,
     },
+    // W1-08 (plan PAR-20807 rev 3, section 7): the address every marketing email names (POPIA, CAN-SPAM, PECR). Empty by default.
+    postalAddress: {
+      type: "text",
+      label: "Postal address for the email footer",
+      help: "Printed in the footer of every marketing email, with who sent it and where we got the person's details. A cold (icp) campaign, and any company whose email gate is warn or enforce, cannot ask for approval or launch without it.",
+      default: "",
+      max: 300,
+    },
     // W1-07 (plan PAR-20807 rev 3, section 7 and 14 note 7): one default, `off`, everywhere. Only the company owner changes it.
     emailBasisGate: {
       type: "enum",

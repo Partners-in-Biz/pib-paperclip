@@ -312,3 +312,28 @@ describe("creative rubric in step review", () => {
     expect(result.errors.map((e) => e.code).sort()).toEqual(["empty-audience", "unfilled-placeholder"]);
   });
 });
+
+describe("W1-08: the legal footer's address and the UK assessment", () => {
+  const cold = { name: "Cold", delivery: "email" as const, clientKind: null, clientRef: null, clientName: null, icpId: "icp-1" };
+  it("a cold campaign with no postal address is refused; with one it passes", () => {
+    expect(codes(evaluatePreflight(facts({ campaign: cold, postalAddress: "", emailGate: "off" })))).toEqual(["no-postal-address"]);
+    expect(codes(evaluatePreflight(facts({ campaign: cold, postalAddress: "  ", emailGate: null })))).toEqual(["no-postal-address"]);
+    expect(codes(evaluatePreflight(facts({ campaign: cold, postalAddress: "1 Main Rd, Cape Town", emailGate: "off" })))).toEqual([]);
+  });
+  it("a normal campaign needs the address only when the gate is warn or enforce", () => {
+    expect(codes(evaluatePreflight(facts({ postalAddress: "", emailGate: "off" })))).toEqual([]);
+    expect(codes(evaluatePreflight(facts({ postalAddress: "", emailGate: "warn" })))).toEqual(["no-postal-address"]);
+    expect(codes(evaluatePreflight(facts({ postalAddress: null, emailGate: "enforce" })))).toEqual(["no-postal-address"]);
+    expect(codes(evaluatePreflight(facts({ postalAddress: "1 Main Rd", emailGate: "enforce" })))).toEqual([]);
+  });
+  it("a campaign with no email step is not asked for an address", () => {
+    expect(codes(evaluatePreflight(facts({ campaign: cold, steps: [text("sms")], postalAddress: "", emailGate: "enforce", channels: { sms: { ready: true, reason: null, sentFrom: "+141****0100", senderError: null } } })))).not.toContain("no-postal-address");
+  });
+  it("a cold campaign with UK contacts needs a legitimate-interest assessment; unknown count fails closed", () => {
+    const base = { postalAddress: "1 Main Rd", emailGate: "off" as const };
+    expect(codes(evaluatePreflight(facts({ ...base, campaign: cold, gbContacts: 2 })))).toEqual(["no-li-assessment"]);
+    expect(codes(evaluatePreflight(facts({ ...base, campaign: cold, gbContacts: null })))).toEqual(["li-assessment-unknown"]);
+    expect(codes(evaluatePreflight(facts({ ...base, campaign: cold, gbContacts: 0 })))).toEqual([]);
+    expect(codes(evaluatePreflight(facts({ ...base, campaign: { ...cold, liAssessment: "Interest: B2B ops; necessity: ..." }, gbContacts: 2 })))).toEqual([]);
+  });
+});

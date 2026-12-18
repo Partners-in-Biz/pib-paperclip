@@ -16,7 +16,7 @@ function ownStore() {
 }
 
 async function setGate(harness: Harness, value: "off" | "warn" | "enforce") {
-  const saved = await preferencesSave(harness.ctx, { companyId: CO, actor: { type: "user", userId: "local-board" } }, { emailBasisGate: value });
+  const saved = await preferencesSave(harness.ctx, { companyId: CO, actor: { type: "user", userId: "local-board" } }, { emailBasisGate: value, postalAddress: "1 Main Rd, Cape Town" });
   expect(saved.ok).toBe(true);
 }
 

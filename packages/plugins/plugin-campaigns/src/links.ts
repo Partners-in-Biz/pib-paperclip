@@ -165,13 +165,22 @@ export interface EmailFooter {
   html: string;
 }
 
-/** Who sent it and how to stop, appended to every marketing email (POPIA: say who we are and how to opt out). */
-export function emailFooter(input: { senderName: string; link: string | null }): EmailFooter {
+const oneLine = (value: string | null | undefined, max: number): string => (value ?? "").replace(/\s+/g, " ").trim().slice(0, max);
+
+/**
+ * Who sent it, where, why they got it and how to stop, appended to every marketing email (POPIA: say who we are and how
+ * to opt out; W1-08: also our postal address and where we got the person's details). `postalAddress` is the company's
+ * setting and `source` the contact's `basis_source`; either is left out when empty, so a company that has set neither
+ * gets the footer it always had.
+ */
+export function emailFooter(input: { senderName: string; link: string | null; postalAddress?: string | null; source?: string | null }): EmailFooter {
   const name = input.senderName.trim() || "us";
+  const address = oneLine(input.postalAddress, 300);
+  const source = oneLine(input.source, 200);
   const how = input.link ? `unsubscribe here: ${input.link} or reply STOP` : "reply STOP";
-  const text = `\n\n--\nYou are getting this email from ${name}. To stop getting these emails, ${how}.`;
+  const text = `\n\n--\nYou are getting this email from ${name}.${address ? ` Our address: ${address}.` : ""}${source ? ` We got your details from: ${source}.` : ""} To stop getting these emails, ${how}.`;
   const htmlHow = input.link ? `<a href="${escapeHtml(input.link)}">unsubscribe here</a> or reply STOP` : "reply STOP";
-  const html = `<hr><p style="font-size:12px;color:#666666">You are getting this email from ${escapeHtml(name)}. To stop getting these emails, ${htmlHow}.</p>`;
+  const html = `<hr><p style="font-size:12px;color:#666666">You are getting this email from ${escapeHtml(name)}.${address ? ` Our address: ${escapeHtml(address)}.` : ""}${source ? ` We got your details from: ${escapeHtml(source)}.` : ""} To stop getting these emails, ${htmlHow}.</p>`;
   return { text, html };
 }
 

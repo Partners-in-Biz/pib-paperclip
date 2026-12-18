@@ -59,6 +59,7 @@ import {
   stopEnrollment,
   stopEnrollmentsForSender,
   type SentEvent,
+  contactBasisSource,
 } from "./db.js";
 import {
   abSuggestion,
@@ -86,6 +87,7 @@ import {
 import { CHANNEL_LABELS } from "./channels.js";
 import { jevConfigFor, REPLY_QUESTIONS, replyState } from "./jev.js";
 import { appendHtmlFooter, emailFooter, unsubscribeLinks } from "./links.js";
+import { readCampaignPreferences } from "./preferences.js";
 import { renderGaps } from "./merge.js";
 import { firstHeldLog } from "./messaging.js";
 import { PLUGIN_ID } from "./namespace.js";
@@ -193,6 +195,14 @@ export interface ComposedEmail {
   gaps: string[];
 }
 
+/** The two facts the legal footer adds (W1-08): the company's postal address and where we got this person's details. Never throws. */
+async function footerFacts(ctx: PluginContext, companyId: string, contact: { id?: string } | null): Promise<{ postalAddress: string | null; source: string | null }> {
+  const postalAddress = await readCampaignPreferences(ctx, companyId).then((values) => (typeof values.postalAddress === "string" ? values.postalAddress.trim() || null : null)).catch(() => null);
+  const id = contact?.id;
+  const source = id && !id.startsWith("member:") ? await contactBasisSource(ctx, companyId, id) : null;
+  return { postalAddress, source };
+}
+
 /**
  * The email a contact receives for a step: subject and body with their name
  * filled in, and the footer that says who sent it and how to stop (plus the
@@ -200,13 +210,13 @@ export interface ComposedEmail {
  */
 export async function composeEmail(
   ctx: PluginContext,
-  input: { companyId: string; step: CampaignStepDraft; contact: { name: string; emails?: string[] | null; account_ids?: string[] | null } | null; email: string; senderKey: string; senderName: string; campaign: CampaignDraft },
+  input: { companyId: string; step: CampaignStepDraft; contact: { id?: string; name: string; emails?: string[] | null; account_ids?: string[] | null } | null; email: string; senderKey: string; senderName: string; campaign: CampaignDraft },
 ): Promise<ComposedEmail> {
   const { step } = input;
   const links = await unsubscribeLinks(ctx, input.companyId, { email: input.email, senderKey: input.senderKey });
   const vars = { ...(await personalVars(ctx, input.companyId, input.campaign, input.contact)), unsubscribeUrl: links.landing };
   const bodyText = personalize(step.body, vars);
-  const footer = emailFooter({ senderName: input.senderName, link: links.landing });
+  const footer = emailFooter({ senderName: input.senderName, link: links.landing, ...(await footerFacts(ctx, input.companyId, input.contact)) });
   const text = `${bodyText}${footer.text}`;
   const html = step.htmlBody
     ? appendHtmlFooter(personalize(step.htmlBody, vars), footer.html)
@@ -234,7 +244,7 @@ export interface HandSentEmail {
  */
 export async function handSentEmail(
   ctx: PluginContext,
-  input: { companyId: string; campaign: CampaignDraft | null; step: CampaignStepDraft; contact: { name: string; emails?: string[] | null; account_ids?: string[] | null } | null },
+  input: { companyId: string; campaign: CampaignDraft | null; step: CampaignStepDraft; contact: { id?: string; name: string; emails?: string[] | null; account_ids?: string[] | null } | null },
 ): Promise<HandSentEmail> {
   const { companyId, campaign, step, contact } = input;
   const senderName = await senderDisplayName(ctx, companyId, campaign);
@@ -250,7 +260,7 @@ export async function handSentEmail(
   try {
     const vars = await personalVars(ctx, companyId, campaign, contact);
     const subject = personalize(step.subject, vars);
-    const text = `${personalize(step.body, vars)}${emailFooter({ senderName, link: null }).text}`;
+    const text = `${personalize(step.body, vars)}${emailFooter({ senderName, link: null, ...(await footerFacts(ctx, companyId, contact)) }).text}`;
     return { subject, text, link: null, gaps: renderGaps([subject, text, step.htmlBody ? personalize(step.htmlBody, vars) : ""], step, vars.custom) };
   } catch (error) {
     // Never throws: a failure is a gap, so nobody is handed a text with a token in it.
