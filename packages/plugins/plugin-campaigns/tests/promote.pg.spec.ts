@@ -92,7 +92,8 @@ describe.skipIf(!available)("promote-tranche (postgres)", () => {
       if (!out.data) throw new Error(`request-campaign-approval failed: ${out.error}`);
       const row = (await pg.client.query(`SELECT icp_snapshot FROM ${T} WHERE id = $1`, [campaignId])).rows[0] as { icp_snapshot: Record<string, unknown> };
       await harness.performAction("campaigns.approve", { campaignId, audienceHash: row.icp_snapshot.audienceHash }, person);
-      return String((await pg.client.query(`SELECT approval_issue_id FROM ${T} WHERE id = $1`, [campaignId])).rows[0].approval_issue_id);
+      const issue = (await pg.client.query(`SELECT approval_issue_id FROM ${T} WHERE id = $1`, [campaignId])).rows[0] as { approval_issue_id: string };
+      return String(issue.approval_issue_id);
     };
     return { harness, campaignId, promote, approve, asked, setAnswer: (fn: typeof answer) => { answer = fn; } };
   }
