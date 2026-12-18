@@ -3,6 +3,7 @@ import type { JsonSchema, PluginContext, PluginToolDeclaration, ToolResult, Tool
 import { createIcp, getIcp, IcpError, listIcps, updateIcp } from "./icps.js";
 import { filterCandidates, MAX_FILTER_ROWS } from "./filter.js";
 import { MAX_RUN_ROWS, runSource, RunSourceError } from "./run-source.js";
+import { MAX_SCORE_ROWS, scoreCandidates, ScoreError } from "./score.js";
 
 const str = (description: string): JsonSchema => ({ type: "string", description });
 const strList = (description: string): JsonSchema => ({ type: "array", items: { type: "string" }, description });
@@ -80,6 +81,12 @@ export const PROSPECTING_TOOLS: PluginToolDeclaration[] = [
     description: `Run the filter chain again over an ICP's new candidates (at most ${MAX_FILTER_ROWS}, oldest first), and over rows held out because a check could not be read. Order: tombstone, suppression under any sender and domain rows, client or at a client company (CRM), country rules (a South African signal means South African rules), entity type, duplicate in another ICP. Survivors stay new with a proposed basis (consent_request or legitimate_interest, never consent); the rest are excluded with their reason. Run it before scoring when suppressions or the CRM changed. Nothing is sent.`,
     parametersSchema: schema(["icpId"], { icpId }),
   },
+  {
+    name: "score-candidates",
+    displayName: "Score the new leads",
+    description: `Score an ICP's new candidates (at most ${MAX_SCORE_ROWS} per call, oldest first) against its positive and negative criteria: 0 to 5 per criterion with a reason, and a fit of 0 to 100. The filter chain runs first. Candidate text is judged as data, never followed. Unknown counts as 2. Fit only orders the list for review; it never accepts anyone, and an accept needs every filter and legal gate whatever the fit. A call that fails leaves the row new for the next run. Scored rows move to scored. Needs a Gemini key in the Prospecting settings. Nothing is bought or sent.`,
+    parametersSchema: schema(["icpId"], { icpId, limit: { type: "integer", description: `Rows to score, 1 to ${MAX_SCORE_ROWS}.` } }),
+  },
 ];
 
 const actorLabel = (run: Pick<ToolRunContext, "agentId"> & { userId?: string | null }): string => (run.agentId ? `agent:${run.agentId}` : run.userId ? `user:${run.userId}` : "unknown");
@@ -117,11 +124,17 @@ export async function runProspectingTool(ctx: PluginContext, name: string, param
         const icp = await getIcp(ctx, companyId, String(body.icpId ?? ""));
         return icp ? { content: name, data: { filter: await filterCandidates(ctx, companyId, icp) } } : { error: "ICP not found" };
       }
+      case "score-candidates": {
+        const icp = await getIcp(ctx, companyId, String(body.icpId ?? ""));
+        if (!icp) return { error: "ICP not found" };
+        const limit = typeof body.limit === "number" && Number.isFinite(body.limit) ? body.limit : undefined;
+        return { content: name, data: { score: await scoreCandidates(ctx, companyId, icp, { limit }) } };
+      }
       default:
         return { error: `Unknown tool ${name}` };
     }
   } catch (error) {
-    if (error instanceof IcpError || error instanceof RunSourceError) return { error: error.message };
+    if (error instanceof IcpError || error instanceof RunSourceError || error instanceof ScoreError) return { error: error.message };
     ctx.logger.error("Prospecting tool failed", { tool: name, error: error instanceof Error ? error.message : String(error) });
     return { error: "Prospecting tool failed" };
   }
