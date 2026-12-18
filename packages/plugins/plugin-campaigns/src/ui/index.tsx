@@ -55,7 +55,7 @@ import { WeeklyReview } from "./weekly-review.js";
 import { OutreachRulesEditor, type RulesChangeResult } from "./outreach-rules.js";
 import type { RulesView } from "../outreach-editor.js";
 import { runCrmAction, type AddPeopleApi, type ApplyResult, type ClientLeadsResult, type CrmCall, type ImportCounts, type ListMember, type PickResult, type PreviewResult } from "./add-people.js";
-import { prospectingCall, type LeadsApi, type LeadsPageData } from "./leads.js";
+import { prospectingCall, type LeadsApi, type LeadsPageData, type PromoteOutcome } from "./leads.js";
 import { CampaignDetail, ModePill, audienceText, type CampaignDetailData } from "./detail.js";
 import type { CampaignChange } from "../db.js";
 import type { ResultsPayload } from "./results.js";
@@ -290,6 +290,7 @@ function CampaignsPageBody({ context }: PluginPageProps) {
   const audienceContacts = useCampaignsAction("campaigns.audience-contacts");
   const audienceLeads = useCampaignsAction("campaigns.audience-leads");
   const audiencePickLeads = useCampaignsAction("campaigns.audience-pick-leads");
+  const promoteTranche = useCampaignsAction("campaigns.promote-tranche");
   const [ab, setAb] = useState<AbSuggestion | null>(null);
   const [delivery, setDelivery] = useState<"issue" | "email" | "auto">("issue");
   const [snapshot, setSnapshot] = useState<Snapshot | null>(null);
@@ -573,6 +574,8 @@ function CampaignsPageBody({ context }: PluginPageProps) {
 
   const leadsApi = useMemo<LeadsApi | undefined>(() => {
     const icpId = detail?.campaign.icpId;
+    const campaignId = detail?.campaign.id;
+    const trancheApproved = Boolean(detail?.campaign.trancheApprovedAt);
     if (!icpId || !context.companyId) return undefined;
     const companyId = context.companyId;
     const call = (action: string, params: Record<string, unknown>) => runCrmAction(companyId, prospectingCall(action, { icpId, ...params }));
@@ -580,8 +583,10 @@ function CampaignsPageBody({ context }: PluginPageProps) {
       list: ({ status, cursor }) => call("prospecting.leads-list", { status, cursor }) as Promise<LeadsPageData>,
       reject: (candidateIds) => call("prospecting.leads-reject", { candidateIds }) as Promise<{ ok?: boolean; error?: string; rejected: number }>,
       accept: (candidateIds) => call("prospecting.leads-accept", { candidateIds }) as Promise<{ ok?: boolean; error?: string; accepted: number; held: Array<{ id: string; reason: string }> }>,
+      // W1-22: once the tranche is approved, Add to the CRM (the CRM import runs in this person's session).
+      promotion: campaignId && trancheApproved ? { promote: () => promoteTranche({ campaignId }) as Promise<PromoteOutcome>, runCrm: (c: CrmCall) => runCrmAction(companyId, c) } : undefined,
     };
-  }, [detail?.campaign.icpId, context.companyId]);
+  }, [detail?.campaign.icpId, detail?.campaign.id, detail?.campaign.trancheApprovedAt, context.companyId, promoteTranche]);
 
   const body = (
     <>

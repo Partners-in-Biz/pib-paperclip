@@ -14,6 +14,7 @@ import { registerCampaignsClient } from "./campaigns-client.js";
 import { SKILLS } from "./skills.js";
 import { acceptTranche, LeadsError, listLeads, rejectLeads } from "./leads.js";
 import { registerTrancheRoute } from "./tranche.js";
+import { registerPromoteRoute } from "./promote.js";
 
 function requiredCompany(context: PluginPerformActionContext): string {
   const companyId = context.companyId;
@@ -61,6 +62,8 @@ const plugin = definePlugin({
     registerCampaignsClient(ctx);
     // The tranche snapshot Campaigns stores with a tranche approval and checks again before it launches (W1-21).
     registerTrancheRoute(ctx);
+    // Promotion of an approved tranche into the CRM (W1-22): Campaigns asks, the person's page sends the CRM import.
+    registerPromoteRoute(ctx);
     for (const tool of PROSPECTING_TOOLS) {
       guard.tool(tool.name, tool, async (params, run) => {
         await skillSync.soon(run.companyId);

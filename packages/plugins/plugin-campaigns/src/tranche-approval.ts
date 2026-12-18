@@ -103,11 +103,15 @@ export function trancheUnreadable(reason: string): string {
 }
 
 type Ask = (companyId: string, icpId: string, timeoutMs?: number) => Promise<TrancheRead>;
+/** A raw request/reply on the Prospecting route: the reply's payload, or the failure reason. */
+export type RouteReply = { ok: true; payload: Record<string, unknown> } | { ok: false; reason: string };
+type Request = (name: string, companyId: string, body: Record<string, unknown>, timeoutMs?: number) => Promise<RouteReply>;
 const clients = new WeakMap<object, Ask>();
+const requesters = new WeakMap<object, Request>();
 
 /** Subscribes to Prospecting's replies once per worker. Called from `setup`. */
 export function registerProspectingClient(ctx: Pick<PluginContext, "events">): Ask {
-  const pending = new Map<string, { companyId: string; icpId: string; resolve: (r: TrancheRead) => void }>();
+  const pending = new Map<string, { companyId: string; resolve: (r: RouteReply) => void }>();
   const answer = (name: string, ok: boolean) =>
     ctx.events.on(pluginEvent(PIB_PLUGINS.prospecting, name), async (event: PluginEvent) => {
       const payload = (event.payload ?? {}) as Record<string, unknown>;
@@ -116,28 +120,42 @@ export function registerProspectingClient(ctx: Pick<PluginContext, "events">): A
       // A reply for another company never resolves a request.
       if (!entry || entry.companyId !== event.companyId) return;
       pending.delete(requestId);
-      if (!ok) return entry.resolve({ ok: false, reason: str(payload.reason, 300) ?? "failed" });
-      const reading = parseReading(payload.snapshot, entry.icpId);
-      entry.resolve(reading ? { ok: true, reading } : { ok: false, reason: "bad_reply" });
+      entry.resolve(ok ? { ok: true, payload } : { ok: false, reason: str(payload.reason, 300) ?? "failed" });
     });
   answer(PROSPECTING_ROUTE_EVENTS.trancheRead, true);
   answer(PROSPECTING_ROUTE_EVENTS.trancheFailed, false);
-  const ask: Ask = (companyId, icpId, timeoutMs = PROSPECTING_WAIT_MS) =>
-    new Promise<TrancheRead>((resolve) => {
+  // Promotion into the CRM (W1-22, `promote.ts`).
+  answer(PROSPECTING_ROUTE_EVENTS.promoteRead, true);
+  answer(PROSPECTING_ROUTE_EVENTS.promoteFailed, false);
+  const request: Request = (name, companyId, body, timeoutMs = PROSPECTING_WAIT_MS) =>
+    new Promise<RouteReply>((resolve) => {
       const requestId = randomUUID();
       const timer = setTimeout(() => {
         pending.delete(requestId);
         resolve({ ok: false, reason: "no_ack" });
       }, timeoutMs);
-      pending.set(requestId, { companyId, icpId, resolve: (r) => { clearTimeout(timer); resolve(r); } });
-      ctx.events.emit(PROSPECTING_ROUTE_EVENTS.trancheRequested, companyId, { icpId, requestId }).catch(() => {
+      pending.set(requestId, { companyId, resolve: (r) => { clearTimeout(timer); resolve(r); } });
+      ctx.events.emit(name, companyId, { ...body, requestId }).catch(() => {
         if (!pending.delete(requestId)) return;
         clearTimeout(timer);
         resolve({ ok: false, reason: "emit_failed" });
       });
     });
+  const ask: Ask = async (companyId, icpId, timeoutMs) => {
+    const reply = await request(PROSPECTING_ROUTE_EVENTS.trancheRequested, companyId, { icpId }, timeoutMs);
+    if (!reply.ok) return reply;
+    const reading = parseReading(reply.payload.snapshot, icpId);
+    return reading ? { ok: true, reading } : { ok: false, reason: "bad_reply" };
+  };
   clients.set(ctx.events, ask);
+  requesters.set(ctx.events, request);
   return ask;
+}
+
+/** One request on the Prospecting route (W1-22 promotion). Not registered (no setup) reads as a failure, never as empty. */
+export async function askProspecting(ctx: Pick<PluginContext, "events">, name: string, companyId: string, body: Record<string, unknown>, timeoutMs?: number): Promise<RouteReply> {
+  const request = requesters.get(ctx.events);
+  return request ? request(name, companyId, body, timeoutMs) : { ok: false, reason: "not_registered" };
 }
 
 /** The ICP criteria and accepted tranche now. Not registered (no setup) reads as a failure, never as empty. */

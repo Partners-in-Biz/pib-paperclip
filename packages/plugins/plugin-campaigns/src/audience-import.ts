@@ -215,7 +215,7 @@ export function readProvenance(params: Record<string, unknown>, addedBy: string 
   return { source, lawfulBasis: basis as LawfulBasisValue, addedBy };
 }
 
-function csvCell(value: string): string {
+export function csvCell(value: string): string {
   return /[",\r\n]/.test(value) ? `"${value.replace(/"/g, '""')}"` : value;
 }
 
