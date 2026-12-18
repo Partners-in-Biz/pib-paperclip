@@ -19,7 +19,7 @@ import { actionActor, actorRef, logCampaignActivity, toolActor, type CampaignAct
 import { campaignChangesAction, recordCampaignChange } from "./changes.js";
 import { addRunningVariant, bVersionStep, clearWinner, isRunning, undoRunningVariant } from "./running-variant.js";
 import { decideChangeAction, reviewChangeTool } from "./change-proposals.js";
-import { assertAgentMay, resumeRule } from "./mode-gates.js";
+import { assertAgentMay, assertModeAllowed, resumeRule } from "./mode-gates.js";
 import { mayStillSend } from "./auto-pause.js";
 import {
   definePlugin,
@@ -748,7 +748,8 @@ async function campaignDetail(ctx: PluginContext, companyId: string, params: Rec
   const deciding = campaign.status === "draft" && Boolean(campaign.approvalIssueId);
   // One of our own brands is decided like an own campaign, so its bar shows the current clients too.
   const forClient = await isClientCampaign(ctx, companyId, campaign);
-  const customers = deciding && fingerprint && !forClient ? await customerCount(ctx, companyId, fingerprint.contactIds).catch(() => null) : null;
+  const countsCustomers = Boolean(deciding && fingerprint && !forClient);
+  const customers = countsCustomers ? await customerCount(ctx, companyId, fingerprint!.contactIds) : null;
   const merge = await mergeMissingLines(ctx, companyId, campaign, steps).catch(() => null);
   return {
     campaign: {
@@ -774,10 +775,13 @@ async function campaignDetail(ctx: PluginContext, companyId: string, params: Rec
           willGet: audience.eligible.length,
           leftOut: audience.suppressedCount,
           notReachable: audience.notReachable,
+          clientExcluded: audience.clientExcluded,
           reach: audience.reach,
           sample: audience.eligible.slice(0, 5).map((contact) => contact.name),
           firstNames: audience.eligible.slice(0, 8).map((contact) => firstName(contact.name)),
           customers,
+          // The count was asked for and the CRM read failed: the bar says unknown, never 0 (S6).
+          customersUnknown: countsCustomers && customers === null,
           hash: fingerprint!.hash,
         }
       : null,
@@ -1125,6 +1129,8 @@ export interface LaunchResult {
   skippedSuppressed: number;
   /** Left out of a text campaign: no mobile number, or no opt-in on record for this sender. */
   skippedNotReachable?: number;
+  /** Left out as current or former clients: a cold campaign never reaches one (W1-23). */
+  skippedClients?: number;
   /** Already running in this campaign. */
   skippedRunning: number;
   audience: string;
@@ -1161,7 +1167,7 @@ async function launchCampaign(
   if (!checked.ok) throw new CampaignError(`It cannot launch yet: ${checked.errors.map((finding) => finding.message).join(" ")}`);
   const explicitIds = options.contactIds ?? [];
   const setup = await messagingSetup(ctx, companyId);
-  const { contacts, eligible, suppressedCount, notReachable } = await launchAudience(ctx, companyId, campaign, steps, explicitIds, setup.config.defaultCountry);
+  const { contacts, eligible, suppressedCount, notReachable, clientExcluded } = await launchAudience(ctx, companyId, campaign, steps, explicitIds, setup.config.defaultCountry);
   if (explicitIds.length > 0 && contacts.length < explicitIds.length) {
     const known = new Set(contacts.map((contact) => contact.id));
     const missing = explicitIds.filter((id) => !known.has(id));
@@ -1189,11 +1195,14 @@ async function launchCampaign(
   // approval was given: the Approve button, the approval issue marked done by hand, the catch-up job or the launch tool.
   if (campaign.status === "draft" && !forClient) {
     const customers = await customerCount(ctx, companyId, eligible.map((contact) => contact.id));
-    if (customers > 0) {
+    // Unknown (a failed CRM read) is decided like reaching clients: the owner approves (S6).
+    if (customers !== 0) {
       const owner = await companyOwnerUserId(ctx, companyId);
       const approval = campaign.approvalIssueId ? await ctx.issues.get(campaign.approvalIssueId, companyId).catch(() => null) : null;
       const decider = options.approvedByUserId ?? approval?.assigneeUserId ?? null;
-      const reach = `This campaign reaches ${customers} current client${customers === 1 ? "" : "s"}, so only the company owner approves it`;
+      const reach = customers === null
+        ? "The current clients in this campaign's audience could not be counted (unknown), so only the company owner approves it"
+        : `This campaign reaches ${customers} current client${customers === 1 ? "" : "s"}, so only the company owner approves it`;
       if (!owner) throw new CampaignError(`${reach}, and no company owner is known. Set the owner in the Cockpit first.`);
       if (decider !== owner) throw new CampaignError(`${reach}. The owner clicks Approve and launch on the campaign.`);
     }
@@ -1240,13 +1249,14 @@ async function launchCampaign(
     campaign,
     details: { from, enrolled, ...(again ? { pausedBy: campaign.pausedBy ?? null } : {}) },
   });
-  return { campaignId: campaign.id, status: "active", enrolled, skippedSuppressed: suppressedCount, skippedNotReachable: notReachable, skippedRunning, audience, firstStepAt: start.toISOString() };
+  return { campaignId: campaign.id, status: "active", enrolled, skippedSuppressed: suppressedCount, skippedNotReachable: notReachable, skippedClients: clientExcluded, skippedRunning, audience, firstStepAt: start.toISOString() };
 }
 
 function launchSummary(result: LaunchResult): string {
   const skipped = [
     result.skippedSuppressed ? `${result.skippedSuppressed} left out (unsubscribed or bounced)` : "",
     result.skippedNotReachable ? `${result.skippedNotReachable} left out (no mobile number or no opt-in on record)` : "",
+    result.skippedClients ? `${result.skippedClients} left out (current or former clients)` : "",
     result.skippedRunning ? `${result.skippedRunning} already in it` : "",
   ].filter(Boolean).join(", ");
   const first = Date.parse(result.firstStepAt) > Date.now() + 60_000 ? ` The first step is due ${result.firstStepAt.slice(0, 16).replace("T", " ")} UTC.` : "";
@@ -1411,6 +1421,8 @@ async function setMode(ctx: PluginContext, companyId: string, params: Record<str
   if (!mode) throw new CampaignError("mode must be off, safe or full.");
   if (!actor || actor.kind === "auto") throw new CampaignError("Only a signed-in person or an agent changes a campaign's mode.");
   const from = campaign.autopilotMode ?? "safe";
+  // Before the agent rule: Auto on a cold campaign is refused for a person and an agent alike (W1-23, B5).
+  assertModeAllowed(campaign, mode);
   if (actor.kind === "agent") {
     const rule = agentMaySetMode(from, mode);
     if (!rule.allowed) throw new CampaignError(rule.reason);
@@ -1657,7 +1669,7 @@ async function requestApproval(ctx: PluginContext, companyId: string, params: Re
     throw new CampaignError(`Fix these before asking for approval (preflight-campaign shows them again):\n${preflight.errors.map((finding) => `- ${finding.message}${finding.fix ? ` (${finding.fix})` : ""}`).join("\n")}`);
   }
   const setup = await messagingSetup(ctx, companyId);
-  const { contacts, eligible, suppressedCount, notReachable, reach, agentRecorded } = await launchAudience(ctx, companyId, campaign, steps, [], setup.config.defaultCountry);
+  const { contacts, eligible, suppressedCount, notReachable, clientExcluded, reach, agentRecorded } = await launchAudience(ctx, companyId, campaign, steps, [], setup.config.defaultCountry);
   const audience = audienceLine(campaign, contacts.length);
   const start = campaign.startAt && Date.parse(campaign.startAt) > Date.now() ? `on ${campaign.startAt.slice(0, 10)}` : "as soon as it is approved";
   const preview = steps
@@ -1689,7 +1701,7 @@ async function requestApproval(ctx: PluginContext, companyId: string, params: Re
     "",
     `See every email, who gets it and when on the Campaigns page: [${campaign.name}](${await campaignPageLink(ctx, companyId, campaign)}).`,
     "",
-    `- **Audience:** ${audience}${suppressedCount ? `. ${suppressedCount} unsubscribed or bounced address${suppressedCount === 1 ? " is" : "es are"} left out, so ${eligible.length} get it` : ""}${notReachable ? `. ${notReachable} ha${notReachable === 1 ? "s" : "ve"} no mobile number or no opt-in on record and ${notReachable === 1 ? "is" : "are"} left out` : ""}.`,
+    `- **Audience:** ${audience}${suppressedCount ? `. ${suppressedCount} unsubscribed or bounced address${suppressedCount === 1 ? " is" : "es are"} left out, so ${eligible.length} get it` : ""}${notReachable ? `. ${notReachable} ha${notReachable === 1 ? "s" : "ve"} no mobile number or no opt-in on record and ${notReachable === 1 ? "is" : "are"} left out` : ""}${clientExcluded ? `. ${clientExcluded} current or former client${clientExcluded === 1 ? " is" : "s are"} left out (a cold campaign never reaches a client)` : ""}.`,
     deliveryLine,
     ...(automatic && preflight.sentAs ? [`- **Sent as:** ${preflight.sentAs}.`] : []),
     ...(automatic && used.includes("email") ? ["- **Added to every email:** who sent it and how to stop (an unsubscribe link and \"reply STOP\"), after the text below."] : []),

@@ -61,10 +61,14 @@ export interface CampaignDetailData {
     willGet: number;
     leftOut: number;
     notReachable?: number;
+    /** Left out as clients (cold campaign, W1-23). */
+    clientExcluded?: number;
     sample: string[];
     /** For the approval bar: first names of the first few, current clients among them (own campaign), and the hash Approve sends. */
     firstNames?: string[];
     customers?: number | null;
+    /** True when the current clients were counted and the CRM read failed: shown as unknown. */
+    customersUnknown?: boolean;
     hash?: string;
   } | null;
   enrolled: {
@@ -327,6 +331,7 @@ export function CampaignDetail({ data, actions, linkFor, now = new Date(), initi
               <strong>{plural(audience.willGet, "contact")}</strong> will get it
               {audience.leftOut ? <span style={{ color: tokens.muted }}> · {audience.leftOut} left out (unsubscribed or bounced)</span> : null}
               {audience.notReachable ? <span style={{ color: tokens.muted }}> · {audience.notReachable} left out (no mobile number or no opt-in)</span> : null}
+              {audience.clientExcluded ? <span style={{ color: tokens.muted }}> · {audience.clientExcluded} left out (current or former clients)</span> : null}
               {audience.willGet === 0 ? <span style={{ color: tone("warn").fg }}> · nobody matches this audience yet</span> : null}
             </p>
           ) : <Muted>The audience could not be read just now.</Muted>

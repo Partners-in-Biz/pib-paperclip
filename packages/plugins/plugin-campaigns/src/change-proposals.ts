@@ -11,7 +11,7 @@
 import { randomUUID } from "node:crypto";
 import type { PluginContext, PluginPerformActionContext } from "@paperclipai/plugin-sdk";
 import { capText, fenceFor, HANDOFF_DATA_HEADING, inlineData } from "@partnersinbiz/pib-plugin-kit/handoff";
-import { agentMay, CAMPAIGN_MODE_LABELS, DEFAULT_CAMPAIGN_MODE, openApprovalIssue, readCompanyRoles, resolveApprover } from "@partnersinbiz/pib-plugin-kit";
+import { agentMay, CAMPAIGN_MODE_LABELS, openApprovalIssue, readCompanyRoles, resolveApprover } from "@partnersinbiz/pib-plugin-kit";
 import { actorRef, logCampaignActivity, type CampaignActor } from "./activity.js";
 import { checkBVersion, type BVersionCheck } from "./b-version-check.js";
 import {
@@ -19,7 +19,7 @@ import {
   setProposedChangeDetail, type CampaignChange,
 } from "./db.js";
 import { CampaignError, clientPrefix, type CampaignDraft, type CampaignStepDraft } from "./domain.js";
-import { campaignScope } from "./mode-gates.js";
+import { campaignScope, coldPersonOnlyReason, gateMode } from "./mode-gates.js";
 import { PLUGIN_ID } from "./namespace.js";
 import { changeOrigin } from "./origins.js";
 import { companyOwnerUserId, approverUserId } from "./owner.js";
@@ -40,7 +40,9 @@ export interface VariantRoute {
 
 /** The mode gate for an agent's B version on a running campaign: refuses (Off; Auto on client work) or says how it goes on. */
 export async function agentVariantRoute(ctx: PluginContext, companyId: string, campaign: CampaignDraft, actor: CampaignActor | null): Promise<VariantRoute> {
-  const decision = agentMay(campaign.autopilotMode ?? DEFAULT_CAMPAIGN_MODE, "add-running-variant", await campaignScope(ctx, companyId, campaign, true));
+  const cold = coldPersonOnlyReason(campaign, "add-running-variant");
+  if (cold) throw new CampaignError(actor ? cold : `${cold} (The caller is not known, so it counts as an agent.)`);
+  const decision = agentMay(gateMode(campaign), "add-running-variant", await campaignScope(ctx, companyId, campaign, true));
   if (decision.verdict === "propose") return { auto: false, approver: decision.approver ?? "person", clientYes: decision.clientYes === true };
   if (decision.allowed && decision.condition === "variant-limits") return { auto: true, approver: "person", clientYes: false };
   throw new CampaignError(actor ? decision.reason : `${decision.reason} (The caller is not known, so it counts as an agent.)`);
@@ -80,7 +82,7 @@ export async function proposeRunningVariant(
     throw new CampaignError(ONE_OPEN);
   }
   const why = !route.auto
-    ? `${CAMPAIGN_MODE_LABELS[campaign.autopilotMode ?? DEFAULT_CAMPAIGN_MODE]} mode: an agent's new version waits for ${route.approver === "owner" ? "the company owner" : "a person"}${route.clientYes ? ", with the client's written yes" : ""}.`
+    ? `${CAMPAIGN_MODE_LABELS[gateMode(campaign)]} mode: an agent's new version waits for ${route.approver === "owner" ? "the company owner" : "a person"}${route.clientYes ? ", with the client's written yes" : ""}.`
     : check!.needsPerson
       ? `The mechanical check found a changed ${[...new Set(check!.differences.map((d) => d.kind))].join(", ")}, so a person decides whatever the Reviewer would say.`
       : toReviewer ? "Auto mode: the Reviewer checks it; on a pass it goes live." : "Auto mode, but this company has no Reviewer for outward work, so a person decides.";

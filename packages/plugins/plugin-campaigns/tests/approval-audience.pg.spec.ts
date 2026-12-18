@@ -6,6 +6,8 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { customerCount } from "../src/approval-audience.js";
+import { launchAudience } from "../src/audience.js";
 import { clearApproval, getCampaign, insertCampaign, saveCampaign, setApprovalAudience, setClientYes } from "../src/db.js";
 import type { CampaignDraft } from "../src/domain.js";
 import { NAMESPACE } from "../src/namespace.js";
@@ -101,5 +103,77 @@ describe.skipIf(!available)("client's yes and approved audience columns (postgre
     expect(Number.isFinite(Date.parse(recorded!.clientYesAt!))).toBe(true);
     await clearApproval(h.ctx, "new-1");
     expect(await getCampaign(h.ctx, "new-1")).toMatchObject({ approvalIssueId: null, clientYesRef: null, clientYesBy: null, clientYesAt: null, approvalAudienceCount: 12, approvalAudienceHash: "abc" });
+  });
+});
+
+describe.skipIf(!available)("who counts as a client, and cold campaigns never reach one (W1-23, B6; postgres)", () => {
+  let h: PgHarness;
+  beforeAll(async () => {
+    h = await startPg();
+  }, 60_000);
+  afterAll(async () => {
+    await h?.stop();
+  });
+  beforeEach(async () => {
+    await h.reset();
+    const company = (id: string, lifecycle: string | null) =>
+      h.client.query(`INSERT INTO ${NAMESPACE}.crm_companies (id, company_id, name, lifecycle, updated_at) VALUES ($1, 'c', $1, $2, now())`, [id, lifecycle]);
+    await company("cust-co", "customer");
+    await company("gone-co", "churned");
+    await company("pros-co", "prospect");
+    await company("none-co", null);
+    const contact = (id: string, lifecycle: string | null, accounts: string[], tags: string[] = []) =>
+      h.client.query(
+        `INSERT INTO ${NAMESPACE}.crm_contacts (id, company_id, name, emails, lifecycle, tags, account_ids, updated_at) VALUES ($1, 'c', $1, ARRAY[$2]::text[], $3, $4::text[], $5::text[], now())`,
+        [id, `${id}@x.test`, lifecycle, tags, accounts],
+      );
+    await contact("lead-at-customer", "lead", ["cust-co"]);
+    await contact("churned", "churned", []);
+    await contact("lead-at-churned", "lead", ["gone-co"]);
+    await contact("customer", "customer", []);
+    await contact("no-lifecycle", null, []);
+    await contact("partner", "lead", [], ["partner"]);
+    await contact("supplier", "prospect", ["pros-co"], ["supplier"]);
+    await contact("lead-at-prospect", "lead", ["pros-co"]);
+    await contact("prospect-at-none", "prospect", ["none-co"]);
+    await contact("lead-no-account", "lead", []);
+    await contact("outbound-churned", "churned", [], ["outbound:icp-1"]);
+  });
+
+  const draft = (extra: Partial<CampaignDraft> = {}): CampaignDraft => ({
+    id: "cmp-x", companyId: "c", name: "Cold", description: "", status: "draft", fromName: "PiB", fromLocal: "hello", replyTo: null, audienceTags: [],
+    startAt: null, endAt: null, approvalIssueId: null, winnerVariant: null, clientKind: null, clientRef: null, clientName: null,
+    audienceMode: "tags", delivery: "email", ownerUserId: "user-peet", ownerAgentId: null, ...extra,
+  } as CampaignDraft);
+  const reached = async (campaign: CampaignDraft, ids: string[]) => {
+    const audience = await launchAudience(h.ctx, "c", campaign, [], ids);
+    return { ids: audience.eligible.map((c) => c.id).sort(), clientExcluded: audience.clientExcluded };
+  };
+
+  it("a lead contact at a customer company counts 1; a customer contact counts too; a lead at a prospect does not", async () => {
+    expect(await customerCount(h.ctx, "c", ["lead-at-customer"])).toBe(1);
+    expect(await customerCount(h.ctx, "c", ["lead-at-customer", "customer", "lead-at-prospect", "churned", "lead-no-account"])).toBe(2);
+  });
+
+  it("the count is null (unknown) when the CRM read fails, never 0", async () => {
+    const broken = { ...h.ctx, db: { ...h.ctx.db, query: async () => { throw new Error("db down"); } } } as typeof h.ctx;
+    expect(await customerCount(broken, "c", ["lead-at-customer"])).toBeNull();
+    expect(await customerCount(broken, "c", [])).toBe(0);
+  });
+
+  it("an icp campaign reaches only leads and prospects at lead/prospect/no-lifecycle companies; the rest are left out as clients", async () => {
+    const all = ["lead-at-customer", "churned", "lead-at-churned", "customer", "no-lifecycle", "partner", "supplier", "lead-at-prospect", "prospect-at-none", "lead-no-account"];
+    expect(await reached(draft({ icpId: "icp-1" }), all)).toEqual({ ids: ["lead-at-prospect", "lead-no-account", "prospect-at-none"], clientExcluded: 7 });
+    // B6 in so many words: the churned contact and the contact at a churned company are out.
+    const b6 = await reached(draft({ icpId: "icp-1" }), ["churned", "lead-at-churned", "lead-no-account"]);
+    expect(b6).toEqual({ ids: ["lead-no-account"], clientExcluded: 2 });
+  });
+
+  it("a manual campaign is unchanged for contacts with no outbound tag, with or without an account; an outbound:* contact is checked", async () => {
+    const manual = draft();
+    expect(await reached(manual, ["churned", "customer", "no-lifecycle", "lead-no-account", "lead-at-customer"])).toEqual({
+      ids: ["churned", "customer", "lead-at-customer", "lead-no-account", "no-lifecycle"], clientExcluded: 0,
+    });
+    expect(await reached(manual, ["outbound-churned", "lead-no-account"])).toEqual({ ids: ["lead-no-account"], clientExcluded: 1 });
   });
 });

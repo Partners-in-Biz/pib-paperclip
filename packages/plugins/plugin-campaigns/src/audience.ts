@@ -11,6 +11,7 @@
  */
 import type { PluginContext } from "@paperclipai/plugin-sdk";
 import { agentRecordedConsents, audienceContacts, blockedAddresses, consentedAddresses, crmContactsByIds, suppressedEmails, type AudienceContact } from "./db.js";
+import { clientExcludedIds } from "./client-exclusion.js";
 import { campaignPhone, isMessagingChannel, type Channel, type MessagingChannel } from "./channels.js";
 import { campaignAddress, campaignSenderKey, stepChannel, type CampaignDraft, type CampaignStepDraft } from "./domain.js";
 
@@ -41,6 +42,8 @@ export interface LaunchAudience {
   suppressedCount: number;
   /** Left out of a text campaign: no mobile number, or no opt-in on record. */
   notReachable: number;
+  /** Left out with reason `client` (W1-23): a cold (icp_id) campaign, or an `outbound:*` contact, never reaches a client. */
+  clientExcluded: number;
   reach: AudienceReach;
   /**
    * Of the contacts counted in `reach`, how many have their opt-in recorded by an agent
@@ -58,7 +61,10 @@ export async function launchAudience(
   contactIds: string[] = [],
   defaultCountry = "+27",
 ): Promise<LaunchAudience> {
-  const contacts: AudienceContact[] = contactIds.length > 0 ? await crmContactsByIds(ctx, companyId, contactIds) : await audienceContacts(ctx, companyId, campaign);
+  const matched: AudienceContact[] = contactIds.length > 0 ? await crmContactsByIds(ctx, companyId, contactIds) : await audienceContacts(ctx, companyId, campaign);
+  // Clients are out before anything is counted; a failed CRM read fails the launch (fail closed).
+  const clients = await clientExcludedIds(ctx, companyId, campaign, matched);
+  const contacts = clients.size === 0 ? matched : matched.filter((contact) => !clients.has(contact.id));
   const senderKey = campaignSenderKey(campaign);
   const suppressed = await suppressedEmails(ctx, companyId, contacts.map((contact) => campaignAddress(contact.emails) ?? "").filter(Boolean), senderKey);
   const phones = new Map<string, string>();
@@ -97,5 +103,5 @@ export async function launchAudience(
     });
     suppressedCount = contacts.length - eligible.length;
   }
-  return { contacts, eligible, suppressedCount, notReachable, reach, agentRecorded };
+  return { contacts, eligible, suppressedCount, notReachable, clientExcluded: matched.length - contacts.length, reach, agentRecorded };
 }
