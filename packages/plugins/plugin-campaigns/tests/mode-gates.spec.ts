@@ -198,3 +198,89 @@ describe("pause stays open to agents in every mode", () => {
     });
   }
 });
+
+describe("cold campaigns (icp_id) stay out of Auto until Stage 7 (W1-23, B5)", () => {
+  const COLD = /cannot run in Auto mode yet: it stays in Safe or Off until autopilot outbound is switched on \(Stage 7\)/;
+  const COLD_AGENT = /until autopilot outbound is switched on \(Stage 7\)\. Say so on the campaign's task; a person does it on the campaign screen\./;
+  const KINDS = [
+    { kind: "icp", extra: { icp_id: "icp-1" } },
+    { kind: "manual", extra: {} },
+  ] as const;
+
+  async function setMode(harness: Harness, who: "person" | "agent tool" | "agent page"): Promise<string | null> {
+    try {
+      if (who === "agent tool") {
+        const result = await harness.executeTool<{ error?: string }>("set-campaign-mode", { campaignId: "camp-1", mode: "full" }, AGENT);
+        return result.error ?? null;
+      }
+      await harness.performAction("campaigns.set-mode", { campaignId: "camp-1", mode: "full" }, who === "person" ? asPerson : asAgentOnPage);
+      return null;
+    } catch (error) {
+      return error instanceof Error ? error.message : String(error);
+    }
+  }
+
+  for (const { kind, extra } of KINDS) {
+    for (const who of ["person", "agent tool", "agent page"] as const) {
+      const allowed = kind === "manual" && who === "person";
+      it(`raise to Auto on a ${kind} campaign by the ${who}: ${allowed ? "allowed" : "refused"}`, async () => {
+        const { harness, store } = await bootCampaign("safe", extra);
+        const error = await setMode(harness, who);
+        if (allowed) {
+          expect(error).toBeNull();
+          expect(row(store).autopilot_mode).toBe("full");
+          expect(harness.activity).toHaveLength(1);
+          return;
+        }
+        expect(error).toMatch(kind === "icp" ? COLD : /not raise it \(Safe to Auto\)/);
+        expect(row(store).autopilot_mode).toBe("safe");
+        expect(harness.activity).toHaveLength(0);
+      });
+    }
+  }
+
+  it("a person still lowers a cold campaign to Off and raises it back to Safe", async () => {
+    const { harness, store } = await bootCampaign("safe", { icp_id: "icp-1" });
+    await harness.performAction("campaigns.set-mode", { campaignId: "camp-1", mode: "off" }, asPerson);
+    await harness.performAction("campaigns.set-mode", { campaignId: "camp-1", mode: "safe" }, asPerson);
+    expect(row(store).autopilot_mode).toBe("safe");
+  });
+
+  for (const mode of ["safe", "full"] as const) {
+    for (const via of ["tool", "page"] as const) {
+      it(`resume after the agent's own pause on a cold campaign (stored ${LABEL[mode]}) through the ${via}: a person`, async () => {
+        const { harness, store } = await bootCampaign(mode, { icp_id: "icp-1", status: "paused", paused_by: "agent:agent-camp" });
+        expect(await asAgent(harness, "resume", via)).toMatch(COLD_AGENT);
+        expect(row(store)).toMatchObject({ status: "paused", paused_by: "agent:agent-camp" });
+        expect(harness.activity).toHaveLength(0);
+      });
+    }
+  }
+
+  it("a manual campaign in Auto: the agent still resumes its own pause; a person resumes a cold one", async () => {
+    const manual = await bootCampaign("full", { status: "paused", paused_by: "agent:agent-camp" });
+    expect(await asAgent(manual.harness, "resume", "tool")).toBeNull();
+    expect(row(manual.store).status).toBe("active");
+    const cold = await bootCampaign("safe", { icp_id: "icp-1", status: "paused", paused_by: "agent:agent-camp" });
+    await cold.harness.performAction("campaigns.resume", { campaignId: "camp-1" }, asPerson);
+    expect(row(cold.store).status).toBe("active");
+  });
+
+  for (const mode of ["safe", "full"] as const) {
+    it(`an agent's B version on a running cold campaign (stored ${LABEL[mode]}) is refused and changes nothing`, async () => {
+      const { harness, store } = await bootCampaign(mode, { icp_id: "icp-1" });
+      const before = JSON.stringify(store.campaign_steps);
+      const result = await harness.executeTool<{ error?: string }>("create-ab-variant", { campaignId: "camp-1", position: 1, subject: "Hey", body: "Short. Reply STOP to stop these emails.", reason: "Shorter." }, AGENT);
+      expect(result.error).toMatch(COLD_AGENT);
+      expect(result.error).toMatch(/add a B version to a running cold campaign/);
+      expect(JSON.stringify(store.campaign_steps)).toBe(before);
+      expect(store.campaign_changes ?? []).toEqual([]);
+    });
+  }
+
+  it("a cold campaign stored as Auto is gated as Safe: the agent may not complete it", async () => {
+    const { harness, store } = await bootCampaign("full", { icp_id: "icp-1" });
+    expect(await asAgent(harness, "complete", "tool")).toMatch(/An agent may not complete this campaign in Safe mode/);
+    expect(row(store).status).toBe("active");
+  });
+});

@@ -6,8 +6,8 @@
  */
 import { createHash } from "node:crypto";
 import type { PluginContext } from "@paperclipai/plugin-sdk";
-import { listCrmContacts } from "@partnersinbiz/pib-plugin-kit";
 import { launchAudience } from "./audience.js";
+import { countCurrentClients } from "./client-exclusion.js";
 import type { CampaignDraft, CampaignStepDraft } from "./domain.js";
 
 export interface ApprovalAudience {
@@ -44,9 +44,11 @@ export function audienceChangedMessage(before: number | null | undefined, now: n
   return `The audience changed since you looked (${before ?? "unknown"}, now ${now}). Look again.`;
 }
 
-/** How many of these contacts are current clients (CRM lifecycle `customer`, F17). */
-export async function customerCount(ctx: PluginContext, companyId: string, contactIds: string[]): Promise<number> {
+/**
+ * How many of these contacts are current clients (F17; W1-23): CRM lifecycle `customer`, or a contact whose
+ * `account_ids` point to a company with lifecycle `customer`. Null when the read fails: shown as unknown, never 0 (S6).
+ */
+export async function customerCount(ctx: PluginContext, companyId: string, contactIds: string[]): Promise<number | null> {
   if (contactIds.length === 0) return 0;
-  const rows = await listCrmContacts(ctx, ctx.db.namespace, companyId, { ids: contactIds });
-  return rows.filter((row) => row.lifecycle === "customer").length;
+  return countCurrentClients(ctx, companyId, contactIds).catch(() => null);
 }

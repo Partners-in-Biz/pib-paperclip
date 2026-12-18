@@ -59,6 +59,7 @@ export function ApprovalBar({ data, busy, onApprove, onSendBack }: {
               <strong>{audience.willGet} {audience.willGet === 1 ? "person" : "people"}</strong>
               {names ? `: ${names}` : ""}
               {!isClient && audience.customers ? <span style={{ color: tone("warn").fg }}>{` · ${audience.customers} ${audience.customers === 1 ? "is a current client" : "are current clients"}`}</span> : null}
+              {!isClient && audience.customersUnknown ? <span style={{ color: tone("warn").fg }}>{" · current clients unknown (the CRM could not be read)"}</span> : null}
             </>
           ) : "The audience could not be read just now."}
         </dd>

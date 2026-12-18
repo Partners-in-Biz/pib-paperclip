@@ -49,7 +49,8 @@ async function assertMayDecide(ctx: PluginContext, companyId: string, userId: st
   const forClient = await isClientCampaign(ctx, companyId, campaign);
   const clients = forClient ? 0 : await customerCount(ctx, companyId, contactIds);
   if (!forClient && clients === 0) return;
-  const why = forClient ? "a client's campaign" : `an own campaign that reaches ${clients} current client${clients === 1 ? "" : "s"}`;
+  // A failed client read (null) is the stricter answer: the owner decides (S6).
+  const why = forClient ? "a client's campaign" : clients === null ? "an own campaign whose current clients could not be counted (unknown)" : `an own campaign that reaches ${clients} current client${clients === 1 ? "" : "s"}`;
   const owner = await companyOwnerUserId(ctx, companyId);
   if (!owner) throw new CampaignError(`This is ${why}, so only the company owner decides, and no company owner is known. Set the owner in the Cockpit first.`);
   if (owner !== userId) throw new CampaignError(`This is ${why}, so only the company owner decides on it.`);
@@ -131,7 +132,7 @@ export async function reviewApprovalTool(ctx: PluginContext, companyId: string, 
   }
   // The PR 3 rule: the owner decides a client's campaign or one that reaches current clients; else the approver by the kit's chain.
   const audience = await currentAudience(ctx, companyId, campaign);
-  const ownerOnly = (await isClientCampaign(ctx, companyId, campaign)) || (await customerCount(ctx, companyId, audience.contactIds)) > 0;
+  const ownerOnly = (await isClientCampaign(ctx, companyId, campaign)) || (await customerCount(ctx, companyId, audience.contactIds)) !== 0;
   const person = ownerOnly ? await companyOwnerUserId(ctx, companyId) : await approverUserId(ctx, companyId, campaign);
   if (!person) throw new CampaignError("No approver is known for this company (set the owner in the Cockpit). The approval stays with you; a person sees it after 24 hours.");
   await ctx.issues.createComment(issueId, `Reviewer pass: ${note}\n\nOver to the approver: open the campaign to approve or send back.`, companyId);

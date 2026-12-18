@@ -88,6 +88,15 @@ describe("campaign mode (autopilot_mode)", () => {
     expect(store.campaign_changes!.map((r) => [r.kind, r.detail])).toEqual([["mode", { from: "off", to: "safe" }], ["mode", { from: "safe", to: "full" }], ["mode", { from: "full", to: "off" }]]);
   });
 
+  it("a cold campaign (icp_id) cannot be set to Auto, not even by a person; Off and Safe still work (W1-23, B5)", async () => {
+    const { harness, store } = await bootWith({ autopilot_mode: "off", icp_id: "icp-1" });
+    await expect(harness.performAction("campaigns.set-mode", { campaignId: "camp-1", mode: "full" }, asPerson)).rejects.toThrow(/cannot run in Auto mode yet/);
+    expect((await harness.executeTool<{ error?: string }>("set-campaign-mode", { campaignId: "camp-1", mode: "full" }, AGENT)).error).toMatch(/cannot run in Auto mode yet/);
+    expect(row(store).autopilot_mode).toBe("off");
+    expect(await harness.performAction("campaigns.set-mode", { campaignId: "camp-1", mode: "safe" }, asPerson)).toMatchObject({ mode: "safe", changed: true });
+    expect(store.campaign_changes!.map((r) => r.detail)).toEqual([{ from: "off", to: "safe" }]);
+  });
+
   it("an agent lowers Auto to Safe through the tool, then cannot raise it back", async () => {
     const { harness, store } = await bootWith({ autopilot_mode: "full" });
     expect((await harness.executeTool<{ data: { mode: string } }>("set-campaign-mode", { campaignId: "camp-1", mode: "safe", reason: "Complaints rose." }, AGENT)).data).toMatchObject({ mode: "safe", previousMode: "full" });
