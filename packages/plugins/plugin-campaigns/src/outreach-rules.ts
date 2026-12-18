@@ -6,6 +6,12 @@
  * `form` or `reply`, evidence); `record-channel-consent` refuses channel email (`sender-tools.ts`), so no agent tool writes one.
  * The rules themselves are in the kit (`outreach-verdict.ts`); this file reads the rows and calls it.
  *
+ * Company country is NOT passed to the kit: the CRM copy (`crm_companies`) carries no country, so a ZA company country
+ * cannot force ZA rules here (the kit supports it for callers that have it). ZA signals read here: .za email, .za company
+ * domain, +27 phone.
+ * `existingCustomer` comes from CRM lifecycle, which agents can write. It is a claim: W1-23 exclusion and the W1-07 gate must
+ * not treat it as proof beyond this verdict's s69(3) route.
+ *
  * Reads are not caught here: a failed read throws and the caller fails closed (S6).
  */
 import type { PluginContext } from "@paperclipai/plugin-sdk";

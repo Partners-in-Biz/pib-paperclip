@@ -96,6 +96,9 @@ describe.skipIf(!available)("basisVerdicts (postgres)", () => {
     expect(all.get("missing")).toMatchObject({ allowed: false, reason: "unknown_country" });
   });
 
+  // Gap, named: a ZA company country alone cannot force ZA rules here, because crm_companies has no country column.
+  it.todo("company country ZA forces ZA rules (needs a projected company country)");
+
   it("owner rows override the defaults; DE stays blocked", async () => {
     await contact("c1", "a@x.example", { country: "FR", basis: "legitimate_interest" });
     await contact("c2", "b@x.example", { country: "DE", basis: "legitimate_interest" });

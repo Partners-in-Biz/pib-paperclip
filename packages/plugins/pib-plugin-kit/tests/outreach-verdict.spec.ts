@@ -94,7 +94,7 @@ describe("outreachVerdict: a ZA signal forces ZA rules (B4)", () => {
     expect(outreachVerdict(input({ country: "ZA", emails: ["a@firm.co.za"] })).zaOverride).toBe(false);
   });
   it("a look-alike is not a ZA signal", () => {
-    const v = outreachVerdict(input({ emails: ["a@zaza.com", "b@co.za.example.com"], phones: ["+44 7700 900123", "+270 not"] .slice(0, 1) }));
+    const v = outreachVerdict(input({ emails: ["a@zaza.com", "b@co.za.example.com"], phones: ["+44 7700 900123", "+44 27 1234 5678"] }));
     expect(v.country).toBe("GB");
   });
   it("a GB sole trader or unknown entity stays blocked without consent", () => {
