@@ -9,6 +9,7 @@ import {
   NO_DECISION_RIGHTS,
   parseDecisionRights,
   routeAsk,
+  seatNoAgentPathStop,
   type DecisionRights,
 } from "../src/decision-rights-model.js";
 
@@ -163,6 +164,25 @@ describe("routing at the moment the agent asks", () => {
     expect(ask("Approve this LinkedIn post for Partners in Biz?")).toMatchObject({ to: "seat", seatAgentId: RHEA, decisionClass: "social" });
     expect(ask("New keywords for the Lumen App Store listing?")).toMatchObject({ to: "seat", seatAgentId: STEVE });
     expect(ask("Restart it with systemctl as root?")).toMatchObject({ to: "seat", seatAgentId: SIPHO });
+  });
+
+  it("a grant that names a key only the owner holds goes to the owner as hard stop 3, not to the root seat (PAR-21204)", () => {
+    const grant = "Hard stop 3 (a login or key only you hold): the root SSH key for 95.217.19.203. Please run the approved pib-ops install as root on the VPS from your machine. Sipho approved it but no agent holds root.";
+    expect(ask(grant, DEV, "grant")).toEqual({ to: "owner", hardStop: "logins", decisionClass: "other" });
+    expect(ask("Please run the install as root on the VPS. Only your root SSH key can do it.", DEV, "grant")).toMatchObject({ to: "owner", hardStop: "logins" });
+    expect(ask("Plan sign-off: accept the plan for the owner's dashboard?")).toMatchObject({ to: "seat", decisionClass: "planTechnical" });
+    // Root work an agent seat can do still goes to the seat.
+    expect(ask("Restart it with systemctl as root?")).toMatchObject({ to: "seat", seatAgentId: SIPHO, decisionClass: "root" });
+    expect(ask("Run pib-root plugin-deploy-now on the VPS?")).toMatchObject({ to: "seat", seatAgentId: SIPHO });
+  });
+
+  it("a seat's closing words say whether it found no agent path (PAR-21204)", () => {
+    expect(seatNoAgentPathStop(["Decision posted on PAR-21200: yes, but execution needs root SSH (no pib-root subcommand)."])).toBe("logins");
+    expect(seatNoAgentPathStop(["DECISION: needs the owner root session, no agent path"])).toBe("logins");
+    expect(seatNoAgentPathStop(["DECISION (root): yes. Sipho cannot run it: /root/pib-ops is root-only."])).toBe("logins");
+    expect(seatNoAgentPathStop(["DECISION: no agent path, this is hard stop 1 (production database change)."])).toBe("client-production");
+    expect(seatNoAgentPathStop(["DECISION (root): yes, run it with pib-root."])).toBeNull();
+    expect(seatNoAgentPathStop([])).toBeNull();
   });
 
   it("anything else goes to the seat for `other`", () => {

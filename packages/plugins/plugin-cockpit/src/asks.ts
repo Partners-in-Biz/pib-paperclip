@@ -20,7 +20,7 @@ import type { PluginEvent, ToolRunContext } from "@paperclipai/plugin-sdk";
 import { ASK_KINDS_NEEDING_SCREEN, askAnsweredKey, askCardProblems, askEffectComment, askEffectKeys, emitAskAnswered, runAskEffect, type AskAnswered, type AskEffectResult } from "@partnersinbiz/pib-plugin-kit";
 import { recordActivity } from "./activity.js";
 import { askComment, AskError, ASK_LIMITS, describeEffect, INTERNAL_EFFECTS, parseAskInput, unreadableIssueMessage, wakeReason, type AskEffect, type AskInput, type AskKind, type AskView } from "./ask-model.js";
-import { readDecisionRights, routeAskToSeat } from "./decision-rights.js";
+import { readDecisionRights, routeAskToSeat, seatFoundNoAgentPath } from "./decision-rights.js";
 import { askText, classify, DECISION_CLASS_LABEL, DEFAULT_APPLY_HOURS, defaultAnswer, HARD_STOPS, routeAsk, type HardStopKey } from "./decision-rights-model.js";
 import { crmClient } from "./clients.js";
 import { assignableUser } from "./constants.js";
@@ -391,11 +391,16 @@ export async function askOwner(env: Env, run: Pick<ToolRunContext, "agentId" | "
 
   // Decision rights: only a hard stop reaches the owner. Anything else goes to the seat that decides its class, here and now.
   const rights = await readDecisionRights(env, companyId);
-  const route = routeAsk(
+  let route = routeAsk(
     { kind: input.kind, text: askText({ question: input.question, options: input.options, why: input.why, steps: input.steps }), context: issue.title ?? null, clientRef: input.client, hasEffect: !!input.effect, declaredHardStop: input.hardStop },
     rights,
     agentId,
   );
+  // A seat already closed a Decision on this issue saying no agent can do it: asking the seat again only opens another Decision it cannot clear, so it goes to the owner (PAR-21204).
+  if (route.to === "seat") {
+    const passedUp = await seatFoundNoAgentPath(env, companyId, issue.id);
+    if (passedUp) route = { to: "owner", hardStop: passedUp, decisionClass: route.decisionClass };
+  }
   if (route.to === "seat") {
     const [prefix, askerName] = await Promise.all([prefixOf(env, companyId), agentName(env, companyId, agentId)]);
     const routed = await routeAskToSeat(env, { companyId, issue, ask: input, askerAgentId: agentId, askerRunId: run.runId, askerName, route, prefix });
