@@ -18,7 +18,7 @@ vi.mock("../src/drive/run-scope.js", async (importOriginal) => {
 import { boot } from "./helpers/crm.js";
 import { saveDriveFile, OVER_5MB_PATH_HINT } from "../src/drive/save.js";
 import { driveJobStatus, resetDriveJobsForTests, TEXTS } from "../src/drive/jobs.js";
-import { resetTransferSlotsForTests } from "../src/drive/transfer-slots.js";
+import { acquireTransferSlot, resetTransferSlotsForTests } from "../src/drive/transfer-slots.js";
 import { OUTSIDE_HINT } from "../src/drive/run-scope.js";
 import { clearServiceAccountTokenCache } from "../src/drive/google-sa.js";
 import { DRIVE_ID, KEY_JSON, fakeGoogle, uploadsOf } from "./support/fake-google-drive.js";
@@ -232,6 +232,38 @@ describe("drive_file_save over the tool, 50 MiB from the run's scratch dir", () 
     expect(host.deletes).toBe(1);
     expect(uploadsOf(host.google.files)).toHaveLength(0);
     expect(JSON.stringify([failed, harness.logs])).not.toContain("SECRETSESSION");
+  }, 60_000);
+
+  it("PAR-21143: with one other transfer running, a save over 5 MB still starts (the wrapper takes no slot)", async () => {
+    const { harness } = await setup();
+    const path = join(scratch, "one-busy.mp4");
+    writeFileSync(path, randomBytes(6 * MiB));
+    const release = acquireTransferSlot();
+    try {
+      const r = await call(harness, "drive_file_save", params(path, "2026-11-11 one busy v01.mp4"));
+      expect(r).toMatchObject({ status: "started", jobId: expect.any(String) });
+      expect((await untilDone(harness, r.jobId)).status).toBe("done");
+    } finally {
+      release();
+    }
+  }, 60_000);
+
+  it("PAR-21143: two large saves at once both start", async () => {
+    const { harness } = await setup();
+    const a = join(scratch, "two-a.mp4");
+    const b = join(scratch, "two-b.mp4");
+    writeFileSync(a, randomBytes(6 * MiB));
+    writeFileSync(b, randomBytes(6 * MiB));
+    const [ra, rb] = await Promise.all([
+      call(harness, "drive_file_save", params(a, "2026-11-11 two a v01.mp4")),
+      call(harness, "drive_file_save", params(b, "2026-11-11 two b v01.mp4")),
+    ]);
+    expect(ra.status).toBe("started");
+    expect(rb.status).toBe("started");
+    expect(ra.jobId).not.toBe(rb.jobId);
+    // The fake Google host has one upload session, so the two uploads may collide; the point here is that neither answer is busy.
+    await untilDone(harness, ra.jobId);
+    await untilDone(harness, rb.jobId);
   }, 60_000);
 
   it("over 200 MiB (sparse) is too_large with a hint naming 200 MB", async () => {

@@ -33,6 +33,8 @@ export interface DriveJob extends DriveJobOwner {
   bytesTotal: number;
   result?: unknown;
   error?: DriveJobError;
+  /** PAR-21143: where the time went (ms per stage), set when the work finishes. */
+  timings?: Record<string, number>;
   updatedAt: string;
 }
 
@@ -68,6 +70,14 @@ export const fetchJobKey = (companyId: string, runId: string | null | undefined,
 
 const jobs = new Map<string, DriveJob & { endedAt?: number }>();
 const running = new Map<string, string>(); // key -> jobId
+const settlers = new Map<string, Array<() => void>>(); // jobId -> callbacks run when the job stops running
+
+/** Resolves when the job is done or failed (at once when it is not running or unknown). */
+export function whenJobSettled(jobId: string): Promise<void> {
+  const job = jobs.get(jobId);
+  if (!job || job.status !== "running") return Promise.resolve();
+  return new Promise((resolve) => settlers.set(jobId, [...(settlers.get(jobId) ?? []), resolve]));
+}
 
 /** Broker codes to our own texts (C.7). The broker message, which may carry Google's reply, is never used. */
 export function jobErrorFor(kind: DriveJobKind, e: unknown): DriveJobError {
@@ -91,13 +101,18 @@ export interface StartDriveJob {
   key: string;
   bytesTotal: number;
   /** The transfer. `progress(bytesDone)` updates the status; the resolved value is the job's result. */
-  work: (progress: (bytesDone: number) => void) => Promise<unknown>;
+  work: (progress: (bytesDone: number) => void, setTimings: (timings: Record<string, number>) => void) => Promise<unknown>;
   /** Always runs once the job settles (e.g. closes the fd). Also runs when the job is not started. */
   cleanup?: () => unknown;
+  /** false: the job takes no transfer slot (a wrapper around a call that starts its own slot-holding job). Default true. */
+  countSlot?: boolean;
   logger?: { warn: (msg: string, meta?: Record<string, unknown>) => void };
 }
 
-/** Start a job, or return the running one with the same key. Returns at once; the work goes on in the background. */
+/**
+ * Start a job, or return the running one with the same key. Returns at once; the work goes on in the background.
+ * `work` is called synchronously, so it runs up to its first await before this returns (driveFileSave relies on that).
+ */
 export function startDriveJob(owner: DriveJobOwner, spec: StartDriveJob): DriveJobStart {
   prune(Date.now());
   const sameKey = running.get(spec.key);
@@ -105,7 +120,7 @@ export function startDriveJob(owner: DriveJobOwner, spec: StartDriveJob): DriveJ
     void Promise.resolve().then(spec.cleanup).catch(() => undefined);
     return { status: "started", jobId: sameKey, bytesTotal: jobs.get(sameKey)!.bytesTotal, alreadyRunning: true };
   }
-  const release = tryAcquireAgentSlot();
+  const release = spec.countSlot === false ? () => undefined : tryAcquireAgentSlot();
   if (!release) {
     void Promise.resolve().then(spec.cleanup).catch(() => undefined);
     return { status: "busy", hint: BUSY_TEXT };
@@ -122,7 +137,7 @@ export function startDriveJob(owner: DriveJobOwner, spec: StartDriveJob): DriveJ
   };
   void (async () => {
     try {
-      job.result = await spec.work(progress);
+      job.result = await spec.work(progress, (t) => { job.timings = t; });
       job.status = "done";
       job.bytesDone = job.bytesTotal;
     } catch (e) {
@@ -132,6 +147,8 @@ export function startDriveJob(owner: DriveJobOwner, spec: StartDriveJob): DriveJ
     } finally {
       release();
       running.delete(spec.key);
+      for (const fn of settlers.get(job.jobId) ?? []) fn();
+      settlers.delete(job.jobId);
       job.endedAt = Date.now();
       job.updatedAt = new Date(job.endedAt).toISOString();
       try {
@@ -148,7 +165,7 @@ export type DriveJobView =
   | { status: "not_found"; hint: string }
   | { status: "expired"; hint: string }
   | { status: "invalid_input"; hint: string }
-  | ({ status: DriveJobStatus; jobId: string; kind: DriveJobKind; bytesDone: number; bytesTotal: number; updatedAt: string; result?: unknown } & Partial<DriveJobError>);
+  | ({ status: DriveJobStatus; jobId: string; kind: DriveJobKind; bytesDone: number; bytesTotal: number; updatedAt: string; result?: unknown; timings?: Record<string, number> } & Partial<DriveJobError>);
 
 /** Status for the caller only: another company's or agent's job reads exactly like an unknown one. */
 export function driveJobStatus(viewer: DriveJobOwner, jobId: unknown): DriveJobView {
@@ -159,7 +176,7 @@ export function driveJobStatus(viewer: DriveJobOwner, jobId: unknown): DriveJobV
     return { status: "not_found", hint: TEXTS.restart };
   }
   if (job.kind === "fetch" && (job.runId ?? null) !== (viewer.runId ?? null)) return { status: "expired", hint: TEXTS.expired };
-  const view = { status: job.status, jobId: job.jobId, kind: job.kind, bytesDone: job.bytesDone, bytesTotal: job.bytesTotal, updatedAt: job.updatedAt };
+  const view = { status: job.status, jobId: job.jobId, kind: job.kind, bytesDone: job.bytesDone, bytesTotal: job.bytesTotal, updatedAt: job.updatedAt, ...(job.timings && job.status !== "running" ? { timings: job.timings } : {}) };
   if (job.status === "done") return { ...view, result: job.result };
   if (job.status === "failed" && job.error) return { ...view, ...job.error };
   return view;
@@ -169,4 +186,5 @@ export function driveJobStatus(viewer: DriveJobOwner, jobId: unknown): DriveJobV
 export function resetDriveJobsForTests(): void {
   jobs.clear();
   running.clear();
+  settlers.clear();
 }

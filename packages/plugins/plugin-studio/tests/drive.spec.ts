@@ -38,7 +38,7 @@ vi.mock("@partnersinbiz/pib-plugin-kit", () => ({
   scopeOfRow: (r: { client_kind?: string; client_id?: string }) => (r.client_kind && r.client_id ? { kind: r.client_kind, id: r.client_id } : null),
 }));
 
-const { DRIVE_MAX_BYTES, driveFileName, driveFileUrl, refusalText, saveAssetToDrive } = await import("../src/drive.js");
+const { DRIVE_SAVE_WAIT_MS, DRIVE_MAX_BYTES, driveFileName, driveFileUrl, refusalText, saveAssetToDrive } = await import("../src/drive.js");
 
 const ctx = {} as never;
 
@@ -94,5 +94,27 @@ describe("Save to Drive", () => {
     expect(driveFileUrl("javascript:alert(1)")).toBeNull();
     expect(driveFileUrl("short")).toBeNull();
     expect(driveFileName({ id: row.id, name: "", createdAt: null, version: 1, mime: "image/png" })).toMatch(/^\d{4}-\d{2}-\d{2} asset 11111111 v1\.png$/);
+  });
+});
+
+describe("PAR-21143: a small save answers inside the tool's timeout", () => {
+  it("a slow CRM gets a transferId, and the transfer ends done with the url and timings", async () => {
+    const { getTransfer } = await import("../src/drive-jobs.js");
+    const save = vi.fn(() => new Promise((resolve) => setTimeout(() => resolve({ status: "saved", requestId: "r1", driveFileId: "1AbCdEfGhIjKlMnOp", url: "" }), 150)));
+    const t0 = Date.now();
+    const out = (await saveAssetToDrive(ctx, "co-1", row.id, save as never, undefined, undefined, 20)) as { transferId: string; status: string };
+    expect(Date.now() - t0).toBeLessThan(DRIVE_SAVE_WAIT_MS);
+    expect(DRIVE_SAVE_WAIT_MS).toBeLessThan(25_000);
+    expect(out.status).toBe("running");
+    let view: any;
+    for (let i = 0; i < 100; i++) { view = getTransfer("co-1", out.transferId); if (view.status !== "running") break; await new Promise((r) => setTimeout(r, 25)); }
+    expect(view.status).toBe("done");
+    expect(view.result.url).toBe("https://drive.google.com/file/d/1AbCdEfGhIjKlMnOp/view");
+    expect(view.timings).toEqual(expect.objectContaining({ readMs: expect.any(Number), saveMs: expect.any(Number), totalMs: expect.any(Number) }));
+  });
+
+  it("keeps the StudioError code of a save that fails inside the transfer", async () => {
+    const save = vi.fn(async () => ({ status: "failed" as const, requestId: "r1", reason: "no_project" }));
+    await expect(saveAssetToDrive(ctx, "co-1", row.id, save as never)).rejects.toMatchObject({ code: "drive_refused" });
   });
 });

@@ -18,12 +18,15 @@ export interface TransferView {
   bytesTotal: number;
   result?: unknown;
   error?: string;
+  /** PAR-21143: ms per stage (read, save, total), once the transfer has finished. */
+  timings?: Record<string, number>;
 }
 
 interface Entry extends TransferView {
   companyId: string;
   key: string;
   updatedAt: number;
+  errorCode?: string;
 }
 
 /** No progress for this long: the transfer is reported as stopped (the kit's own idle wait is shorter). */
@@ -36,6 +39,7 @@ function view(e: Entry): TransferView {
   const out: TransferView = { transferId: e.transferId, kind: e.kind, status: e.status, bytesDone: e.bytesDone, bytesTotal: e.bytesTotal };
   if (e.status === "done") out.result = e.result;
   if (e.status === "failed") out.error = e.error;
+  if (e.status !== "running" && e.timings) out.timings = e.timings;
   return out;
 }
 
@@ -52,7 +56,7 @@ export function startTransfer(
   kind: TransferKind,
   key: string,
   bytesTotal: number,
-  run: (progress: (bytesDone: number, bytesTotal: number) => void) => Promise<unknown>,
+  run: (progress: (bytesDone: number, bytesTotal: number) => void, setTimings: (timings: Record<string, number>) => void) => Promise<unknown>,
 ): TransferView {
   const now = Date.now();
   prune(now);
@@ -66,7 +70,7 @@ export function startTransfer(
         e.bytesTotal = total;
         e.bytesDone = Math.max(e.bytesDone, Math.min(done, total));
         e.updatedAt = Date.now();
-      });
+      }, (timings) => { e.timings = timings; });
       if (e.status !== "running") return;
       e.status = "done";
       e.bytesDone = e.bytesTotal;
@@ -76,10 +80,26 @@ export function startTransfer(
       e.status = "failed";
       // Only Studio's own plain messages reach the page; anything else could carry a storage link.
       e.error = err instanceof StudioError ? err.message : `The Drive transfer failed. ${RETRY}`;
+      if (err instanceof StudioError) e.errorCode = err.code;
     }
     e.updatedAt = Date.now();
   })();
   return view(e);
+}
+
+/** Wait up to `ms` for a transfer to stop running, then return its view (still running when it did not). */
+export async function waitTransfer(companyId: string, transferId: string, ms: number): Promise<TransferView> {
+  const until = Date.now() + ms;
+  for (;;) {
+    const v = getTransfer(companyId, transferId);
+    if (v.status !== "running" || Date.now() >= until) return v;
+    await new Promise((r) => setTimeout(r, 25));
+  }
+}
+
+/** The StudioError code a failed transfer ended with, when it had one. */
+export function transferErrorCode(transferId: string): string | undefined {
+  return transfers.get(transferId)?.errorCode;
 }
 
 export function getTransfer(companyId: string, transferId: string, now = Date.now()): TransferView {

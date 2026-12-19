@@ -384,29 +384,45 @@ describe("on a drive laid out like the real one", () => {
   });
 });
 
-describe("PAR-21058: drive_file_save past its budget", () => {
-  it("returns the saved file when the save lands while the answer is late", async () => {
-    const { harness, rows, saveDirect, google } = await setup();
-    await saveDirect();
+describe("PAR-21143: drive_file_save runs as a job", () => {
+  const viewer = { companyId: CO, userId: null, agentId: "ag-1", role: null, runId: "run-1" } as never;
+
+  it("answers saved with a url and a jobId when the save ends inside the budget", async () => {
+    const { harness, rows } = await setup();
     const { driveFileSave } = await import("../src/drive/tools.js");
-    const { fetchFn } = google;
-    vi.stubGlobal("fetch", (async (...a: Parameters<typeof fetch>) => { await new Promise((r) => setTimeout(r, 60)); return (fetchFn as typeof fetch)(...a); }) as typeof fetch);
-    // Google answers slower than the budget, so the answer is late; the file is already in drive_files, so it is found by name.
-    const out = await driveFileSave(harness.ctx, { companyId: CO, userId: null, agentId: null, role: null } as never, save(), { budgetMs: 10 });
-    expect(rows().length).toBe(1);
+    const out = await driveFileSave(harness.ctx, viewer, save());
     expect(out.status).toBe("saved");
     expect(out.url).toBeTruthy();
+    expect(out.jobId).toBeTruthy();
+    expect(rows().length).toBe(1);
   });
 
-  it("answers started with the drive_files_list hint when the file is not there yet", async () => {
+  it("answers started + jobId when late; the status reaches done with the url and timings", async () => {
     const { harness, rows, google } = await setup();
-    const { driveFileSave } = await import("../src/drive/tools.js");
+    const { driveFileSave, driveTransferStatus } = await import("../src/drive/tools.js");
     const { fetchFn } = google;
     vi.stubGlobal("fetch", (async (...a: Parameters<typeof fetch>) => { await new Promise((r) => setTimeout(r, 60)); return (fetchFn as typeof fetch)(...a); }) as typeof fetch);
-    const out = await driveFileSave(harness.ctx, { companyId: CO, userId: null, agentId: null, role: null } as never, save({ name: "2026-10-23 late v1.txt" }), { budgetMs: 10 });
+    const out = await driveFileSave(harness.ctx, viewer, save({ name: "2026-10-23 late v1.txt" }), { budgetMs: 10 });
     expect(out.status).toBe("started");
-    expect(out.hint).toMatch(/drive_files_list/);
-    await new Promise((r) => setTimeout(r, 2000)); // the save still finishes in the background
+    expect(out.jobId).toBeTruthy();
+    expect(out.hint).toMatch(/drive_transfer_status/);
+    expect(driveTransferStatus(viewer, { jobId: out.jobId }).status).toBe("running");
+    let view: any;
+    for (let i = 0; i < 100; i++) {
+      view = driveTransferStatus(viewer, { jobId: out.jobId });
+      if (view.status !== "running") break;
+      await new Promise((r) => setTimeout(r, 50));
+    }
+    expect(view.status).toBe("done");
+    expect(view.result.url).toBeTruthy();
+    expect(view.timings).toEqual(expect.objectContaining({ readMs: expect.any(Number), authMs: expect.any(Number), uploadMs: expect.any(Number), responseMs: expect.any(Number), totalMs: expect.any(Number) }));
     expect(rows().length).toBe(1);
+  });
+
+  it("a refused save is failed in the job and answered as before inside the budget", async () => {
+    const { harness } = await setup();
+    const { driveFileSave } = await import("../src/drive/tools.js");
+    const out = await driveFileSave(harness.ctx, viewer, save({ name: "bad name.txt" }));
+    expect(out.status).toBe("invalid_name");
   });
 });

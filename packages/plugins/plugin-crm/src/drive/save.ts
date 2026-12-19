@@ -90,7 +90,7 @@ export interface SaveDriveFileResult {
   alreadyRunning?: true;
 }
 
-export async function saveDriveFile(ctx: PluginContext, viewer: Viewer, input: SaveDriveFileInput, opts?: { allowedRoots?: string[]; r2FetchFn?: R2Fetch }): Promise<SaveDriveFileResult> {
+export async function saveDriveFile(ctx: PluginContext, viewer: Viewer, input: SaveDriveFileInput, opts?: { allowedRoots?: string[]; r2FetchFn?: R2Fetch; onTiming?: (timings: Record<string, number>) => void }): Promise<SaveDriveFileResult> {
   // A run file's handle is closed here on every return, unless a job took it over (the job closes it).
   const held: SaveHeld = { timing: {} };
   const startedAt = Date.now();
@@ -109,6 +109,11 @@ export async function saveDriveFile(ctx: PluginContext, viewer: Viewer, input: S
         totalMs: Date.now() - startedAt, deduplicated: result?.status === "saved" && result.duplicate === true, path: held.ensurePath ?? "full",
       });
     }
+    // PAR-21143: the stage times of this save, for drive_transfer_status. Numbers only.
+    opts?.onTiming?.({
+      readMs: held.sourceMs ?? 0, authMs: held.brokerMs ?? 0, folderMs: held.timing.ensureMs ?? held.timing.resolveMs ?? 0,
+      uploadMs: held.uploadMs ?? 0, responseMs: held.upsertMs ?? 0, totalMs: Date.now() - startedAt,
+    });
     if (held.fh && !held.handedOff) await held.fh.close().catch(() => undefined);
   }
 }
