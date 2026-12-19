@@ -419,6 +419,20 @@ describe("PAR-21143: drive_file_save runs as a job", () => {
     expect(rows().length).toBe(1);
   });
 
+  it("PAR-21154: the result url carries the Google file id and the timings add up to totalMs", async () => {
+    const { harness, rows } = await setup();
+    const { driveFileSave, driveTransferStatus } = await import("../src/drive/tools.js");
+    const out = await driveFileSave(harness.ctx, viewer, save({ name: "2026-10-23 ids v1.txt" }));
+    expect(out.status).toBe("saved");
+    const row = rows()[0]!;
+    // The CRM answers with its own row id plus the Google link; a caller builds a Drive URL from the link (studio, PAR-21154).
+    expect(out.url).toContain(row.drive_file_id);
+    const view: any = driveTransferStatus(viewer, { jobId: out.jobId });
+    const t = view.timings;
+    const sum = t.readMs + t.authMs + t.folderMs + t.uploadMs + t.responseMs + t.factsMs + t.dedupeMs + t.otherMs;
+    expect(Math.abs(sum - t.totalMs)).toBeLessThanOrEqual(1);
+  });
+
   it("a refused save is failed in the job and answered as before inside the budget", async () => {
     const { harness } = await setup();
     const { driveFileSave } = await import("../src/drive/tools.js");

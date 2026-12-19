@@ -44,6 +44,15 @@ export function driveFileUrl(fileId: string): string | null {
   return /^[A-Za-z0-9_-]{10,200}$/.test(fileId) ? `https://drive.google.com/file/d/${fileId}/view` : null;
 }
 
+/**
+ * The Google file id of a saved file (PAR-21154). The CRM's `driveFileId` is its own drive_files row id (a UUID), which
+ * opens nothing on Drive; the Google id is in the file's link. A list hit (no link) already carries the Google id.
+ */
+export function googleFileId(result: { driveFileId: string; url?: string }): string {
+  const m = /^https:\/\/drive\.google\.com\/file\/d\/([A-Za-z0-9_-]{10,200})(?:[/?#]|$)/.exec(result.url ?? "");
+  return m ? m[1]! : result.driveFileId;
+}
+
 function cleanPart(part: string): string {
   return part.replace(/[\/\\]/g, "-").replace(/[\x00-\x1f\x7f]/g, "").replace(/\s+/g, " ").trim().slice(0, 80);
 }
@@ -107,6 +116,7 @@ export async function saveAssetToDrive(
   list: DriveListFn = kitDriveList,
   waitMs: number = DRIVE_SAVE_WAIT_MS,
 ): Promise<DriveCopy | TransferView> {
+  const startedAt = Date.now();
   if (!assetId) throw new StudioError("assetId is required.", "bad_request");
   const row = await getAssetRow(ctx, companyId, assetId);
   // The page's caller (PAR-14290): a restricted member puts no client file into the client's Drive. Agents pass none.
@@ -129,10 +139,11 @@ export async function saveAssetToDrive(
   };
   const record = async (result: DriveSaveResult): Promise<DriveCopy> => {
     if (result.status !== "saved") throw new StudioError(refusalText(result), "drive_refused");
-    const url = driveFileUrl(result.driveFileId);
+    const fileId = googleFileId(result);
+    const url = driveFileUrl(fileId);
     if (!url) throw new StudioError("Drive answered without a usable file id, so the save could not be recorded.", "drive_refused");
-    await addLink(ctx, companyId, row.id, DRIVE_LINK_TYPE, result.driveFileId);
-    return { fileId: result.driveFileId, url, savedAt: new Date().toISOString() };
+    await addLink(ctx, companyId, row.id, DRIVE_LINK_TYPE, fileId);
+    return { fileId, url, savedAt: new Date().toISOString() };
   };
 
   const mustStream = size > DRIVE_INLINE_MAX_BYTES;
@@ -177,7 +188,7 @@ export async function saveAssetToDrive(
     }
     return record(result);
   });
-  const view = await waitTransfer(companyId, started.transferId, waitMs);
+  const view = await waitTransfer(companyId, started.transferId, Math.max(0, waitMs - (Date.now() - startedAt))); // PAR-21154: the 3 s covers the whole call, not only the wait
   if (view.status === "done") return view.result as DriveCopy;
   if (view.status === "failed") throw new StudioError(view.error ?? "The Drive save failed.", transferErrorCode(started.transferId) ?? "drive_refused");
   return view;

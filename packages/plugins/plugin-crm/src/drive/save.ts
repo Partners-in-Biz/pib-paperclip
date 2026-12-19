@@ -110,10 +110,20 @@ export async function saveDriveFile(ctx: PluginContext, viewer: Viewer, input: S
       });
     }
     // PAR-21143: the stage times of this save, for drive_transfer_status. Numbers only.
-    opts?.onTiming?.({
-      readMs: held.sourceMs ?? 0, authMs: held.brokerMs ?? 0, folderMs: held.timing.ensureMs ?? held.timing.resolveMs ?? 0,
-      uploadMs: held.uploadMs ?? 0, responseMs: held.upsertMs ?? 0, totalMs: Date.now() - startedAt,
-    });
+    {
+      const t = held.timing;
+      const stages = {
+        readMs: held.sourceMs ?? 0, authMs: held.brokerMs ?? 0, folderMs: t.ensureMs ?? t.resolveMs ?? 0,
+        uploadMs: held.uploadMs ?? 0, responseMs: held.upsertMs ?? 0,
+      };
+      const totalMs = Date.now() - startedAt;
+      // PAR-21154: the stages the canary left unexplained (~25 s): the project lookup and the duplicate check, then whatever
+      // is still left over, so the stages add up to totalMs.
+      const factsMs = t.factsMs ?? 0;
+      const dedupeMs = held.dedupeMs ?? 0;
+      const otherMs = Math.max(0, totalMs - Object.values(stages).reduce((a, b) => a + b, 0) - factsMs - dedupeMs);
+      opts?.onTiming?.({ ...stages, factsMs, dedupeMs, otherMs, totalMs });
+    }
     if (held.fh && !held.handedOff) await held.fh.close().catch(() => undefined);
   }
 }

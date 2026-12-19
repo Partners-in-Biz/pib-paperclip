@@ -113,6 +113,15 @@ describe("PAR-21143: a small save answers inside the tool's timeout", () => {
     expect(view.timings).toEqual(expect.objectContaining({ readMs: expect.any(Number), saveMs: expect.any(Number), totalMs: expect.any(Number) }));
   });
 
+  it("PAR-21154: the url is built from the Google id in the CRM's link, not the CRM row id (a UUID)", async () => {
+    const rowId = "9987e474-8731-4a6b-ba53-a1ade597408a";
+    const save = vi.fn(async () => ({ status: "saved" as const, requestId: "r1", driveFileId: rowId, url: "https://drive.google.com/file/d/1AbCdEfGhIjKlMnOp/view?usp=drivesdk" }));
+    const out = (await saveAssetToDrive(ctx, "co-1", row.id, save as never)) as { fileId: string; url: string };
+    expect(out.fileId).toBe("1AbCdEfGhIjKlMnOp");
+    expect(out.url).toBe("https://drive.google.com/file/d/1AbCdEfGhIjKlMnOp/view");
+    expect(out.url).not.toContain(rowId);
+  });
+
   it("keeps the StudioError code of a save that fails inside the transfer", async () => {
     const save = vi.fn(async () => ({ status: "failed" as const, requestId: "r1", reason: "no_project" }));
     await expect(saveAssetToDrive(ctx, "co-1", row.id, save as never)).rejects.toMatchObject({ code: "drive_refused" });
