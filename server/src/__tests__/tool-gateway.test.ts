@@ -5152,7 +5152,14 @@ rl.on("line", (line) => {
     expect(wrongRun.status).toBe(403);
     expect(wrongRun.body.reasonCode).toBe("session_scope_mismatch");
 
-    const otherRunStillActive = await request(app)
+    // PAR-21073: this run's JWT cannot use the other run's token at all; the
+    // other run's session is still live for a caller without a conflicting run.
+    const otherRunTokenFromThisRun = await request(app)
+      .get("/api/tool-gateway/tools")
+      .set("x-paperclip-tool-gateway-token", otherRunSession.token);
+    expect(otherRunTokenFromThisRun.status).toBe(403);
+    expect(otherRunTokenFromThisRun.body.reasonCode).toBe("session_run_mismatch");
+    const otherRunStillActive = await request(createGatewayRouteApp(db, gateway))
       .get("/api/tool-gateway/tools")
       .set("x-paperclip-tool-gateway-token", otherRunSession.token);
     expect(otherRunStillActive.status).toBe(200);
