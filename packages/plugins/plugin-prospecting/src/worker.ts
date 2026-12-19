@@ -4,7 +4,7 @@
  * scorer (W1-19) build on this. It never sends mail, never writes the CRM and never spends.
  */
 import { definePlugin, runWorker, type PluginContext, type PluginPerformActionContext } from "@paperclipai/plugin-sdk";
-import { createAccessGuard, createSkillSyncer, registerCompanyBootstrap, registerCrmProjection } from "@partnersinbiz/pib-plugin-kit";
+import { createAccessGuard, createSkillSyncer, registerCompanyBootstrap, registerCrmProjection, trackJob } from "@partnersinbiz/pib-plugin-kit";
 import { PROSPECTING_ACCESS_TABLE } from "./access-table.js";
 import { PROSPECTING_TOOLS, runProspectingTool } from "./tools.js";
 import { registerProspectingErasure } from "./erase.js";
@@ -15,6 +15,8 @@ import { SKILLS } from "./skills.js";
 import { acceptTranche, LeadsError, listLeads, rejectLeads } from "./leads.js";
 import { registerTrancheRoute } from "./tranche.js";
 import { registerPromoteRoute } from "./promote.js";
+import { purgeCandidates } from "./retention.js";
+import { PURGE_JOB_KEY } from "./jobs.js";
 
 function requiredCompany(context: PluginPerformActionContext): string {
   const companyId = context.companyId;
@@ -64,6 +66,11 @@ const plugin = definePlugin({
     registerTrancheRoute(ctx);
     // Promotion of an approved tranche into the CRM (W1-22): Campaigns asks, the person's page sends the CRM import.
     registerPromoteRoute(ctx);
+    // The daily purge of unpromoted candidates (W1-24): 30 days, a tombstone hash stays.
+    ctx.jobs.register(PURGE_JOB_KEY, async (job) => {
+      const result = await trackJob(ctx, PURGE_JOB_KEY, () => purgeCandidates(ctx));
+      ctx.logger.info("Prospecting purge finished", { purged: result.purged, more: result.more, trigger: job.trigger });
+    });
     for (const tool of PROSPECTING_TOOLS) {
       guard.tool(tool.name, tool, async (params, run) => {
         await skillSync.soon(run.companyId);

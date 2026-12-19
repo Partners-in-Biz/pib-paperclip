@@ -2,6 +2,7 @@ import type { JsonSchema, PaperclipPluginManifestV1 } from "@paperclipai/plugin-
 import { jevConfigSchema } from "@partnersinbiz/pib-plugin-kit";
 import { PROSPECTING_TOOLS } from "./tools.js";
 import { SKILLS } from "./skills.js";
+import { PURGE_JOB_KEY, PURGE_JOB_SCHEDULE } from "./jobs.js";
 import { NAMESPACE_SLUG, PLUGIN_ID, PLUGIN_VERSION } from "./namespace.js";
 
 /**
@@ -54,6 +55,14 @@ const manifest: PaperclipPluginManifestV1 = {
   entrypoints: { worker: "./dist/worker.js" },
   tools: PROSPECTING_TOOLS,
   skills: SKILLS,
+  jobs: [
+    {
+      jobKey: PURGE_JOB_KEY,
+      displayName: "Purge old candidates",
+      description: "Daily: deletes candidates nobody promoted into the CRM within 30 days of sourcing and keeps only the sha256 hash of their email, so they are not sourced again.",
+      schedule: PURGE_JOB_SCHEDULE,
+    },
+  ],
   database: { namespaceSlug: NAMESPACE_SLUG, migrationsDir: "migrations" },
 };
 

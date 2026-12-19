@@ -3,8 +3,8 @@
  * admins always pass; a limited person needs the permission named here. With the company switch `off` the guard passes
  * every call on unchanged. `tests/access.spec.ts` fails on a missing or stale row.
  *
- * - `prospecting.leads`: ICPs, source runs and candidates. `approve` (accept a tranche) and `export` (tombstones,
- *   person data) are used from W1-21 and W1-24.
+ * - `prospecting.leads`: ICPs, source runs and candidates. `approve` (accept a tranche, W1-21), `delete` (purge) and
+ *   `export` (tombstones, person data) from W1-24.
  * - `prospecting.settings`: owner settings (W1-24 onwards).
  *
  * No row is `scoped` and none changes access. This file takes nothing from the kit but types.
@@ -29,6 +29,10 @@ export const PROSPECTING_ACCESS_TABLE: AccessTable = Object.freeze({
   "tool:score-candidates": leads("edit"),
   // Asks Campaigns for the ICP's draft campaign (W1-14): it creates a draft, so edit. It never launches.
   "tool:propose-campaign": leads("edit"),
+  // Retention and privacy (W1-24): the purge deletes rows (delete); the two exports hand data out (export).
+  "tool:purge-candidates": leads("delete"),
+  "tool:export-tombstones": leads("export"),
+  "tool:export-person-data": leads("export"),
   // The Campaigns Leads tab (W1-20): reading is view; rejecting changes a row (and tombstones the address), so edit;
   // accepting a tranche is the person's approval, so approve.
   "prospecting.leads-list": leads("view"),

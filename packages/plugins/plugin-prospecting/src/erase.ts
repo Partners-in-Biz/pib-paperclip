@@ -1,5 +1,5 @@
 /**
- * Erasure receiver (stub, W1-11; W1-24 completes it with person-data export and the purge job).
+ * Erasure receiver (W1-11; the purge job and the exports are in `retention.ts`, W1-24).
  *
  * On `contact.erase.requested` from the CRM, every candidate with the subject's email is deleted and an email tombstone
  * (sha256 hash only) is kept, so the person is never sourced again. The suppression copy is kept and reported as
