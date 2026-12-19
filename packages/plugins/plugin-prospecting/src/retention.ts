@@ -3,7 +3,7 @@
  *
  * - **Purge.** A candidate nobody promoted into the CRM is kept `RETENTION_DAYS` (30) days from the day it was sourced, then
  *   deleted. Only its sha256 email hash stays (a `tombstones` row, reason `purged`), so the person is not sourced again.
- *   `promoting` and `promoted` rows are not purged: the CRM holds the person and has its own retention. The tombstone is
+ *   `accepted` (a person chose it for a tranche, promotion pending), `promoting` and `promoted` rows are not purged, so an approved tranche never changes under its hash: the CRM holds the person and has its own retention. The tombstone is
  *   written before the delete, so a run killed half way loses nothing and the next run finishes the batch.
  * - **Export of tombstones.** The hashes only, for the owner to keep before a hard delete of this plugin's data (N2): without
  *   them rejected, erased and purged people become re-sourceable.
@@ -39,7 +39,7 @@ export async function purgeCandidates(ctx: PluginContext, input: { companyId?: s
   const companyId = input.companyId ?? null;
   const dryRun = input.dryRun === true;
   const cutoff = purgeCutoff(input.now ?? new Date()).toISOString();
-  const where = `($1::text IS NULL OR company_id = $1) AND created_at < $2::timestamptz AND status NOT IN ('promoting', 'promoted')`;
+  const where = `($1::text IS NULL OR company_id = $1) AND created_at < $2::timestamptz AND status NOT IN ('accepted', 'promoting', 'promoted')`;
   if (dryRun) {
     const rows = await ctx.db.query<{ n: number }>(`SELECT count(*)::int AS n FROM ${NAMESPACE}.candidates WHERE ${where}`, [companyId, cutoff]);
     return { companyId, purged: rows[0]?.n ?? 0, tombstoned: 0, olderThan: cutoff, dryRun, more: false };
@@ -60,9 +60,10 @@ export async function purgeCandidates(ctx: PluginContext, input: { companyId?: s
       );
       tombstoned += done.rowCount;
     }
+    // A row bound to a promotion between the read and the delete keeps its (harmless) `purged` tombstone: it only keeps the person out of sourcing.
     // The row is still unpromoted at the moment of the delete: one that was bound to a promotion since the read stays.
     const gone = await ctx.db.execute(
-      `DELETE FROM ${NAMESPACE}.candidates WHERE id = ANY(${textArrayParam(1)}) AND created_at < $2::timestamptz AND status NOT IN ('promoting', 'promoted')`,
+      `DELETE FROM ${NAMESPACE}.candidates WHERE id = ANY(${textArrayParam(1)}) AND created_at < $2::timestamptz AND status NOT IN ('accepted', 'promoting', 'promoted')`,
       [JSON.stringify(rows.map((r) => r.id)), cutoff],
     );
     purged += gone.rowCount;

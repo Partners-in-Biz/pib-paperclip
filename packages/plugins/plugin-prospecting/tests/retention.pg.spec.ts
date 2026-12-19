@@ -63,9 +63,10 @@ describe.skipIf(!available)("purge-candidates", () => {
     await seed("young@young.test", { days: 29 });
     await seed("promoted@p.test", { days: 60, status: "promoted" });
     await seed("promoting@p.test", { days: 60, status: "promoting" });
+    await seed("accepted@p.test", { days: 60, status: "accepted" });
     const result = await purgeCandidates(pg.ctx, { now: NOW });
     expect(result).toMatchObject({ purged: 2, tombstoned: 2, more: false, dryRun: false });
-    expect(await emails()).toEqual(["promoted@p.test", "promoting@p.test", "young@young.test"]);
+    expect(await emails()).toEqual(["accepted@p.test", "promoted@p.test", "promoting@p.test", "young@young.test"]);
     const rows = await tombs();
     expect(rows.map((r) => r.hash).sort()).toEqual([tombstoneHash("old@old.test"), tombstoneHash("older-excluded@old.test")].sort());
     expect(rows.every((r) => r.reason === "purged" && r.kind === "email" && r.company_id === CO)).toBe(true);
