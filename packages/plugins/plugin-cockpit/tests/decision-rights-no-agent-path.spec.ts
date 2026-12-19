@@ -48,7 +48,7 @@ describe("a seat that found no agent path is not asked again (PAR-21204)", () =>
     const first = (await s.tools.get("ask-owner")!({ issueId: issue.id, ...ROOT_ASK }, RUN)) as Result;
     expect(first.error).toBeUndefined();
     expect(first.data).toMatchObject({ status: "routed", routedTo: { agentId: SIPHO, decisionClass: "root" } });
-    const decisions = () => [...s.issues.values()].filter((i: any) => i.originKind === ORIGIN.decision);
+    const decisions = () => [...s.issues.values()].filter((i) => (i as { originKind?: string }).originKind === ORIGIN.decision);
     expect(decisions()).toHaveLength(1);
     return { issue, decision: decisions()[0] as { id: string }, decisions };
   }
