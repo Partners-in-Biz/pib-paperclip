@@ -92,6 +92,32 @@ describe("InstanceGeneralSettings sign-out", () => {
       .find((button) => button.textContent?.trim() === "Sign out");
   }
 
+  it("saves, validates and clears the team run limit", async () => {
+    mockInstanceSettingsApi.getGeneral.mockResolvedValue({ maxConcurrentRuns: 16 });
+    await renderPage(SELF_HOSTED_HEALTH);
+    const input = () => container.querySelector<HTMLInputElement>('[aria-label="Team run limit"]')!;
+    const save = () => input().closest("form")!.querySelector("button")!;
+    const type = (value: string) => flushSync(() => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input(), value);
+      input().dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    expect(input().value).toBe("16");
+    expect(save().disabled).toBe(true);
+
+    type("0");
+    expect(save().disabled).toBe(true);
+    expect(container.textContent).toContain("Enter a whole number");
+
+    type("20");
+    flushSync(() => save().click());
+    await vi.waitFor(() => expect(mockInstanceSettingsApi.updateGeneral.mock.calls[0]?.[0]).toEqual({ maxConcurrentRuns: 20 }));
+    await vi.waitFor(() => expect(input().disabled).toBe(false));
+
+    type("");
+    flushSync(() => save().click());
+    await vi.waitFor(() => expect(mockInstanceSettingsApi.updateGeneral.mock.calls[1]?.[0]).toEqual({ maxConcurrentRuns: null }));
+  });
+
   it("uses the Cloud-managed top-level logout without calling local auth", async () => {
     await renderPage(CLOUD_HEALTH);
 

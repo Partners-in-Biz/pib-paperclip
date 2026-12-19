@@ -619,6 +619,22 @@ describe("instance settings routes", () => {
     expect(mockLogActivity).toHaveBeenCalledTimes(2);
   });
 
+  it("dispatches waiting runs when the run limit changes, and only then", async () => {
+    mockHeartbeatService.resumeQueuedRunsAfterDrain.mockResolvedValue(undefined);
+    const app = await createApp(localAdminActor());
+    const patch = (body: object) => request(app).patch("/api/instance/settings/general").send(body);
+
+    await patch({ censorUsernameInLogs: true }).expect(200);
+    expect(mockHeartbeatService.resumeQueuedRunsAfterDrain).not.toHaveBeenCalled();
+
+    await patch({ maxConcurrentRuns: 16 }).expect(200);
+    await patch({ maxConcurrentRuns: null }).expect(200);
+    expect(mockHeartbeatService.resumeQueuedRunsAfterDrain).toHaveBeenCalledTimes(2);
+
+    for (const invalid of [0, 1.5, 501, "16"]) await patch({ maxConcurrentRuns: invalid }).expect(400);
+    expect(mockInstanceSettingsService.updateGeneral).toHaveBeenCalledTimes(3);
+  });
+
   it("allows non-admin board users to read general settings", async () => {
     const app = await createApp({
       type: "board",

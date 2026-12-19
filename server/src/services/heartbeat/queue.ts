@@ -218,6 +218,14 @@ import {
   type VoiceTurnClaim,
 } from "./voice-turn.js";
 import {
+  listWaitingAgentIds,
+  markRunPassedOver,
+  markSharedPoolHandoffReady,
+  reserveInstanceRunSlot,
+  sharedPoolHandoffReady,
+  takeReservationRefusal,
+} from "./instance-run-limit.js";
+import {
   evaluateAgentInvokability,
   shouldCancelRunsForNonInvokableAgent,
   type AgentOrgRow,
@@ -259,7 +267,7 @@ export interface HeartbeatQueueDependencies extends Pick<HeartbeatRetryDependenc
   issuesSvc: Pick<ReturnType<typeof issueService>, "getDependencyReadiness" | "listDependencyReadiness" | "updateForCompany">;
   treeControlSvc: Pick<ReturnType<typeof issueTreeControlService>, "getActivePauseHoldGate">;
   budgets: Pick<ReturnType<typeof budgetService>, "getInvocationBlock">;
-  instanceSettings: Pick<ReturnType<typeof instanceSettingsService>, "getExperimental">;
+  instanceSettings: Pick<ReturnType<typeof instanceSettingsService>, "getExperimental" | "getGeneral">;
   runDispatch: Pick<ReturnType<typeof createRunDispatch>, "cancelStaleQueuedRun">;
   wakeQueue: Pick<ReturnType<typeof createWakeQueue>, "createAdmissionTransactionScope" | "admitWakeBehindIssueExecution">;
   activeRunExecutions: Set<string>;
@@ -457,6 +465,9 @@ function claimRunnerProfileJson(adapterType: string, voiceTurn: VoiceTurnClaim |
   const claimed = { adapterDispatch: { adapterType }, ...(voiceTurn ? { [VOICE_TURN_CLAIM_KEY]: voiceTurn } : {}) };
   return sql`((case when jsonb_typeof(${heartbeatRuns.runnerProfileJson}) = 'object' then ${heartbeatRuns.runnerProfileJson} else '{}'::jsonb end) - ${VOICE_TURN_CLAIM_KEY}::text) || ${JSON.stringify(claimed)}::jsonb`;
 }
+
+/** The instance-wide pool for one dispatch pass. `full` is set by the first refused run. */
+type SharedRunPool = { limit: number; maxRuns?: number; full?: boolean };
 
 /**
  * Claim order for an agent's queued runs. Runs whose issue dependencies are
@@ -2736,6 +2747,12 @@ export function createHeartbeatQueue(db: Db, dependencies: HeartbeatQueueDepende
   // Every run still passes the ordinary per-agent claim and dispatch gates.
   async function resumeQueuedRunsAfterDrain(scope?: { companyId: string }) {
     if ((await getSchedulingSuppression()).suppressed) return;
+    if (!scope) markSharedPoolHandoffReady();
+    const limit = await readInstanceRunLimit();
+    if (limit !== null && sharedPoolHandoffReady()) {
+      await startQueuedRunsFromSharedPool(limit);
+      return;
+    }
     const cutoff = await getWorktreeExecutionCutoff();
     const queuedRuns = await db
       .select({ agentId: heartbeatRuns.agentId })
@@ -2828,7 +2845,69 @@ export function createHeartbeatQueue(db: Db, dependencies: HeartbeatQueueDepende
     }
   }
 
-  async function startNextQueuedRunForAgent(agentId: string) {
+  // A failed settings read must not stop dispatch; each agent's own limit still holds.
+  async function readInstanceRunLimit(): Promise<number | null> {
+    try {
+      return (await instanceSettings.getGeneral())?.maxConcurrentRuns ?? null;
+    } catch (err) {
+      logger.warn({ err }, "could not read the instance run limit; only agent limits apply to this dispatch");
+      return null;
+    }
+  }
+
+  // Every path that queues or finishes a run ends here. With an instance run
+  // limit, a freed slot belongs to whichever agent has waited longest, not to
+  // the agent that freed it.
+  async function startNextQueuedRunForAgent(agentId: string): Promise<Array<typeof heartbeatRuns.$inferSelect>> {
+    if ((await getSchedulingSuppression()).suppressed) return [];
+    const limit = await readInstanceRunLimit();
+    if (limit === null) return startQueuedRunsForAgent(agentId);
+    // Until restart recovery has finished, other agents' queued runs may depend on it.
+    if (!sharedPoolHandoffReady()) return startQueuedRunsForAgent(agentId, { limit });
+    return startQueuedRunsFromSharedPool(limit, agentId);
+  }
+
+  /**
+   * Hand out shared slots one run per agent per round, longest wait first, until
+   * nothing more can start. Returns the runs started for `requestedAgentId`.
+   * One agent's failure does not stop the others; it is rethrown only to the
+   * caller that asked for that agent, or to a full pass, which retries.
+   */
+  async function startQueuedRunsFromSharedPool(limit: number, requestedAgentId?: string) {
+    const started: Array<typeof heartbeatRuns.$inferSelect> = [];
+    const failures = new Map<string, unknown>();
+    const cutoff = await getWorktreeExecutionCutoff();
+    for (;;) {
+      let progressed = false;
+      const pool: SharedRunPool = { limit, maxRuns: 1 };
+      const waiting = await listWaitingAgentIds(db, cutoff);
+      // The requested agent may hold only runs this list leaves out; it still gets its ordinary pass.
+      if (requestedAgentId && !waiting.includes(requestedAgentId)) waiting.push(requestedAgentId);
+      for (const agentId of waiting) {
+        if (failures.has(agentId)) continue;
+        // With the pool full, a full pass still visits every agent for voice turns and
+        // cancellations. A single request visits only its own agent.
+        if (pool.full && requestedAgentId && agentId !== requestedAgentId) continue;
+        try {
+          const runs = await startQueuedRunsForAgent(agentId, pool);
+          if (runs.length > 0) progressed = true;
+          if (agentId === requestedAgentId) started.push(...runs);
+        } catch (err) {
+          failures.set(agentId, err);
+          if (requestedAgentId && agentId !== requestedAgentId) {
+            logger.warn({ err, agentId }, "could not start another agent's queued run from the shared pool");
+          }
+        }
+      }
+      if (!progressed && !takeReservationRefusal()) break;
+    }
+    if (requestedAgentId ? failures.has(requestedAgentId) : failures.size > 0) {
+      throw requestedAgentId ? failures.get(requestedAgentId) : [...failures.values()][0];
+    }
+    return started;
+  }
+
+  async function startQueuedRunsForAgent(agentId: string, pool?: SharedRunPool) {
     if ((await getSchedulingSuppression()).suppressed) return [];
     const cutoff = await getWorktreeExecutionCutoff();
     // Cancelled after the start lock is released: cancelRunInternal promotes the
@@ -2852,9 +2931,9 @@ export function createHeartbeatQueue(db: Db, dependencies: HeartbeatQueueDepende
       // A voice turn runs in the reserved voice slot, not in maxConcurrentRuns (plan PAR-15073 5.5, D2).
       // With the instance flag off nothing is judged and no run takes the reserved slot.
       const running = await countRunningSlotsForAgent(db, agentId);
-      const availableSlots = Math.max(
-        0,
-        policy.maxConcurrentRuns - running.normal,
+      const availableSlots = Math.min(
+        Math.max(0, policy.maxConcurrentRuns - running.normal),
+        pool?.maxRuns ?? Infinity,
       );
       let voiceFlag: Promise<boolean> | undefined;
       const readVoiceFlag = () => voiceFlag ??= Promise.resolve()
@@ -2948,8 +3027,22 @@ export function createHeartbeatQueue(db: Db, dependencies: HeartbeatQueueDepende
           // Judged normal at claim: a normal run, which waits for a normal slot.
           if (voiceSlot.refusal !== "judged_normal") continue;
         }
-        if (normalClaimed >= availableSlots) continue;
-        const claimed = await claim(queuedRun);
+        if (normalClaimed >= availableSlots || pool?.full) continue;
+        let releaseSlot: (() => void) | null = null;
+        if (pool) {
+          releaseSlot = await reserveInstanceRunSlot(db, queuedRun.id, pool.limit);
+          if (!releaseSlot) {
+            pool.full = true;
+            continue;
+          }
+        }
+        let claimed: typeof heartbeatRuns.$inferSelect | null;
+        try {
+          claimed = await claim(queuedRun);
+        } finally {
+          releaseSlot?.();
+        }
+        if (pool && !claimed) markRunPassedOver(queuedRun.id);
         if (claimed) {
           normalClaimed += 1;
           claimedRuns.push(claimed);

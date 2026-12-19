@@ -5,6 +5,7 @@ import {
   WEEKLY_RETENTION_PRESETS,
   MONTHLY_RETENTION_PRESETS,
   DEFAULT_BACKUP_RETENTION,
+  INSTANCE_MAX_CONCURRENT_RUNS_CEILING,
 } from "../types/instance.js";
 import { feedbackDataSharingPreferenceSchema } from "./feedback.js";
 import { shapeWithoutDefaults } from "./partial.js";
@@ -31,6 +32,8 @@ export const instanceGeneralSettingsSchema = z.object({
   // Execution policy. Absent/"any" = unrestricted; "kubernetes" forces the
   // Kubernetes sandbox provider and denies local/ssh execution (cloud_tenant).
   executionMode: z.enum(["kubernetes", "any"]).optional(),
+  // Absent/null = no instance-wide run limit.
+  maxConcurrentRuns: z.number().int().min(1).max(INSTANCE_MAX_CONCURRENT_RUNS_CEILING).nullable().optional(),
 }).strict();
 
 export const patchInstanceGeneralSettingsSchema = z

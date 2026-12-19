@@ -241,6 +241,12 @@ export function instanceSettingsRoutes(
         (field) => hidden.has(`instance.general.${field}`),
       );
       const updated = await svc.updateGeneral(req.body);
+      // A higher or cleared limit frees slots that no finishing run would announce.
+      if (Object.prototype.hasOwnProperty.call(req.body, "maxConcurrentRuns")) {
+        void heartbeat.resumeQueuedRunsAfterDrain().catch(err => {
+          logger.error({ err }, "failed to resume queued work after a run limit change; durable work remains queued");
+        });
+      }
       const actor = getActorInfo(req);
       const companyIds = await svc.listCompanyIds();
       await Promise.all(
