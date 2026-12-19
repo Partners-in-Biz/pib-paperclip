@@ -12,13 +12,15 @@ import { StudioConfig } from "./config.js";
 import { iso, num, table } from "./db.js";
 import { StudioError } from "./errors.js";
 import { assertOwnKey, extFor, getObject, objectUrl } from "./storage.js";
-import { startTransfer, type TransferView } from "./drive-jobs.js";
+import { startTransfer, waitTransfer, type TransferView } from "./drive-jobs.js";
 import { DRIVE_INLINE_MAX_BYTES, DRIVE_MAX_BYTES } from "./drive-limits.js";
 
 // The limit is checked here first, before reading from R2, for a clear message.
 export { DRIVE_INLINE_MAX_BYTES, DRIVE_MAX_BYTES };
 /** Non-video files up to 2 MiB go inline; videos and larger files stream asynchronously to avoid the 8 s CRM timeout. */
 export const DRIVE_SAVE_INLINE_MAX_BYTES = 2 * 1024 * 1024;
+/** PAR-21143: how long a small save is waited for before the answer is a transferId; far under the tool's timeoutMs. */
+export const DRIVE_SAVE_WAIT_MS = 3_000;
 export const DRIVE_LINK_TYPE = "drive_file";
 // Under the tool gateway's ~10 s cut (PAR-10208), so people and agents get the plain message instead of a bare 504.
 export const DRIVE_TIMEOUT_MS = DRIVE_ACK_TIMEOUT_MS;
@@ -103,6 +105,7 @@ export async function saveAssetToDrive(
   save: DriveSaveFn = kitDriveSave,
   restriction?: ActingRestriction,
   list: DriveListFn = kitDriveList,
+  waitMs: number = DRIVE_SAVE_WAIT_MS,
 ): Promise<DriveCopy | TransferView> {
   if (!assetId) throw new StudioError("assetId is required.", "bad_request");
   const row = await getAssetRow(ctx, companyId, assetId);
@@ -157,19 +160,27 @@ export async function saveAssetToDrive(
     }
   }
 
-  // Small non-video files (or <= 5 MiB without a stored sha256): the inline event path, answered within this action.
+  // Small non-video files (or <= 5 MiB without a stored sha256): the same background transfer, PAR-21143. A save that ends
+  // inside the wait answers with its Drive url; a slower one answers with a transferId, so the tool's timeout never fires.
   // PAR-21058: on no_ack the CRM may still finish, so look the file up by name before reporting a failure.
-  const t0 = Date.now();
-  const bytes = await getObject(bucket, companyId, row.r2_key);
-  const readMs = Date.now() - t0;
-  const result = await save(ctx, { ...base, bytes, timeoutMs: DRIVE_TIMEOUT_MS });
-  const saveMs = Date.now() - t0 - readMs;
-  if (result.status === "no_ack") {
-    const hit = await findSavedByName(ctx, list, companyId, base.name, scope ? { kind: scope.kind, ref: scope.id } : undefined);
-    if (hit) return record({ status: "saved", requestId: result.requestId, driveFileId: hit, url: "" });
-  }
-  ctx.logger?.info?.("studio drive save timing", { bytes: size, readMs, saveMs, status: result.status });
-  return record(result);
+  const started = startTransfer(companyId, "save", `save-small:${row.id}:${row.r2_key}`, size, async (_progress, setTimings) => {
+    const t0 = Date.now();
+    const bytes = await getObject(bucket, companyId, row.r2_key);
+    const readMs = Date.now() - t0;
+    const result = await save(ctx, { ...base, bytes, timeoutMs: DRIVE_TIMEOUT_MS });
+    const saveMs = Date.now() - t0 - readMs;
+    setTimings({ readMs, saveMs, totalMs: Date.now() - t0 });
+    ctx.logger?.info?.("studio drive save timing", { bytes: size, readMs, saveMs, status: result.status });
+    if (result.status === "no_ack") {
+      const hit = await findSavedByName(ctx, list, companyId, base.name, scope ? { kind: scope.kind, ref: scope.id } : undefined);
+      if (hit) return record({ status: "saved", requestId: result.requestId, driveFileId: hit, url: "" });
+    }
+    return record(result);
+  });
+  const view = await waitTransfer(companyId, started.transferId, waitMs);
+  if (view.status === "done") return view.result as DriveCopy;
+  if (view.status === "failed") throw new StudioError(view.error ?? "The Drive save failed.", "drive_refused");
+  return view;
 }
 
 /** The Drive file id of `name` in the client's Assets folders, or null when it is not there or the lookup fails. */

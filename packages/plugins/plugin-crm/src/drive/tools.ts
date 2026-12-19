@@ -12,9 +12,9 @@ import { readConfig } from "@partnersinbiz/pib-plugin-kit";
 import { requireClient, visibleClients } from "../lookup.js";
 import { table, getAccount, listAccounts, getContact, listLinks } from "../db.js";
 import { getProjectDriveKind, setProjectDriveKind, listProjectDriveKinds, listDriveFiles } from "./store.js";
-import { saveDriveFile, stripSignedUrl, type SaveDriveFileInput, type SaveDriveFileResult } from "./save.js";
+import { saveDriveFile, type SaveDriveFileInput, type SaveDriveFileResult } from "./save.js";
 import { listClientFiles, type FileGroup } from "./files-list.js";
-import { driveJobStatus, type DriveJobView } from "./jobs.js";
+import { DriveJobFailure, driveJobStatus, saveJobKey, startDriveJob, type DriveJobView } from "./jobs.js";
 
 const schema = (req: string[], props: Record<string, JsonSchema>): JsonSchema => ({ type: "object", required: req, properties: props, additionalProperties: false });
 const text = (d: string, len?: number): JsonSchema => ({ type: "string", description: d, ...(len ? { maxLength: len } : {}) });
@@ -40,7 +40,7 @@ export const DRIVE_TOOLS: PluginToolDeclaration[] = [
   {
     name: "drive_file_save",
     displayName: "Save file to Drive",
-    description: "Save a file to a Paperclip project's Google Drive folder (a client's project saves into the client's folder). Validates name, content, computes sha256, deduplicates, and uploads. Returns the URL. Binary-safe for base64 or local file paths. Exactly one source required: contentBase64 or path. Up to 5 MB the file is saved at once. Over 5 MB, path only, up to 200 MB: returns status started with a jobId; call drive_transfer_status until done. path must be inside this run's workspace or $PAPERCLIP_TMPDIR (not $TMPDIR). Dotfiles, keys and credential files are refused.",
+    description: "Save a file to a Paperclip project's Google Drive folder (a client's project saves into the client's folder). Validates name, content, computes sha256, deduplicates, and uploads. Returns the URL. Binary-safe for base64 or local file paths. Exactly one source required: contentBase64 or path. The save runs in the background: a file that is saved within about 3 s answers saved with the URL, any other answers status started with a jobId; call drive_transfer_status with it until done (its result holds the URL, its timings show where the time went). Up to 5 MB by base64 or path; over 5 MB, path only, up to 200 MB. path must be inside this run's workspace or $PAPERCLIP_TMPDIR (not $TMPDIR). Dotfiles, keys and credential files are refused.",
     parametersSchema: schema(["projectId", "fileKind", "name", "mimeType"], {
       projectId: text("The Paperclip project id (determines the Drive folder).", 100),
       fileKind: text("File kind for classification (e.g. client, product, book, marketing, company, seo, social, campaigns, ads, ops; stored in the Drive file record).", 50),
@@ -87,7 +87,7 @@ export const DRIVE_TOOLS: PluginToolDeclaration[] = [
   {
     name: "drive_transfer_status",
     displayName: "Drive transfer status",
-    description: "Check a Drive transfer that runs in the background. A drive_file_save over 5 MB (up to 200 MB) and every drive_file_fetch return a jobId at once; call this with that jobId until status is done (result holds the file) or failed (code and hint say why). running shows bytesDone of bytesTotal; a slow chunk is slow, not dead, so keep calling every 20-30 s. not_found: the transfer is gone (the CRM restarted); start it again, a finished copy is not made twice. Only the agent that started the transfer can see it, and a fetch only from the same run. Read-only.",
+    description: "Check a Drive transfer that runs in the background. A drive_file_save that is not finished within about 3 s and every drive_file_fetch return a jobId at once; done and failed show timings (ms per stage: read, auth, folder, upload, response, total) for a save; call this with that jobId until status is done (result holds the file) or failed (code and hint say why). running shows bytesDone of bytesTotal; a slow chunk is slow, not dead, so keep calling every 20-30 s. not_found: the transfer is gone (the CRM restarted); start it again, a finished copy is not made twice. Only the agent that started the transfer can see it, and a fetch only from the same run. Read-only.",
     parametersSchema: schema(["jobId"], { jobId: text("The jobId a Drive save or fetch returned.", 100) }),
   },
   {
@@ -635,9 +635,9 @@ export function driveTransferStatus(viewer: Viewer, params: Record<string, unkno
   return driveJobStatus({ companyId: viewer.companyId, agentId: viewer.agentId, runId: viewer.runId ?? null }, params.jobId);
 }
 
-/** PAR-21058: how long drive_file_save waits for its own save, under the gateway's 25 s cut, so the answer is ours. */
-export const DRIVE_SAVE_BUDGET_MS = 20_000;
-export const DRIVE_SAVE_PENDING_HINT = "The save is still running and may have landed. Check drive_files_list (nameContains the file name) before saving again; a repeat does not make a second copy.";
+/** PAR-21143: how long drive_file_save waits for its own save before it answers with a jobId, far under the gateway's 25 s cut. */
+export const DRIVE_SAVE_BUDGET_MS = 3_000;
+export const DRIVE_SAVE_PENDING_HINT = "The file is being saved in the background. Call drive_transfer_status with this jobId every 5-10 s until it is done (its result holds the url). You can also check drive_files_list (nameContains the file name); a repeat save does not make a second copy.";
 
 export async function driveFileSave(ctx: PluginContext, viewer: Viewer, params: Record<string, unknown>, opts: { budgetMs?: number } = {}): Promise<SaveDriveFileResult> {
   const input: SaveDriveFileInput = {
@@ -665,23 +665,46 @@ export async function driveFileSave(ctx: PluginContext, viewer: Viewer, params: 
     return { status: "project_not_found" };
   }
 
-  // PAR-21058: a save past the budget keeps running in the CRM. Look the file up by name before saying anything, so a
-  // save that landed answers with its URL, and one that did not says to check drive_files_list, not "failed".
-  const saving = saveDriveFile(ctx, viewer, input);
+  // PAR-21143: every save runs as a background job (the path a file over 5 MB already uses), so a slow Drive never costs
+  // the caller the answer. A save that ends inside the budget answers as before; a later one answers started + jobId.
+  let outcome: Promise<SaveDriveFileResult> | undefined;
+  const bytesTotal = input.contentBase64 ? Math.floor((input.contentBase64.length * 3) / 4) : 0;
+  const started = startDriveJob({ companyId: viewer.companyId, agentId: viewer.agentId ?? null, runId: viewer.runId ?? null }, {
+    kind: "save",
+    // Not the key a file over 5 MB's own transfer job uses, so the two never collapse into one.
+    key: `wrap:${saveJobKey(input.companyId, input.projectId, input.subfolder, input.name)}`,
+    bytesTotal,
+    logger: ctx.logger,
+    work: async (_progress, setTimings) => {
+      outcome = saveDriveFile(ctx, viewer, input, { onTiming: setTimings });
+      let result = await outcome;
+      // A file over 5 MB by path has its own transfer job: wait for it, so this job's status is the file's.
+      const owner = { companyId: viewer.companyId, agentId: viewer.agentId ?? null, runId: viewer.runId ?? null };
+      while (result.status === "started" && result.jobId) {
+        const inner = driveJobStatus(owner, result.jobId) as { status: string; result?: SaveDriveFileResult; code?: string; hint?: string };
+        if (inner.status === "running") { await new Promise((r) => setTimeout(r, 250)); continue; }
+        if (inner.status === "done" && inner.result) { result = inner.result as SaveDriveFileResult; break; }
+        throw new DriveJobFailure(inner.code ?? "transfer_failed", inner.hint ?? "The Drive transfer failed.");
+      }
+      if (result.status === "saved") return result;
+      throw new DriveJobFailure(result.code ?? result.status, result.hint ?? `The save was refused (${result.status}).`);
+    },
+  });
+  if (started.status === "busy") return { status: "busy", hint: started.hint };
+  if (!outcome) return { status: "started", jobId: started.jobId, hint: DRIVE_SAVE_PENDING_HINT, ...(started.alreadyRunning ? { alreadyRunning: true as const } : {}) };
+
+  const saving = outcome;
+  saving.catch(() => undefined);
   const budgetMs = opts.budgetMs ?? DRIVE_SAVE_BUDGET_MS;
   let timer: NodeJS.Timeout | undefined;
   const late = new Promise<"late">((resolve) => { timer = setTimeout(() => resolve("late"), budgetMs); });
-  saving.catch(() => undefined);
   try {
     const first = await Promise.race([saving, late]);
-    if (first !== "late") return first;
+    if (first !== "late") return first.status === "saved" ? { ...first, jobId: started.jobId } : first; // started: the file's own transfer job id
   } finally {
     if (timer) clearTimeout(timer);
   }
-  const files = await listDriveFiles(ctx, input.companyId, { projectId: input.projectId, limit: 500 }).catch(() => []);
-  const found = files.find((f) => f.name === input.name);
-  if (found) return { status: "saved", driveFileId: found.driveFileId, url: stripSignedUrl(found.webUrl), name: found.name, sha256: found.sha256, subfolder: found.subfolder, duplicate: false };
-  return { status: "started", hint: DRIVE_SAVE_PENDING_HINT };
+  return { status: "started", jobId: started.jobId, hint: DRIVE_SAVE_PENDING_HINT };
 }
 
 const TRASH_FILE_ID = /^[A-Za-z0-9_-]{10,200}$/;

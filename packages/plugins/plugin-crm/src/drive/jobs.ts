@@ -33,6 +33,8 @@ export interface DriveJob extends DriveJobOwner {
   bytesTotal: number;
   result?: unknown;
   error?: DriveJobError;
+  /** PAR-21143: where the time went (ms per stage), set when the work finishes. */
+  timings?: Record<string, number>;
   updatedAt: string;
 }
 
@@ -91,7 +93,7 @@ export interface StartDriveJob {
   key: string;
   bytesTotal: number;
   /** The transfer. `progress(bytesDone)` updates the status; the resolved value is the job's result. */
-  work: (progress: (bytesDone: number) => void) => Promise<unknown>;
+  work: (progress: (bytesDone: number) => void, setTimings: (timings: Record<string, number>) => void) => Promise<unknown>;
   /** Always runs once the job settles (e.g. closes the fd). Also runs when the job is not started. */
   cleanup?: () => unknown;
   logger?: { warn: (msg: string, meta?: Record<string, unknown>) => void };
@@ -122,7 +124,7 @@ export function startDriveJob(owner: DriveJobOwner, spec: StartDriveJob): DriveJ
   };
   void (async () => {
     try {
-      job.result = await spec.work(progress);
+      job.result = await spec.work(progress, (t) => { job.timings = t; });
       job.status = "done";
       job.bytesDone = job.bytesTotal;
     } catch (e) {
@@ -148,7 +150,7 @@ export type DriveJobView =
   | { status: "not_found"; hint: string }
   | { status: "expired"; hint: string }
   | { status: "invalid_input"; hint: string }
-  | ({ status: DriveJobStatus; jobId: string; kind: DriveJobKind; bytesDone: number; bytesTotal: number; updatedAt: string; result?: unknown } & Partial<DriveJobError>);
+  | ({ status: DriveJobStatus; jobId: string; kind: DriveJobKind; bytesDone: number; bytesTotal: number; updatedAt: string; result?: unknown; timings?: Record<string, number> } & Partial<DriveJobError>);
 
 /** Status for the caller only: another company's or agent's job reads exactly like an unknown one. */
 export function driveJobStatus(viewer: DriveJobOwner, jobId: unknown): DriveJobView {
@@ -159,7 +161,7 @@ export function driveJobStatus(viewer: DriveJobOwner, jobId: unknown): DriveJobV
     return { status: "not_found", hint: TEXTS.restart };
   }
   if (job.kind === "fetch" && (job.runId ?? null) !== (viewer.runId ?? null)) return { status: "expired", hint: TEXTS.expired };
-  const view = { status: job.status, jobId: job.jobId, kind: job.kind, bytesDone: job.bytesDone, bytesTotal: job.bytesTotal, updatedAt: job.updatedAt };
+  const view = { status: job.status, jobId: job.jobId, kind: job.kind, bytesDone: job.bytesDone, bytesTotal: job.bytesTotal, updatedAt: job.updatedAt, ...(job.timings && job.status !== "running" ? { timings: job.timings } : {}) };
   if (job.status === "done") return { ...view, result: job.result };
   if (job.status === "failed" && job.error) return { ...view, ...job.error };
   return view;

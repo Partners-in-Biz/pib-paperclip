@@ -555,7 +555,7 @@ export const STUDIO_TOOLS: PluginToolDeclaration[] = [
     name: "studio-drive-save",
     displayName: "Save a Studio asset to Drive",
     description:
-      "Copy a Studio asset into its client's Drive `02 Assets` folder. Small non-video files (up to 2 MB) save at once and the answer holds the Drive url. Videos and larger files (over 2 MB, up to 200 MB) run as a background transfer: the answer holds a transferId and status running. Whenever the answer has a transferId, call studio-drive-transfer with that transferId until its status is done (it holds the Drive url) or failed. Saving the same file again makes no second copy.",
+      "Copy a Studio asset into its client's Drive `02 Assets` folder. A file that is saved within about 3 s answers with the Drive url. Any other save (slow Drive, videos, files over 2 MB up to 200 MB) runs as a background transfer: the answer holds a transferId and status running. Whenever the answer has a transferId, call studio-drive-transfer with that transferId until its status is done (it holds the Drive url) or failed. Saving the same file again makes no second copy.",
     parametersSchema: schema(["assetId"], { assetId: text("Asset id, from studio-list-assets") }),
     // PAR-21058: the 8 s CRM wait plus a look-up by name must fit inside the tool budget.
     timeoutMs: 25_000,
@@ -564,7 +564,7 @@ export const STUDIO_TOOLS: PluginToolDeclaration[] = [
     name: "studio-drive-transfer",
     displayName: "Check a Studio Drive transfer",
     description:
-      "How far a studio-drive-save transfer (any video, or any file over 2 MB up to 200 MB) has got: status running, done or failed, with the bytes moved. When done, the answer holds the Drive url. Poll it every half minute or so until it is done or failed.",
+      "How far a studio-drive-save transfer (any save that did not finish within about 3 s, any video, or any file over 2 MB up to 200 MB) has got: status running, done or failed, with the bytes moved. When done, the answer holds the Drive url and timings (ms per stage). Poll it every half minute or so until it is done or failed.",
     parametersSchema: schema(["transferId"], { transferId: text("The transferId from studio-drive-save") }),
   },
   {
