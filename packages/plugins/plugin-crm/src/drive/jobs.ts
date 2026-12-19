@@ -70,6 +70,14 @@ export const fetchJobKey = (companyId: string, runId: string | null | undefined,
 
 const jobs = new Map<string, DriveJob & { endedAt?: number }>();
 const running = new Map<string, string>(); // key -> jobId
+const settlers = new Map<string, Array<() => void>>(); // jobId -> callbacks run when the job stops running
+
+/** Resolves when the job is done or failed (at once when it is not running or unknown). */
+export function whenJobSettled(jobId: string): Promise<void> {
+  const job = jobs.get(jobId);
+  if (!job || job.status !== "running") return Promise.resolve();
+  return new Promise((resolve) => settlers.set(jobId, [...(settlers.get(jobId) ?? []), resolve]));
+}
 
 /** Broker codes to our own texts (C.7). The broker message, which may carry Google's reply, is never used. */
 export function jobErrorFor(kind: DriveJobKind, e: unknown): DriveJobError {
@@ -96,10 +104,15 @@ export interface StartDriveJob {
   work: (progress: (bytesDone: number) => void, setTimings: (timings: Record<string, number>) => void) => Promise<unknown>;
   /** Always runs once the job settles (e.g. closes the fd). Also runs when the job is not started. */
   cleanup?: () => unknown;
+  /** false: the job takes no transfer slot (a wrapper around a call that starts its own slot-holding job). Default true. */
+  countSlot?: boolean;
   logger?: { warn: (msg: string, meta?: Record<string, unknown>) => void };
 }
 
-/** Start a job, or return the running one with the same key. Returns at once; the work goes on in the background. */
+/**
+ * Start a job, or return the running one with the same key. Returns at once; the work goes on in the background.
+ * `work` is called synchronously, so it runs up to its first await before this returns (driveFileSave relies on that).
+ */
 export function startDriveJob(owner: DriveJobOwner, spec: StartDriveJob): DriveJobStart {
   prune(Date.now());
   const sameKey = running.get(spec.key);
@@ -107,7 +120,7 @@ export function startDriveJob(owner: DriveJobOwner, spec: StartDriveJob): DriveJ
     void Promise.resolve().then(spec.cleanup).catch(() => undefined);
     return { status: "started", jobId: sameKey, bytesTotal: jobs.get(sameKey)!.bytesTotal, alreadyRunning: true };
   }
-  const release = tryAcquireAgentSlot();
+  const release = spec.countSlot === false ? () => undefined : tryAcquireAgentSlot();
   if (!release) {
     void Promise.resolve().then(spec.cleanup).catch(() => undefined);
     return { status: "busy", hint: BUSY_TEXT };
@@ -134,6 +147,8 @@ export function startDriveJob(owner: DriveJobOwner, spec: StartDriveJob): DriveJ
     } finally {
       release();
       running.delete(spec.key);
+      for (const fn of settlers.get(job.jobId) ?? []) fn();
+      settlers.delete(job.jobId);
       job.endedAt = Date.now();
       job.updatedAt = new Date(job.endedAt).toISOString();
       try {
@@ -171,4 +186,5 @@ export function driveJobStatus(viewer: DriveJobOwner, jobId: unknown): DriveJobV
 export function resetDriveJobsForTests(): void {
   jobs.clear();
   running.clear();
+  settlers.clear();
 }

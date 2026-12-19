@@ -12,7 +12,7 @@ import { StudioConfig } from "./config.js";
 import { iso, num, table } from "./db.js";
 import { StudioError } from "./errors.js";
 import { assertOwnKey, extFor, getObject, objectUrl } from "./storage.js";
-import { startTransfer, waitTransfer, type TransferView } from "./drive-jobs.js";
+import { startTransfer, transferErrorCode, waitTransfer, type TransferView } from "./drive-jobs.js";
 import { DRIVE_INLINE_MAX_BYTES, DRIVE_MAX_BYTES } from "./drive-limits.js";
 
 // The limit is checked here first, before reading from R2, for a clear message.
@@ -179,7 +179,7 @@ export async function saveAssetToDrive(
   });
   const view = await waitTransfer(companyId, started.transferId, waitMs);
   if (view.status === "done") return view.result as DriveCopy;
-  if (view.status === "failed") throw new StudioError(view.error ?? "The Drive save failed.", "drive_refused");
+  if (view.status === "failed") throw new StudioError(view.error ?? "The Drive save failed.", transferErrorCode(started.transferId) ?? "drive_refused");
   return view;
 }
 

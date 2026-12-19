@@ -112,4 +112,9 @@ describe("PAR-21143: a small save answers inside the tool's timeout", () => {
     expect(view.result.url).toBe("https://drive.google.com/file/d/1AbCdEfGhIjKlMnOp/view");
     expect(view.timings).toEqual(expect.objectContaining({ readMs: expect.any(Number), saveMs: expect.any(Number), totalMs: expect.any(Number) }));
   });
+
+  it("keeps the StudioError code of a save that fails inside the transfer", async () => {
+    const save = vi.fn(async () => ({ status: "failed" as const, requestId: "r1", reason: "no_project" }));
+    await expect(saveAssetToDrive(ctx, "co-1", row.id, save as never)).rejects.toMatchObject({ code: "drive_refused" });
+  });
 });

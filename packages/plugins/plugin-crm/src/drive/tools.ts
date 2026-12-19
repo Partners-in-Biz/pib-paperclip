@@ -14,7 +14,7 @@ import { table, getAccount, listAccounts, getContact, listLinks } from "../db.js
 import { getProjectDriveKind, setProjectDriveKind, listProjectDriveKinds, listDriveFiles } from "./store.js";
 import { saveDriveFile, type SaveDriveFileInput, type SaveDriveFileResult } from "./save.js";
 import { listClientFiles, type FileGroup } from "./files-list.js";
-import { DriveJobFailure, driveJobStatus, saveJobKey, startDriveJob, type DriveJobView } from "./jobs.js";
+import { DriveJobFailure, driveJobStatus, whenJobSettled, saveJobKey, startDriveJob, type DriveJobView } from "./jobs.js";
 
 const schema = (req: string[], props: Record<string, JsonSchema>): JsonSchema => ({ type: "object", required: req, properties: props, additionalProperties: false });
 const text = (d: string, len?: number): JsonSchema => ({ type: "string", description: d, ...(len ? { maxLength: len } : {}) });
@@ -674,6 +674,7 @@ export async function driveFileSave(ctx: PluginContext, viewer: Viewer, params: 
     // Not the key a file over 5 MB's own transfer job uses, so the two never collapse into one.
     key: `wrap:${saveJobKey(input.companyId, input.projectId, input.subfolder, input.name)}`,
     bytesTotal,
+    countSlot: false, // an inner job over 5 MB holds the real slot; a second one would halve the cap
     logger: ctx.logger,
     work: async (_progress, setTimings) => {
       outcome = saveDriveFile(ctx, viewer, input, { onTiming: setTimings });
@@ -682,7 +683,7 @@ export async function driveFileSave(ctx: PluginContext, viewer: Viewer, params: 
       const owner = { companyId: viewer.companyId, agentId: viewer.agentId ?? null, runId: viewer.runId ?? null };
       while (result.status === "started" && result.jobId) {
         const inner = driveJobStatus(owner, result.jobId) as { status: string; result?: SaveDriveFileResult; code?: string; hint?: string };
-        if (inner.status === "running") { await new Promise((r) => setTimeout(r, 250)); continue; }
+        if (inner.status === "running") { await whenJobSettled(result.jobId); continue; }
         if (inner.status === "done" && inner.result) { result = inner.result as SaveDriveFileResult; break; }
         throw new DriveJobFailure(inner.code ?? "transfer_failed", inner.hint ?? "The Drive transfer failed.");
       }

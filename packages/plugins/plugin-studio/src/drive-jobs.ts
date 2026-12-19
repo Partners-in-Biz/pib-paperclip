@@ -26,6 +26,7 @@ interface Entry extends TransferView {
   companyId: string;
   key: string;
   updatedAt: number;
+  errorCode?: string;
 }
 
 /** No progress for this long: the transfer is reported as stopped (the kit's own idle wait is shorter). */
@@ -79,6 +80,7 @@ export function startTransfer(
       e.status = "failed";
       // Only Studio's own plain messages reach the page; anything else could carry a storage link.
       e.error = err instanceof StudioError ? err.message : `The Drive transfer failed. ${RETRY}`;
+      if (err instanceof StudioError) e.errorCode = err.code;
     }
     e.updatedAt = Date.now();
   })();
@@ -93,6 +95,11 @@ export async function waitTransfer(companyId: string, transferId: string, ms: nu
     if (v.status !== "running" || Date.now() >= until) return v;
     await new Promise((r) => setTimeout(r, 25));
   }
+}
+
+/** The StudioError code a failed transfer ended with, when it had one. */
+export function transferErrorCode(transferId: string): string | undefined {
+  return transfers.get(transferId)?.errorCode;
 }
 
 export function getTransfer(companyId: string, transferId: string, now = Date.now()): TransferView {
