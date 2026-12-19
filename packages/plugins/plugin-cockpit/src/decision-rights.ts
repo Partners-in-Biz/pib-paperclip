@@ -11,7 +11,7 @@
 import { createWorkIssue } from "@partnersinbiz/pib-plugin-kit";
 import { prefixed, type AskInput } from "./ask-model.js";
 import { ORIGIN } from "./constants.js";
-import { DECISION_CLASS_LABEL, HARD_STOPS, NO_DECISION_RIGHTS, parseDecisionRights, type AskRoute, type DecisionClass, type DecisionRights } from "./decision-rights-model.js";
+import { DECISION_CLASS_LABEL, HARD_STOPS, NO_DECISION_RIGHTS, parseDecisionRights, seatNoAgentPathStop, type AskRoute, type DecisionClass, type DecisionRights, type HardStopKey } from "./decision-rights-model.js";
 import { message, type Env } from "./env.js";
 import { recordRepair } from "./repairs.js";
 
@@ -83,6 +83,34 @@ export function decisionIssueText(input: {
     `3. Only if it is truly a hard stop (${Object.values(HARD_STOPS).map((h) => h.label).join("; ")}), do not decide: ask the owner on this issue with ask-owner and name the hard stop.`,
   );
   return { title: `Decision (${label}): ${question}`, description: lines.join("\n") };
+}
+
+/**
+ * The hard stop a seat named when it closed a Decision on this issue saying no
+ * agent can do the step, or null. Reads only the seat's own words: its comments
+ * on the closed Decision issue, and its DECISION comment on the asking issue.
+ * A failed read is null: the ask then routes to the seat as before (PAR-21204).
+ */
+export async function seatFoundNoAgentPath(env: Env, companyId: string, issueId: string): Promise<HardStopKey | null> {
+  const { ctx } = env;
+  try {
+    const found = (await ctx.issues.list({ companyId, originKind: ORIGIN.decision as `plugin:${string}`, originId: decisionOriginId(issueId), limit: 10 })) as unknown as Array<{ id: string; status: string; assigneeAgentId?: string | null }>;
+    const closed = found.filter((i) => CLOSED.has(String(i.status)) && i.assigneeAgentId);
+    if (closed.length === 0) return null;
+    const seats = new Set(closed.map((i) => i.assigneeAgentId as string));
+    type Comment = { body?: string | null; authorAgentId?: string | null };
+    const texts: string[] = [];
+    for (const decision of closed) {
+      const comments = (await ctx.issues.listComments(decision.id, companyId)) as unknown as Comment[];
+      for (const c of comments) if (c.authorAgentId === decision.assigneeAgentId && typeof c.body === "string") texts.push(c.body);
+    }
+    const onIssue = (await ctx.issues.listComments(issueId, companyId)) as unknown as Comment[];
+    for (const c of onIssue) if (c.authorAgentId && seats.has(c.authorAgentId) && typeof c.body === "string" && /^\s*DECISION\b/.test(c.body)) texts.push(c.body);
+    return seatNoAgentPathStop(texts);
+  } catch (error) {
+    ctx.logger.info("Decision rights: closed Decisions could not be read, so the ask routes as before", { companyId, issueId, error: message(error) });
+    return null;
+  }
 }
 
 export interface RoutedAsk {

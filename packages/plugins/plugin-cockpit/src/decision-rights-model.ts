@@ -106,6 +106,9 @@ const RE = {
   store: /\b(app store|play store|google play|play console|app store connect|testflight|store listing)\b/i,
   storeRelease: /\b(releas(e|es|ed|ing)|submit(s|ted|ting)?|go(es|ing)? (public|live)|production track|roll(s|ed|ing)? ?out|new (app )?version|binary|build \d+)\b/i,
   storeListing: /\b(listings?|subtitle|keywords?|descriptions?|screenshots?|metadata|promo(tional)? text|locali[sz]ation|new language|app name)\b/i,
+  /** A login, key or account only the owner holds, named outright (hard stop 3). Read before `root`: "the root SSH key only you hold" is not root work an agent seat can do (PAR-21204). */
+  ownerHeld:
+    /\b(only (you|the owner|peet) (hold|holds|have|has) (the |that |this )?(root |ssh |admin )*(keys?|logins?|passwords?|sessions?|credentials?)|(logins?|keys?|passwords?|accounts?|sessions?|credentials?) only (you|the owner|peet) (hold|holds|have|has)|root ssh (key|login|session)|(the )?owner'?s (own )?(root |ssh )*(keys?|logins?|passwords?|session)|your (own )?(root |ssh )+(keys?|logins?|passwords?|session)|hard stop (3|three))\b/i,
   root: /\b(as root|root (access|on|shell|login)|needs root|sudo|systemctl|pib-root|board[- ]only|board (setting|token|key)|instance (setting|admin)|on the vps)\b|\/root\//i,
   accessExists:
     /\b(attach|bind|binding|bound|give|add)\b.{0,60}\b(stored|existing|company) secret\b|\bsecret\b.{0,40}\b(is |are )?(already )?(stored|saved|held)\b|\b(plugin )?tool (grant|access|permission)s?\b|\bgrant\b.{0,40}\btools?\b|\baccess that already exists\b/i,
@@ -182,6 +185,7 @@ function readWords(facts: AskFacts, ownProducts: readonly string[]): { hardStop:
     if (RE.storeRelease.test(text)) return stop("store-release");
   }
   if (moneyStop(facts)) return stop("money");
+  if (RE.ownerHeld.test(text)) return stop("logins");
   // Access the company already holds, and root work, are named before the login words they contain.
   if (RE.root.test(text)) return cls("root");
   if (RE.accessExists.test(text)) return RE.accessNever.test(text) ? stop("logins") : cls("access");
@@ -203,6 +207,31 @@ function readWords(facts: AskFacts, ownProducts: readonly string[]): { hardStop:
     return cls("release");
   }
   return cls("other");
+}
+
+/** What a seat writes when it closes a Decision it cannot carry out: no agent can do the step, only the owner (PAR-21204). */
+const NO_AGENT_PATH =
+  /\bno agent (path|can|holds?|has)\b|\b(cannot|can'?t|could not|unable to) (run|do|execute|perform|carry out) (it|this|that)\b|\bneeds? (the owner|peet|an owner|root ssh|the owner'?s)\b|\b(someone|a person|the owner|peet) with root\b|\bonly (the owner|peet|you)('?s)?\b.{0,40}\b(can|holds?|has|have|root|ssh|key|session)\b|\bowner'?s (own )?(root|ssh|keys?|login|hands|device|session)\b|\bowner (root )?session\b|\bhard stop (3|three)\b/i;
+const HARD_STOP_BY_NUMBER = /\bhard stop ([1-6])\b/i;
+
+/**
+ * The hard stop a seat named when it closed a Decision saying no agent can do
+ * the step (only the owner can), or null when it said no such thing. `texts`
+ * are the seat's own words: its comments on the closed Decision and its
+ * DECISION comment on the asking issue. A repeat ask after that goes to the
+ * owner: asking the seat again only opens another Decision it cannot clear.
+ * The hard stop is the one the seat named by number, else 3 (a login, key or
+ * session only the owner holds), which is what "no agent path" means here.
+ */
+export function seatNoAgentPathStop(texts: readonly string[]): HardStopKey | null {
+  const said = texts.map((t) => t.normalize("NFKC")).filter((t) => NO_AGENT_PATH.test(t));
+  if (said.length === 0) return null;
+  for (const text of said) {
+    const n = Number(HARD_STOP_BY_NUMBER.exec(text)?.[1] ?? 0);
+    const key = (Object.keys(HARD_STOPS) as HardStopKey[]).find((k) => HARD_STOPS[k].n === n);
+    if (key) return key;
+  }
+  return "logins";
 }
 
 export type AskRoute =
