@@ -6,6 +6,7 @@ import {
   WEEKLY_RETENTION_PRESETS,
   MONTHLY_RETENTION_PRESETS,
   DEFAULT_BACKUP_RETENTION,
+  INSTANCE_MAX_CONCURRENT_RUNS_CEILING,
 } from "@paperclipai/shared";
 import { LogOut, SlidersHorizontal } from "lucide-react";
 import { describeError } from "@/api/errors";
@@ -14,6 +15,7 @@ import { instanceSettingsApi } from "@/api/instanceSettings";
 import { QueryErrorState, useQueryView } from "@/components/QueryView";
 import { ModeBadge } from "@/components/access/ModeBadge";
 import { Button } from "../components/ui/button";
+import { Input } from "../components/ui/input";
 import { useBreadcrumbs } from "../context/BreadcrumbContext";
 import { queryKeys } from "../lib/queryKeys";
 import { ToggleSwitch } from "@/components/ui/toggle-switch";
@@ -85,11 +87,13 @@ export function InstanceGeneralSettings({ embedded = false }: { embedded?: boole
   const hiddenSettings = new Set(healthQuery.data?.hiddenSettings ?? []);
   const showDeploymentStatus = !hiddenSettings.has("instance.general.deploymentStatus");
   const showCensorUsernameInLogs = !hiddenSettings.has("instance.general.censorUsernameInLogs");
+  const showRunLimit = !hiddenSettings.has("instance.general.maxConcurrentRuns");
   const showBackupRetention = !hiddenSettings.has("instance.general.backupRetention");
   const showFeedbackDataSharing = !hiddenSettings.has("instance.general.feedbackDataSharingPreference");
   const showSignOut = !hiddenSettings.has("instance.general.signOut");
   const visibleTopics = [
     ...(showCensorUsernameInLogs ? ["log display"] : []),
+    ...(showRunLimit ? ["the team run limit"] : []),
     ...(showBackupRetention ? ["backup retention"] : []),
     ...(showFeedbackDataSharing ? ["data sharing"] : []),
   ];
@@ -175,6 +179,15 @@ export function InstanceGeneralSettings({ embedded = false }: { embedded?: boole
           />
         </div>
       </section>
+      )}
+
+      {showRunLimit && (
+        <RunLimitSection
+          key={generalQuery.data?.maxConcurrentRuns ?? "none"}
+          saved={generalQuery.data?.maxConcurrentRuns ?? null}
+          disabled={updateGeneralMutation.isPending || signOutMutation.isPending}
+          onSave={(maxConcurrentRuns) => updateGeneralMutation.mutate({ maxConcurrentRuns })}
+        />
       )}
 
       {showBackupRetention && (
@@ -385,6 +398,61 @@ export function InstanceGeneralSettings({ embedded = false }: { embedded?: boole
       </section>
       )}
     </div>
+  );
+}
+
+function RunLimitSection({ saved, disabled, onSave }: {
+  saved: number | null;
+  disabled: boolean;
+  onSave: (limit: number | null) => void;
+}) {
+  const [draft, setDraft] = useState(saved === null ? "" : String(saved));
+  const next = draft.trim() === "" ? null : Number(draft);
+  const valid = next === null
+    || (Number.isInteger(next) && next >= 1 && next <= INSTANCE_MAX_CONCURRENT_RUNS_CEILING);
+  return (
+    <section>
+      <form
+        className="space-y-3"
+        onSubmit={(event) => {
+          event.preventDefault();
+          if (valid && next !== saved && !disabled) onSave(next);
+        }}
+      >
+        <div className="space-y-1.5">
+          <h2 className="text-sm font-semibold">Team run limit</h2>
+          <p className="max-w-2xl text-sm text-muted-foreground">
+            The most agent runs that can work at once across every company on this instance. When a
+            run finishes, the agent that has waited longest goes next. Each agent&apos;s own limit
+            still applies. Leave empty for no team limit. Lowering it does not stop runs in progress.
+          </p>
+        </div>
+        <div className="flex items-center gap-2">
+          <Input
+            type="number"
+            inputMode="numeric"
+            min={1}
+            max={INSTANCE_MAX_CONCURRENT_RUNS_CEILING}
+            step={1}
+            className="w-32"
+            placeholder="No limit"
+            aria-label="Team run limit"
+            aria-invalid={!valid}
+            value={draft}
+            disabled={disabled}
+            onChange={(event) => setDraft(event.target.value)}
+          />
+          <Button type="submit" variant="outline" size="sm" disabled={disabled || !valid || next === saved}>
+            Save
+          </Button>
+        </div>
+        {!valid ? (
+          <p className="text-sm text-destructive">
+            Enter a whole number from 1 to {INSTANCE_MAX_CONCURRENT_RUNS_CEILING}, or leave it empty.
+          </p>
+        ) : null}
+      </form>
+    </section>
   );
 }
 

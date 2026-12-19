@@ -1737,6 +1737,11 @@ Per-agent schedule fields in `adapter_config`:
 - `intervalSec` integer (minimum 30)
 - `maxConcurrentRuns` integer; new agents default to `20`; scheduler clamps configured values to `1..50`
 
+The instance setting `general.maxConcurrentRuns` (integer `1..500`, unset by default) also limits
+normal runs across every agent and company. Agent limits stay as ceilings inside that shared pool.
+A freed slot goes to the agent whose startable run has waited longest. Voice turns use their
+reserved slot and neither take nor wait for a shared slot. Lowering the limit does not stop running work.
+
 Scheduler must skip invocation when:
 
 - agent is paused/terminated

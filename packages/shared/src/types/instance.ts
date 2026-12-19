@@ -37,7 +37,15 @@ export interface InstanceGeneralSettings {
    * Kubernetes sandbox provider and denies local/ssh execution.
    */
   executionMode?: InstanceExecutionMode;
+  /**
+   * The most agent runs that may execute at once across every company on this
+   * instance. Absent/null = no shared limit; only each agent's own
+   * `maxConcurrentRuns` applies.
+   */
+  maxConcurrentRuns?: number | null;
 }
+
+export const INSTANCE_MAX_CONCURRENT_RUNS_CEILING = 500;
 
 export interface InstanceExperimentalSettings {
   enableEnvironments: boolean;
