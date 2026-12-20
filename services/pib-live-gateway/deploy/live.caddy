@@ -1,0 +1,19 @@
+# Live Build View preview hosts (PAR-21208). Installed as /etc/caddy/pib-live.caddy and
+# imported from the end of /etc/caddy/Caddyfile by deploy/install.sh.
+#
+# One certificate per preview host, issued on demand (HTTP-01/TLS-ALPN) only when the global
+# `on_demand_tls { ask ... }` gate says yes. With `on_demand`, Caddy does not try to get a
+# wildcard certificate for the site address. The record must be DNS-only: see deploy/DNS.md.
+#
+# No `log` directive on purpose: the first request carries `?__live_token=` in the URL.
+# The gateway picks the preview from the Host header, which reverse_proxy passes unchanged.
+
+*.live.partnersinbiz.online {
+	tls {
+		on_demand
+	}
+	reverse_proxy 127.0.0.1:41900 {
+		# Live reload and HMR sockets: stream, do not buffer.
+		flush_interval -1
+	}
+}

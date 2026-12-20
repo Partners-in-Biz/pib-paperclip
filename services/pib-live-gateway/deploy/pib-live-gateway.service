@@ -1,0 +1,49 @@
+# Live Build View gateway (PAR-21208, plan rev 6). Installed by deploy/install.sh to
+# /etc/systemd/system/pib-live-gateway.service; deploy/rollback.sh removes it.
+#
+# Its own unit, not under paperclip.service: pib-hog-guard does not reap it, and a crash
+# takes every preview child with it (KillMode=control-group).
+#
+# Rev 6 (T0 Q3): limits and the egress deny live here, on the unit's cgroup, because user
+# scopes cannot apply them on this host. Every descendant (gateway, preview children,
+# Chromium) inherits the BPF filter and a paperclip-uid process cannot detach it.
+# Delegate=yes hands the cgroup subtree to the gateway: it moves itself into gateway/ and
+# gives each preview a preview-<id>/ leaf (memory.max, pids.max, cgroup.kill).
+
+[Unit]
+Description=PiB Live Build View gateway (private preview hosts behind Caddy)
+Documentation=file:///opt/pib-live-gateway/README.md
+After=network.target
+
+[Service]
+Type=simple
+User=paperclip
+Group=paperclip
+WorkingDirectory=/opt/pib-live-gateway
+# 0600 root:root. Key names in deploy/gateway.env.template; values are set by hand (T9a).
+EnvironmentFile=/etc/pib-live-gateway/gateway.env
+Environment=PATH=/opt/node24/bin:/usr/local/bin:/usr/bin:/bin
+Environment=NODE_ENV=production
+Environment=LIVE_STATE_DIR=/var/lib/pib-live-gateway
+ExecStart=/opt/node24/bin/node src/main.mjs
+
+# Exit 78 (EX_CONFIG) = missing or weak signing key: fail closed, do not restart-loop.
+Restart=on-failure
+RestartSec=5
+RestartPreventExitStatus=78
+
+KillMode=control-group
+TimeoutStopSec=15
+Delegate=yes
+MemoryMax=6G
+TasksMax=1024
+
+# Egress: loopback only. Inbound loopback still works (Caddy -> 41900, plugin worker -> 41901).
+IPAddressDeny=any
+IPAddressAllow=localhost
+
+NoNewPrivileges=yes
+ProtectSystem=full
+
+[Install]
+WantedBy=multi-user.target

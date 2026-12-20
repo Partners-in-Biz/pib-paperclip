@@ -182,3 +182,23 @@ frame); a sweep at boot and every hour deletes frames older than 7 days.
   only after a 1 s quiet period, never at init, so an SPA's first render is not a change.
 - Wave 1 limit: pin mode swallows `click` only; `mousedown`/`pointerdown`/`submit` still reach
   page handlers. The parent must send `pib-live:file-changed` only after `pib-live:ready`.
+
+## Deploy (T3, PAR-21274, `deploy/`)
+
+Artifacts only; nothing here touches production. T9a applies them as root.
+
+| File | Installed as |
+|---|---|
+| `pib-live-gateway.service` | `/etc/systemd/system/` (own unit, `KillMode=control-group`, `Delegate=yes`, `MemoryMax=6G`, `TasksMax=1024`, `IPAddressDeny=any` + `IPAddressAllow=localhost`, `User=paperclip`) |
+| `gateway.env.template` | `/etc/pib-live-gateway/gateway.env` (root, 0600; key names only) |
+| `live.caddy` | `/etc/caddy/pib-live.caddy`, imported at the end of the Caddyfile |
+| `caddyfile-global.snippet` | marked block inside the Caddyfile's global options: `on_demand_tls { ask http://127.0.0.1:41901/ask }` |
+| `DNS.md` | by hand: `*.live` A record, DNS only (grey cloud), and why |
+
+`install.sh` and `rollback.sh` are dry-run by default (`--apply` to change, `--root DIR` for a
+temp tree, `--no-dns-check`). Both run `caddy validate` on a temp copy before they touch the
+Caddyfile, and refuse rather than half-apply. `install.sh` ends with the DNS-only check
+(`dig +short` must return the origin IP, not a Cloudflare IP). `rollback.sh` removes every path
+install adds, the two marked Caddyfile blocks, and Caddy's issued `*.live` certificates; the DNS
+record and the company secret are listed as manual steps. `test/deploy.test.mjs` proves dry-run
+changes nothing and rollback restores the tree byte for byte.
