@@ -11,6 +11,8 @@ import { RealtimeOverlay } from "@/components/planning-canvas/realtime/RealtimeO
 import { PartnerBoardView } from "@/components/planning-canvas/partner/PartnerBoardView";
 import { PanelSlot } from "@/components/planning-canvas/panels/panel-slots";
 import { useCanvasController } from "@/components/planning-canvas/state/useCanvasController";
+import { useBoardTheme } from "@/components/planning-canvas/panels/theme/useBoardTheme";
+import { canvasThemeCssVars, themedCanvasTokens } from "@/lib/planning-canvas-theme";
 import { cn } from "@/lib/utils";
 
 /**
@@ -22,6 +24,9 @@ export function PlanningCanvas() {
   const latest = useRef(c);
   latest.current = c;
   const linkRefs = useCanvasRefs(c.selectedCompanyId, c.activeBoard?.id, c.opStore.linkMeta, c.opStore.saveState);
+  const { palette } = useBoardTheme(c.selectedCompanyId, c.activeBoard?.id);
+  const themeVars = canvasThemeCssVars(palette);
+  const themedTokens = themedCanvasTokens(palette);
   const {
     selectedCompanyId,
     canvasRef,
@@ -65,7 +70,11 @@ export function PlanningCanvas() {
   return (
     <CanvasRefContext.Provider value={latest}>
       <CanvasRefsContext.Provider value={linkRefs}>
-      <div className="relative flex h-full min-h-0 flex-col overflow-hidden bg-background select-none max-md:h-(--sz-canvas-mobile-h)">
+      <div
+        className="relative flex h-full min-h-0 flex-col overflow-hidden bg-background select-none max-md:h-(--sz-canvas-mobile-h)"
+        data-canvas-themed={themedTokens.join(" ")}
+        style={themeVars}
+      >
         <PanelSlot id="top" c={c} />
 
         {/* Main Infinite Canvas Area */}

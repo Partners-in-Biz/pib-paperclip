@@ -37,6 +37,7 @@ export type ServerMessage =
   | { type: "resync"; revision: number }
   | { type: "access.revoked"; boardId: string }
   | { type: "engage.changed"; sessionId?: string; itemKey?: string }
+  | { type: "theme.changed"; theme: unknown; palette: unknown }
   | { type: "voice.signal"; fromClientId: string; kind: VoiceSignalKind; payload: unknown }
   | { type: "pong" };
 
@@ -81,6 +82,7 @@ export function parseServerMessage(raw: unknown): ServerMessage | null {
         ? (value as ServerMessage)
         : null;
     case "access.revoked":
+    case "theme.changed":
     case "pong":
       return value as ServerMessage;
     case "voice.signal":

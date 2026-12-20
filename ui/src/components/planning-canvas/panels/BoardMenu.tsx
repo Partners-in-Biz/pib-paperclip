@@ -1,10 +1,11 @@
 import { useState } from "react";
 import { useMutation } from "@tanstack/react-query";
-import { FolderKanban, MoreHorizontal, Save, Trash2 } from "lucide-react";
+import { FolderKanban, MoreHorizontal, Palette, Save, Trash2 } from "lucide-react";
 import { planningCanvasesApi, type PlanningCanvasListItem } from "@/api/planningCanvases";
 import { OptionSelect } from "@/components/OptionSelect";
 import { MOBILE_TAP_H } from "@/components/planning-canvas/canvas-constants";
 import { type CanvasController } from "@/components/planning-canvas/state/useCanvasController";
+import { BoardThemeDialog } from "@/components/planning-canvas/panels/theme/BoardThemeDialog";
 import { SaveTemplateDialog } from "@/components/planning-canvas/panels/templates/SaveTemplateDialog";
 import { Button } from "@/components/ui/button";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
@@ -18,6 +19,7 @@ import { queryKeys } from "@/lib/queryKeys";
 export function BoardMenu({ c }: { c: CanvasController }) {
   const { selectedCompanyId, activeBoard, boards, projects, boardTitle, setBoardTitle, setDirty, deleteBoardMutation, queryClient, pushToast, primarySelectedNode } = c;
   const [templateFor, setTemplateFor] = useState<"board" | "frame" | null>(null);
+  const [themeOpen, setThemeOpen] = useState(false);
   const frame = primarySelectedNode?.kind === "frame" ? primarySelectedNode : null;
   const board = activeBoard as PlanningCanvasListItem | null;
   const projectId = board?.scope === "project" ? (board.projectId ?? "") : "";
@@ -84,6 +86,10 @@ export function BoardMenu({ c }: { c: CanvasController }) {
           <Save className="size-3.5" />
           Save board as template
         </Button>
+        <Button type="button" size="xs" variant="ghost" className="justify-start" onClick={() => setThemeOpen(true)}>
+          <Palette className="size-3.5" />
+          Board theme…
+        </Button>
         {frame ? (
           <Button type="button" size="xs" variant="ghost" className="justify-start" onClick={() => setTemplateFor("frame")}>
             <Save className="size-3.5" />
@@ -98,6 +104,15 @@ export function BoardMenu({ c }: { c: CanvasController }) {
         ) : null}
       </PopoverContent>
     </Popover>
+    {themeOpen ? (
+      <BoardThemeDialog
+        open
+        onOpenChange={setThemeOpen}
+        companyId={selectedCompanyId}
+        boardId={board.id}
+        onToast={(title, tone) => pushToast({ title, tone })}
+      />
+    ) : null}
     <SaveTemplateDialog
       open={templateFor !== null}
       onOpenChange={(open) => !open && setTemplateFor(null)}

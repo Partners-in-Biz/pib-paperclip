@@ -385,6 +385,19 @@ export interface PluginCanvasNodeProps extends PluginCanvasBoardProps {
 /** Props passed to a plugin `canvasPanel` component, mounted in the board's side area. */
 export interface PluginCanvasPanelProps extends PluginCanvasBoardProps {
   context: PluginHostContext;
+  /**
+   * Set the open board's theme as the viewer (colours for the seven node tokens as `#rrggbb`, and fonts).
+   * The host closes over the current board. Passed only at `edit` access and only to a plugin whose
+   * manifest declares `canvas.theme.write`; `undefined` otherwise. The server validates strictly
+   * and logs every call; a board admin can reset the theme from board settings.
+   */
+  setBoardTheme?: (theme: PluginCanvasTheme) => Promise<void>;
+}
+
+/** A board theme: `colors` keyed by node colour token, `fonts` by role. */
+export interface PluginCanvasTheme {
+  colors?: Partial<Record<"yellow" | "amber" | "blue" | "emerald" | "rose" | "violet" | "slate", string>>;
+  fonts?: { heading?: "inter" | "merriweather" | "poppins" | "caveat"; body?: "inter" | "merriweather" | "poppins" | "caveat" };
 }
 
 /**

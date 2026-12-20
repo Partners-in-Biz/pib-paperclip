@@ -65,6 +65,7 @@ export type ResolvedPluginSlot = PluginUiSlotDeclaration & {
   pluginKey: string;
   pluginDisplayName: string;
   pluginVersion: string;
+  pluginCapabilities?: string[];
 };
 
 /**
@@ -691,6 +692,7 @@ export function usePluginSlots(filters: SlotFilters): UsePluginSlotsResult {
           pluginKey: contribution.pluginKey,
           pluginDisplayName: contribution.displayName,
           pluginVersion: contribution.version,
+          pluginCapabilities: contribution.capabilities ?? [],
         });
       }
     }

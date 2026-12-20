@@ -15,12 +15,14 @@ import {
   PLANNING_CANVAS_NODE_KINDS,
   PLANNING_CANVAS_PARTNER_ACCESS,
   PLANNING_CANVAS_POLL_MODES,
+  PLANNING_CANVAS_THEME_BODY_MAX_BYTES,
   PLANNING_CANVAS_THEME_FONTS,
   PLANNING_CANVAS_REF_NODE_KINDS,
   PLANNING_CANVAS_SCOPES,
   PLANNING_CANVAS_TABLE_COLUMN_TYPES,
   type PlanningCanvasItemType,
   type PlanningCanvasNodeKind,
+  type PlanningCanvasTheme,
 } from "../types/planning-canvas.js";
 import { planningCanvasWebLinkUrlProblem } from "../planning-canvas-weblink.js";
 import { planningCanvasSidekickIdSchema } from "../planning-canvas-sidekicks.js";
@@ -151,6 +153,44 @@ export const planningCanvasThemeSchema = z.strictObject({
     })
     .optional(),
 });
+
+/**
+ * The one gate for a theme or palette write (PAR-21340, Q-10): lower-cases hex values, then runs
+ * the strict schema; a body over 2 KB of JSON is refused. Never throws.
+ */
+export function parsePlanningCanvasTheme(input: unknown):
+  | { success: true; data: PlanningCanvasTheme }
+  | { success: false; message: string } {
+  let size = Infinity;
+  try {
+    size = new TextEncoder().encode(JSON.stringify(input) ?? "").length;
+  } catch {
+    // Circular or otherwise unserialisable: refused below.
+  }
+  if (size > PLANNING_CANVAS_THEME_BODY_MAX_BYTES) return { success: false, message: "Theme body is too large" };
+  const source = input as { colors?: unknown } | null;
+  const lowered =
+    source && typeof source === "object" && source.colors && typeof source.colors === "object" && !Array.isArray(source.colors)
+      ? {
+          ...source,
+          colors: Object.fromEntries(
+            Object.entries(source.colors).map(([key, value]) => [key, typeof value === "string" ? value.toLowerCase() : value]),
+          ),
+        }
+      : input;
+  const parsed = planningCanvasThemeSchema.safeParse(lowered);
+  return parsed.success
+    ? { success: true, data: parsed.data as PlanningCanvasTheme }
+    : { success: false, message: parsed.error.issues[0]?.message ?? "Invalid theme" };
+}
+
+/** `settings` or `plugin:<pluginKey>`: what the theme route accepts as the writer (Q-11). */
+export const planningCanvasThemeSourceSchema = z.string().regex(/^(settings|plugin:[A-Za-z0-9._@/-]{1,100})$/);
+
+/** True when a theme sets nothing, so it is stored as null. */
+export function isEmptyPlanningCanvasTheme(theme: PlanningCanvasTheme): boolean {
+  return Object.keys(theme.colors ?? {}).length === 0 && Object.keys(theme.fonts ?? {}).length === 0;
+}
 
 export const planningCanvasRefSchema = z.strictObject({ id: z.string().uuid() });
 

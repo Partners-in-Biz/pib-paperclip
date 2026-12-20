@@ -1,5 +1,5 @@
 import { EventEmitter } from "node:events";
-import type { PlanningCanvasItem } from "@paperclipai/shared";
+import type { PlanningCanvasItem, PlanningCanvasTheme } from "@paperclipai/shared";
 import { logger } from "../middleware/logger.js";
 
 /**
@@ -52,7 +52,17 @@ export interface PlanningCanvasEngageChangedEvent {
   itemKey?: string;
 }
 
-export type PlanningCanvasEvent = PlanningCanvasOpsAppliedEvent | PlanningCanvasAccessChangedEvent | PlanningCanvasEngageChangedEvent;
+/** The board's theme or the company palette it falls back to changed (PAR-21340). Carries the new theme so open tabs need no refetch. */
+export interface PlanningCanvasThemeChangedEvent {
+  type: "theme.changed";
+  companyId: string;
+  boardId: string;
+  /** The board's own theme (null = cleared) and the effective palette; both are readable by anyone who can open the board. */
+  theme: PlanningCanvasTheme | null;
+  palette: PlanningCanvasTheme | null;
+}
+
+export type PlanningCanvasEvent = PlanningCanvasOpsAppliedEvent | PlanningCanvasAccessChangedEvent | PlanningCanvasEngageChangedEvent | PlanningCanvasThemeChangedEvent;
 export type PlanningCanvasEventListener = (event: PlanningCanvasEvent) => void;
 
 const emitter = new EventEmitter();

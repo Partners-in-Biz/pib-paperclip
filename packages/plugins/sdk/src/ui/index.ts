@@ -165,6 +165,7 @@ export type {
   PluginCanvasBoardProps,
   PluginCanvasNodeProps,
   PluginCanvasPanelProps,
+  PluginCanvasTheme,
   PluginCommentAnnotationProps,
   PluginCommentContextMenuItemProps,
   PluginSettingsPageProps,

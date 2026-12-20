@@ -1,4 +1,5 @@
 import {
+  CANVAS_NODE_COLORS,
   CANVAS_NODE_KINDS,
   PLANNING_CANVAS_REF_NODE_KINDS,
   type CanvasConnector,
@@ -19,6 +20,7 @@ import {
   type PlanningCanvasMarkdownData,
   type PlanningCanvasNodeFields,
   type PlanningCanvasStrokeFields,
+  type PlanningCanvasTheme,
   type PlanningCanvasTableData,
   type PlanningCanvasTimelineData,
   type PlanningCanvasWebLinkData,
@@ -52,6 +54,10 @@ export type PlanningCanvasRefMap = Record<string, PlanningCanvasRefSummary>;
 export type PlanningCanvasBoardRead = PlanningCanvasBoard &
   PlanningCanvasBoardSharing & {
     items: PlanningCanvasItem[];
+    /** The board's own theme, or null (PAR-21340). */
+    theme?: PlanningCanvasTheme | null;
+    /** The effective palette: the board theme, else the company palette, else null (the built-in look). */
+    palette?: PlanningCanvasTheme | null;
     /**
      * Set when a person of a linked partner company reads the board (M5, PAR-16414).
      * Items are redacted, and `userId`, `projectId` and `createdByAgentId` are null.
@@ -473,8 +479,17 @@ export function planningCanvasToMermaid(items: PlanningCanvasFormatItem[], refs:
 }
 
 /** `?format=markdown`: title, outline grouped by frame (item keys inline), then the flowchart. */
+/** `Palette: yellow = #aabbcc, ...` for the tokens a theme sets, in token order; null when none. */
+function paletteLine(theme: PlanningCanvasTheme | null | undefined): string | null {
+  const parts = CANVAS_NODE_COLORS.flatMap((token) => {
+    const hex = theme?.colors?.[token];
+    return typeof hex === "string" && /^#[0-9a-f]{6}$/.test(hex) ? [`${token} = ${hex}`] : [];
+  });
+  return parts.length > 0 ? `Palette: ${parts.join(", ")}` : null;
+}
+
 export function planningCanvasToMarkdown(
-  board: { title: string; description?: string | null },
+  board: { title: string; description?: string | null; theme?: PlanningCanvasTheme | null },
   items: PlanningCanvasFormatItem[],
   refs: PlanningCanvasRefMap,
 ): string {
@@ -483,6 +498,8 @@ export function planningCanvasToMarkdown(
   const out = [`# ${oneLine(board.title) || "(untitled)"}`, ""];
   const description = board.description?.trim();
   if (description) out.push(description, "");
+  const palette = paletteLine(board.theme);
+  if (palette) out.push(palette, "");
   for (const frame of frames) {
     const fields = frame.data as PlanningCanvasNodeFields;
     out.push(`## ${planningCanvasNodeLabel(fields, refs)} ${codeSpan(frame.key)}`, "");

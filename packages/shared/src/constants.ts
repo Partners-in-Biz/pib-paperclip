@@ -1477,6 +1477,8 @@ export const PLUGIN_CAPABILITIES = [
   "ui.dashboardWidget.register",
   "ui.commentAnnotation.register",
   "ui.action.register",
+  // Lets a canvas panel set the open board's theme (PAR-21340, Q-11). Edit level only.
+  "canvas.theme.write",
 ] as const;
 export type PluginCapability = (typeof PLUGIN_CAPABILITIES)[number];
 

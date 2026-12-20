@@ -30,6 +30,7 @@ import { actorMiddleware } from "../middleware/auth.js";
 import { errorHandler } from "../middleware/error-handler.js";
 import { planningCanvasRoutes } from "../routes/planning-canvases.js";
 import { planningCanvasSharingRoutes } from "../routes/planning-canvas-sharing.js";
+import { planningCanvasThemeRoutes } from "../routes/planning-canvas-theme.js";
 import { planningCanvasCommentRoutes } from "../routes/planning-canvas-comments.js";
 import { planningCanvasChatRoutes } from "../routes/planning-canvas-chat.js";
 import { planningCanvasEngageRoutes } from "../routes/planning-canvas-engage.js";
@@ -194,6 +195,9 @@ const DENIAL_ROUTES: DenialRoute[] = [
   { method: "DELETE", path: `${P}/:boardId/agent-grants/:grantId`, url: (ctx) => `${board(ctx)}/agent-grants/${ctx.grantId}` },
   // "Allow again" (A3, PAR-15441).
   { method: "POST", path: `${P}/:boardId/agent-grants/:grantId/allow`, url: (ctx) => `${board(ctx)}/agent-grants/${ctx.grantId}/allow` },
+  // Board theme and company palette (PAR-21340).
+  { method: "PUT", path: `${P}/:boardId/theme`, url: (ctx) => `${board(ctx)}/theme`, body: { colors: { blue: "#112233" } } },
+  { method: "DELETE", path: `${P}/:boardId/theme`, url: (ctx) => `${board(ctx)}/theme` },
   // C6 (PAR-13935). `grantId` doubles as the second path id.
   { method: "GET", path: `${P}/:boardId/comments`, url: (ctx) => `${board(ctx)}/comments` },
   { method: "POST", path: `${P}/:boardId/comments`, url: (ctx) => `${board(ctx)}/comments`, body: { body: "Hi" } },
@@ -360,6 +364,7 @@ const DENIAL_ROUTES: DenialRoute[] = [
     api.use(planningCanvasSidekickRoutes(db));
     api.use(planningCanvasRoutes(db));
     api.use(planningCanvasSharingRoutes(db));
+    api.use(planningCanvasThemeRoutes(db));
     api.use(planningCanvasCommentRoutes(db));
     api.use(planningCanvasChatRoutes(db));
     api.use(planningCanvasFlowRoutes(db));

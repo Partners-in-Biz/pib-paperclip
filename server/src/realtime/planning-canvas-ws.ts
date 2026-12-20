@@ -484,6 +484,11 @@ export function createPlanningCanvasHub(db: Db, opts: PlanningCanvasHubOptions =
       }
       return;
     }
+    if (event.type === "theme.changed") {
+      const message = JSON.stringify({ type: "theme.changed", theme: event.theme, palette: event.palette });
+      for (const client of entry.clients) if (!client.closed && fresh(client)) send(client, message);
+      return;
+    }
     const message = opsMessage(event);
     let redacted: typeof event.items | null = null;
     for (const client of entry.clients) {

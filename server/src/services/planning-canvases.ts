@@ -1,5 +1,5 @@
 import { and, desc, eq, gt, inArray, isNull, sql, type SQL } from "drizzle-orm";
-import { agents, goals, issues, planningCanvases, planningCanvasItems, projects, type Db } from "@paperclipai/db";
+import { agents, goals, issues, planningCanvasCompanyPalettes, planningCanvases, planningCanvasItems, projects, type Db } from "@paperclipai/db";
 import {
   canvasViewportSchema,
   planningCanvasDataSchema,
@@ -15,6 +15,7 @@ import {
   type PlanningCanvasReadQuery,
   type PlanningCanvasRefMap,
   type PlanningCanvasStrokeFields,
+  type PlanningCanvasTheme,
   type UpdatePlanningCanvas,
 } from "@paperclipai/shared";
 import { badRequest, conflict, notFound } from "../errors.js";
@@ -263,6 +264,37 @@ export function planningCanvasService(db: Db) {
    * `since` (with tombstones; `resync` below `purged_through_revision`),
    * `keys`, `area` and `q` narrow the items; `format` serializes live items.
    */
+  async function getCompanyPalette(companyId: string): Promise<PlanningCanvasTheme | null> {
+    const [row] = await db
+      .select({ theme: planningCanvasCompanyPalettes.theme })
+      .from(planningCanvasCompanyPalettes)
+      .where(eq(planningCanvasCompanyPalettes.companyId, companyId))
+      .limit(1);
+    return row?.theme ?? null;
+  }
+
+  async function putCompanyPalette(companyId: string, theme: PlanningCanvasTheme | null, userId: string | null) {
+    const now = new Date();
+    await db
+      .insert(planningCanvasCompanyPalettes)
+      .values({ companyId, theme, updatedByUserId: userId, updatedAt: now })
+      .onConflictDoUpdate({ target: planningCanvasCompanyPalettes.companyId, set: { theme, updatedByUserId: userId, updatedAt: now } });
+    return theme;
+  }
+
+  /** Sets or clears (null) the board's own theme. Board writes go only through here, never through ops. */
+  async function putBoardTheme(companyId: string, boardId: string, theme: PlanningCanvasTheme | null) {
+    const [row] = await db
+      .update(planningCanvases)
+      .set({ theme })
+      .where(and(eq(planningCanvases.id, boardId), eq(planningCanvases.companyId, companyId)))
+      .returning({ id: planningCanvases.id });
+    if (!row) throw notFound("Planning canvas board not found");
+    const palette = theme ?? (await getCompanyPalette(companyId));
+    publishPlanningCanvasEvent({ type: "theme.changed", companyId, boardId, theme, palette });
+    return { theme, palette };
+  }
+
   async function readBoard(
     board: PlanningCanvasBoardRow,
     query: PlanningCanvasReadQuery = {},
@@ -295,7 +327,7 @@ export function planningCanvasService(db: Db) {
       const refs = await hydrateRefs(db, companyId, reader.partner ? null : reader.actor, rows);
       const items = rows.map(serializePlanningCanvasItem);
       return format === "markdown"
-        ? { kind: "text", format, contentType: "text/markdown; charset=utf-8", revision: row.revision, body: planningCanvasToMarkdown(row, items, refs) }
+        ? { kind: "text", format, contentType: "text/markdown; charset=utf-8", revision: row.revision, body: planningCanvasToMarkdown({ ...row, theme: row.theme ?? (await getCompanyPalette(companyId)) }, items, refs) }
         : { kind: "text", format, contentType: "text/plain; charset=utf-8", revision: row.revision, body: planningCanvasToMermaid(items, refs) };
     }
     if (query.since === undefined && !query.keys && !query.area && !query.q) {
@@ -305,7 +337,9 @@ export function planningCanvasService(db: Db) {
         // No host-internal ids for a partner: not the owner, the project or the creating agent.
         Object.assign(summary, { userId: null, projectId: null, createdByAgentId: null, partnerView: true });
       }
-      return { kind: "board", body: { ...summary, items: rows.map(serializePlanningCanvasItem) } };
+      const theme = row.theme ?? null;
+      const palette = theme ?? (await getCompanyPalette(companyId));
+      return { kind: "board", body: { ...summary, items: rows.map(serializePlanningCanvasItem), theme, palette } };
     }
     return {
       kind: "items",
@@ -422,6 +456,9 @@ export function planningCanvasService(db: Db) {
 
   return {
     read,
+    getCompanyPalette,
+    putCompanyPalette,
+    putBoardTheme,
     readResolved: readBoard,
     getById,
     getResolved,

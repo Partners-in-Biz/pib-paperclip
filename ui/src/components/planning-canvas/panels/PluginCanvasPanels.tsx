@@ -1,10 +1,31 @@
 import { useEffect, useState } from "react";
 import { Library, PanelRightClose, PanelRightOpen, X } from "lucide-react";
 import { PluginSlotMount, usePluginSlots } from "@/plugins/slots";
+import type { PluginCanvasTheme } from "@paperclipai/plugin-sdk/ui";
+import { planningCanvasThemeApi } from "@/api/planning-canvas-theme";
+import { useBoardTheme } from "@/components/planning-canvas/panels/theme/useBoardTheme";
 import { useCanvasPluginProps } from "@/components/planning-canvas/nodes/useCanvasPluginProps";
 import type { CanvasController } from "@/components/planning-canvas/state/useCanvasController";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
+
+/** True when the host may hand a plugin `setBoardTheme`. */
+export function canSetBoardTheme(accessLevel: "view" | "comment" | "edit", capabilities: readonly string[] | undefined) {
+  return accessLevel === "edit" && (capabilities ?? []).includes("canvas.theme.write");
+}
+
+function setBoardThemeFor(
+  companyId: string | null | undefined,
+  boardId: string,
+  pluginKey: string,
+  apply: (theme: unknown, palette: unknown) => unknown,
+) {
+  return async (theme: PluginCanvasTheme) => {
+    if (!companyId || !boardId) throw new Error("No board is open");
+    const written = await planningCanvasThemeApi.putBoardTheme(companyId, boardId, theme, `plugin:${pluginKey}`);
+    apply(written.theme, written.palette);
+  };
+}
 
 const COLLAPSE_STORAGE_KEY = "paperclip.canvas.pluginPanelsCollapsed";
 
@@ -32,6 +53,7 @@ function writeCollapsed(collapsed: boolean) {
 export function PluginCanvasPanels({ c }: { c: CanvasController }) {
   const { slots } = usePluginSlots({ slotTypes: ["canvasPanel"], companyId: c.selectedCompanyId });
   const board = useCanvasPluginProps(c);
+  const { apply } = useBoardTheme(c.selectedCompanyId, board.boardId);
   const [sheetOpen, setSheetOpen] = useState(false);
   const [collapsed, setCollapsed] = useState<boolean>(readCollapsed);
 
@@ -107,7 +129,14 @@ export function PluginCanvasPanels({ c }: { c: CanvasController }) {
             key={`${slot.pluginKey}:${slot.id}`}
             slot={slot}
             context={{ companyId: c.selectedCompanyId, projectId: board.boardProjectId, entityId: board.boardId }}
-            componentProps={{ ...board }}
+            componentProps={{
+              ...board,
+              // Edit level AND a plugin that declares `canvas.theme.write`; undefined otherwise (Q-11).
+              // The host closes over this board; the plugin names none. The server checks both again.
+              ...(canSetBoardTheme(board.accessLevel, slot.pluginCapabilities)
+                ? { setBoardTheme: setBoardThemeFor(c.selectedCompanyId, board.boardId, slot.pluginKey, apply) }
+                : {}),
+            }}
           />
         ))}
       </aside>

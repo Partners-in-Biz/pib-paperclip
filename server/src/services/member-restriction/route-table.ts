@@ -645,6 +645,12 @@ export const MEMBER_RESTRICTION_ROUTE_TABLE: readonly MemberRestrictionRouteEntr
     ["POST", "/api/companies/:companyId/planning-canvases/from-blueprint"],
     // PAR-16414 (M5 partner Canvases): the partner-share routes are the board admin's (resolver `admin`),
     // widening the owner's alone. `shared-with-us` has its own row above the `:boardId` rows.
+    // PAR-21340 (wave 4 8a): board theme is edit access through the resolver; the company palette is read by every member,
+    // written by an unrestricted owner or admin (signed-in person) only.
+    ["PUT", "/api/companies/:companyId/planning-canvases/:boardId/theme"],
+    ["DELETE", "/api/companies/:companyId/planning-canvases/:boardId/theme"],
+    ["GET", "/api/companies/:companyId/planning-canvas-palette"],
+    ["PUT", "/api/companies/:companyId/planning-canvas-palette"],
     ["GET", "/api/companies/:companyId/planning-canvases/:boardId/partner-shares"],
     ["PUT", "/api/companies/:companyId/planning-canvases/:boardId/partner-shares/:partnerCompanyId"],
     ["DELETE", "/api/companies/:companyId/planning-canvases/:boardId/partner-shares/:partnerCompanyId"],
