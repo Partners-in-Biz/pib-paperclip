@@ -113,6 +113,7 @@ describe.skipIf(!available)("Setup access switch on a real database", () => {
       const { ctx, activity } = world();
       expect(await set(ctx, "report", ADMIN)).toMatchObject({ ok: true, mode: "report", changed: true });
       expect(activity[0]!.metadata).toMatchObject({ changedBy: "admin2", before: { mode: "off" }, after: { mode: "report" } });
+      expect(activity[0]!.metadata).not.toHaveProperty("excused");
       expect(await getAccessSettings(ctx, CO)).toMatchObject({ mode: "report", updatedBy: "admin2" });
     });
   });
@@ -181,7 +182,7 @@ describe.skipIf(!available)("Setup access switch on a real database", () => {
     });
 
     it("a peer that is not installed and never reported does not block; an installed one that has not confirmed still does", async () => {
-      const { ctx } = world();
+      const { ctx, activity } = world();
       await set(ctx, "report");
       await confirmAll(ctx, 1, ["partnersinbiz.prospecting", "partnersinbiz.voice"]);
       const withList = (installed: string[]) => setAccessSwitch(ctx, { companyId: CO, actor: OWNER as never }, "enforce", ["u1"], installed);
@@ -192,6 +193,7 @@ describe.skipIf(!available)("Setup access switch on a real database", () => {
       expect(await set(ctx, "enforce")).toMatchObject({ ok: false, unconfirmed: ["partnersinbiz.prospecting", "partnersinbiz.voice"] });
       await recordAccessSync(ctx, { companyId: CO, pluginKey: "partnersinbiz.voice", rev: 1, syncedAt: NOW });
       expect(await withList(installed)).toMatchObject({ ok: true, mode: "enforce", rev: 2 });
+      expect(activity.at(-1)!.metadata).toMatchObject({ after: { mode: "enforce" }, rev: 2, excused: ["partnersinbiz.prospecting"] });
     });
 
     it("a peer that reported for this company is never excused, even when missing from the list", async () => {
@@ -207,6 +209,7 @@ describe.skipIf(!available)("Setup access switch on a real database", () => {
       await confirmAll(ctx, 1);
       expect(await set(ctx, "enforce")).toEqual({ ok: true, mode: "enforce", rev: 2, changed: true, sent: true });
       expect(activity.at(-1)!.message).toBe("Access switch changed from report to enforce");
+      expect(activity.at(-1)!.metadata.excused).toEqual([]);
       expect(emitted.at(-1)!.payload).toMatchObject({ mode: "enforce", rev: 2 });
 
       await pg.reset();

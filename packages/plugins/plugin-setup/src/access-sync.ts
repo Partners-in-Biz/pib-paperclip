@@ -55,12 +55,17 @@ function readEvent(pluginKey: string, event: PluginEvent): { companyId: string; 
  * the current mode and `rev` when its worker starts (`onAccessRequest`), so it never
  * starts open.
  */
-export async function unconfirmedPlugins(ctx: PluginContext, companyId: string, rev: number, installed?: ReadonlySet<string> | null): Promise<string[]> {
+export async function unconfirmedPlugins(ctx: PluginContext, companyId: string, rev: number, installed?: ReadonlySet<string> | null): Promise<{ unconfirmed: string[]; excused: string[] }> {
   const confirmed = new Map((await listAccessSync(ctx, companyId)).map((row) => [row.pluginKey, row.rev]));
-  return ACCESS_PEERS.filter((key) => {
-    if (installed && !installed.has(key) && !confirmed.has(key)) return false;
+  const excused: string[] = [];
+  const unconfirmed = ACCESS_PEERS.filter((key) => {
+    if (installed && !installed.has(key) && !confirmed.has(key)) {
+      excused.push(key);
+      return false;
+    }
     return (confirmed.get(key) ?? -1) < rev;
   });
+  return { unconfirmed, excused };
 }
 
 /**
@@ -185,7 +190,7 @@ async function resend(ctx: PluginContext, pick: (row: AccessSettings) => Promise
   return result;
 }
 
-const anyUnconfirmed = async (ctx: PluginContext, row: AccessSettings) => (await unconfirmedPlugins(ctx, row.companyId, row.rev)).length > 0;
+const anyUnconfirmed = async (ctx: PluginContext, row: AccessSettings) => (await unconfirmedPlugins(ctx, row.companyId, row.rev)).unconfirmed.length > 0;
 
 /** Every minute: a company changed less than 15 minutes ago that a plugin has not confirmed yet. */
 export function resendRecentAccess(ctx: PluginContext, now: Clock = Date.now): Promise<ResendResult> {
