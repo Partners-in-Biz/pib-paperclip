@@ -77,7 +77,8 @@ export const COCKPIT_ACCESS_TABLE: AccessTable = Object.freeze({
   ]),
   // Carries out a decision on access: only for a run working for an owner or admin.
   // Writes the seat's tool grant, so it changes access (PAR-16697 stage 3b, D1): no agent run passes it, the deciding seat included.
-  "tool:access-grant": CHANGES_ACCESS(ADMIN_ONLY),
+  // PAR-17855: the one access change an agent run may make, under the operator (`access.operatorUserId`).
+  "tool:access-grant": CHANGES_ACCESS(ADMIN_ONLY, { operatorApplies: true }),
   ...rows(OWN_TASK_STEP, [
     "tool:ask-owner", "tool:decide", "tool:evidence-record", "tool:evidence-save", "tool:review-finding-record", "tool:review-outcome-set", "tool:access-request", "tool:report-harness-friction",
   ]),

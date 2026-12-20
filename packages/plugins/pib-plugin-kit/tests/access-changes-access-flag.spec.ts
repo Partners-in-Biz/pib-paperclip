@@ -30,7 +30,8 @@ import { STUDIO_ACCESS_TABLE as studio } from "../../plugin-studio/src/access-ta
 import { BOOKS_ACCESS_TABLE as books } from "../../plugin-books/src/access-table.js";
 import { PROSPECTING_ACCESS_TABLE as prospecting } from "../../plugin-prospecting/src/access-table.js";
 import type { AccessTable } from "../src/access/guard.js";
-import { ADMIN_ONLY, CHANGES_ACCESS, isAccessChange } from "../src/access/guard.js";
+import type { PluginContext } from "@paperclipai/plugin-sdk";
+import { ADMIN_ONLY, CHANGES_ACCESS, createAccessGuard, isAccessChange, isOperatorApplied } from "../src/access/guard.js";
 import { GUARDED_PLUGINS } from "../src/guarded-plugins.js";
 
 const TABLES: Readonly<Record<string, AccessTable>> = {
@@ -188,5 +189,37 @@ describe("the 15 access tables flag the entries that change access (PAR-16697 st
     expect(unflaggedAccessChanges(seededAdmin, NOT_A_CHANGE["partnersinbiz.setup"])).toEqual([expect.stringContaining("setup.access.clear-grant")]);
     const fixed: AccessTable = { ...seeded, "tool:save-grant": CHANGES_ACCESS({ resource: "partners.grants", action: "edit" }) };
     expect(unflaggedAccessChanges(fixed, NOT_A_CHANGE["partnersinbiz.partners"])).toEqual([]);
+  });
+});
+
+/**
+ * PAR-17855 stage 1: the `operatorApplies` mark is on exactly one entry, Cockpit's `tool:access-grant`. Every other
+ * flagged entry, in every table, still refuses an agent run that would pass the exception (enforce, a person's run with
+ * only the owner on its tasks, an operator set who is an admin).
+ */
+describe("the operator exception opens exactly one entry (PAR-17855)", () => {
+  it("the mark is on Cockpit's tool:access-grant and nowhere else", () => {
+    const marked = Object.entries(TABLES).flatMap(([plugin, table]) => Object.entries(table).filter(([, e]) => isOperatorApplied(e)).map(([key]) => `${plugin} ${key}`));
+    expect(marked).toEqual(["partnersinbiz.cockpit tool:access-grant"]);
+  });
+
+  const others = Object.entries(TABLES).flatMap(([plugin, table]) => Object.keys(table).filter((k) => isAccessChange(table[k]) && !isOperatorApplied(table[k])).map((key): [string, string] => [plugin, key]));
+  it.each(others)("%s %s refuses the deciding seat under passing conditions", async (plugin, key) => {
+    const CO = "11111111-1111-4111-8111-111111111111";
+    const members = [{ principalType: "user", principalId: "owner", status: "active", membershipRole: "owner" }, { principalType: "user", principalId: "op", status: "active", membershipRole: "admin" }];
+    const ctx = {
+      state: { get: async (s: { stateKey: string }) => (s.stateKey === "company" ? { mode: "enforce", rev: 1, userIds: [], receivedAt: new Date().toISOString() } : null) },
+      access: { members: { list: async () => members } },
+      events: { on: () => undefined, emit: async () => undefined },
+      actions: { register: () => undefined },
+      tools: { register: () => undefined },
+      logger: { info: () => undefined },
+    } as unknown as PluginContext;
+    const guard = createAccessGuard(ctx, { pluginKey: plugin, table: TABLES[plugin]!, accessOperator: async () => "op" });
+    const r = await guard.decide(CO, key, {
+      type: "agent", userId: null, agentId: "agent", runId: "run",
+      onBehalfOf: { userId: "owner", restricted: false, kind: "person", origin: null, people: ["owner"] },
+    });
+    expect(r).toMatchObject({ refused: expect.stringMatching(/Only a person can change access/) });
   });
 });
