@@ -16,6 +16,8 @@ export interface NodeLinkMeta {
   refId: string | null;
   /** Issue ids from `links`, in order. */
   links: string[];
+  /** Key of the frame this node links to (PAR-21345); null when it has no frame link. */
+  frameKey?: string | null;
 }
 
 const REF_KINDS = new Set<string>(PLANNING_CANVAS_REF_NODE_KINDS);
@@ -29,13 +31,14 @@ export function linkMetaOf(item: StoreItem | undefined | null): NodeLinkMeta | n
   const links = ((item.fields.links as PlanningCanvasLink[] | undefined) ?? [])
     .filter((link) => link.type === "issue")
     .map((link) => link.issueId);
-  if (!refKind && links.length === 0) return null;
-  return { refKind, refId, links };
+  const frameKey = ((item.fields.links as PlanningCanvasLink[] | undefined) ?? []).find((link) => link.type === "frame")?.frameKey ?? null;
+  if (!refKind && links.length === 0 && !frameKey) return null;
+  return { refKind, refId, links, frameKey };
 }
 
 export function sameLinkMeta(a: NodeLinkMeta | null | undefined, b: NodeLinkMeta | null | undefined) {
   if (!a || !b) return !a && !b;
-  return a.refKind === b.refKind && a.refId === b.refId && a.links.length === b.links.length && a.links.every((id, i) => id === b.links[i]);
+  return a.refKind === b.refKind && a.refId === b.refId && (a.frameKey ?? null) === (b.frameKey ?? null) && a.links.length === b.links.length && a.links.every((id, i) => id === b.links[i]);
 }
 
 /** Next map after `keys` changed; untouched entries keep their identity so memoized nodes stay put. */

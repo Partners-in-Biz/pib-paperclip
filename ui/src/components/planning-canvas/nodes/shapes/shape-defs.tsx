@@ -109,6 +109,77 @@ const entity = (w: number, h: number, double: boolean) => (
   </>
 );
 
+function wfBrowser(w: number, h: number) {
+  const bar = Math.min(h * 0.18, 26);
+  return (
+    <>
+      {rr(w, h, 6)}
+      {line(I, bar, w - I, bar)}
+      {circleOf(14, bar / 2, 3)}
+      {circleOf(26, bar / 2, 3)}
+      <rect x={40} y={bar * 0.3} width={Math.max(0, w - 54)} height={bar * 0.4} rx={3} />
+    </>
+  );
+}
+
+function wfPhone(w: number, h: number) {
+  const top = Math.min(h * 0.07, 18);
+  return (
+    <>
+      {rr(w, h, Math.min(w * 0.12, 16))}
+      {line(w * 0.38, top, w * 0.62, top)}
+      {line(w * 0.4, h - top, w * 0.6, h - top)}
+    </>
+  );
+}
+
+function wfCheckbox(w: number, h: number) {
+  const s = Math.max(0, Math.min(h - 2 * I, 20));
+  return (
+    <>
+      <rect x={I} y={h / 2 - s / 2} width={s} height={s} rx={3} />
+      <path d={`M${I + s * 0.2},${h / 2} l${s * 0.25},${s * 0.25} l${s * 0.35},-${s * 0.45}`} {...NONE} />
+    </>
+  );
+}
+
+function wfToggle(w: number, h: number) {
+  const r = Math.max(0, h / 2 - I);
+  return (
+    <>
+      <rect x={I} y={I} width={Math.max(0, w - 2 * I)} height={Math.max(0, h - 2 * I)} rx={r} ry={r} />
+      {circleOf(w - I - r, h / 2, Math.max(0, r - 3))}
+    </>
+  );
+}
+
+function wfNav(w: number, h: number) {
+  return (
+    <>
+      {rr(w, h, 4)}
+      {[0.72, 0.8, 0.88].map((f) => line(w * f, h * 0.5, w * (f + 0.05), h * 0.5))}
+    </>
+  );
+}
+
+function wfList(w: number, h: number) {
+  return (
+    <>
+      {rr(w, h, 4)}
+      {[1, 2, 3].map((i) => line(I, (h * i) / 4, w - I, (h * i) / 4))}
+    </>
+  );
+}
+
+function wfTextBlock(w: number, h: number) {
+  return (
+    <>
+      {[0.12, 0.27, 0.73].map((f) => line(I, h * f, w - I, h * f))}
+      {line(I, h * 0.88, w * 0.6, h * 0.88)}
+    </>
+  );
+}
+
 export const SHAPE_DEFS: Record<Exclude<CanvasShapeVariant, "rect" | "pill">, ShapeDef> & Record<"rect" | "pill", ShapeDef> = {
   rect: { group: "Flowchart", label: "Process", draw: (w, h) => rr(w, h, 6) },
   pill: { group: "Flowchart", label: "Terminator", draw: (w, h) => rr(w, h, h / 2) },
@@ -236,22 +307,22 @@ export const SHAPE_DEFS: Record<Exclude<CanvasShapeVariant, "rect" | "pill">, Sh
   erd_weak_entity: { group: "ERD", label: "Weak entity", draw: (w, h) => entity(w, h, true) },
   erd_relationship: { group: "ERD", label: "Relationship", draw: (w, h) => poly([[w / 2, I], [w - I, h / 2], [w / 2, h - I], [I, h / 2]]) },
   erd_attribute: { group: "ERD", label: "Attribute", draw: ellipse },
-  // Wireframe stencils (PAR-21336): placeholder rectangles, not in SHAPE_GROUPS until the stencils land (11a).
-  wf_browser: { group: "Wireframe", label: "Browser", draw: (w, h) => rr(w, h, 6) },
-  wf_phone: { group: "Wireframe", label: "Phone", draw: (w, h) => rr(w, h, 6) },
-  wf_button: { group: "Wireframe", label: "Button", draw: (w, h) => rr(w, h, 6) },
-  wf_input: { group: "Wireframe", label: "Input", draw: (w, h) => rr(w, h, 6) },
-  wf_checkbox: { group: "Wireframe", label: "Checkbox", draw: (w, h) => rr(w, h, 6) },
-  wf_toggle: { group: "Wireframe", label: "Toggle", draw: (w, h) => rr(w, h, 6) },
-  wf_dropdown: { group: "Wireframe", label: "Dropdown", draw: (w, h) => rr(w, h, 6) },
-  wf_image: { group: "Wireframe", label: "Image", draw: (w, h) => rr(w, h, 6) },
-  wf_nav: { group: "Wireframe", label: "Navigation", draw: (w, h) => rr(w, h, 6) },
-  wf_card: { group: "Wireframe", label: "Card", draw: (w, h) => rr(w, h, 6) },
-  wf_list: { group: "Wireframe", label: "List", draw: (w, h) => rr(w, h, 6) },
-  wf_text_block: { group: "Wireframe", label: "Text block", draw: (w, h) => rr(w, h, 6) },
+  // Wireframe stencils (PAR-21345, 11a): grey line drawings, the label sits inside.
+  wf_browser: { group: "Wireframe", label: "Browser", draw: (w, h) => wfBrowser(w, h) },
+  wf_phone: { group: "Wireframe", label: "Phone", draw: (w, h) => wfPhone(w, h) },
+  wf_button: { group: "Wireframe", label: "Button", draw: (w, h) => rr(w, h, Math.min(h / 2, 8)) },
+  wf_input: { group: "Wireframe", label: "Input", draw: (w, h) => <>{rr(w, h, 4)}{line(w - 14, h * 0.3, w - 14, h * 0.7)}</> },
+  wf_checkbox: { group: "Wireframe", label: "Checkbox", draw: (w, h) => wfCheckbox(w, h) },
+  wf_toggle: { group: "Wireframe", label: "Toggle", draw: (w, h) => wfToggle(w, h) },
+  wf_dropdown: { group: "Wireframe", label: "Dropdown", draw: (w, h) => <>{rr(w, h, 4)}<path d={`M${w - 22},${h * 0.42} l6,${h * 0.16} l6,-${h * 0.16}`} {...NONE} /></> },
+  wf_image: { group: "Wireframe", label: "Image", draw: (w, h) => <>{rr(w, h, 2)}{line(I, I, w - I, h - I)}{line(w - I, I, I, h - I)}</> },
+  wf_nav: { group: "Wireframe", label: "Navigation", draw: (w, h) => wfNav(w, h) },
+  wf_card: { group: "Wireframe", label: "Card", draw: (w, h) => <>{rr(w, h, 6)}{line(I, h * 0.4, w - I, h * 0.4)}</> },
+  wf_list: { group: "Wireframe", label: "List", draw: (w, h) => wfList(w, h) },
+  wf_text_block: { group: "Wireframe", label: "Text block", draw: (w, h) => wfTextBlock(w, h) },
 };
 
-export const SHAPE_GROUPS: ShapeGroup[] = ["Flowchart", "BPMN", "UML", "ERD"];
+export const SHAPE_GROUPS: ShapeGroup[] = ["Flowchart", "BPMN", "UML", "ERD", "Wireframe"];
 
 /** The definition for a stored variant string; an unknown or missing one falls back to a rectangle. */
 export function shapeDef(shape: string | undefined): ShapeDef {

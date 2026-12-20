@@ -8,6 +8,7 @@ import {
   planningCanvasFromBlueprintSchema,
 } from "./planning-canvas-blueprints.js";
 import { PLANNING_CANVAS_PLAYBOOK_IDS } from "./planning-canvas-playbooks.js";
+import { PLANNING_CANVAS_WIREFRAME_IDS } from "./planning-canvas-wireframes.js";
 import { PLANNING_CANVAS_WORKSHOP_IDS } from "./planning-canvas-workshops.js";
 import { importMarkdownOutline } from "./planning-canvas-import.js";
 import { planningCanvasFlowDataSchema, planningCanvasItemInputSchema, planningCanvasNodeFieldsSchema } from "./validators/planning-canvas.js";
@@ -15,11 +16,12 @@ import { planningCanvasFlowDataSchema, planningCanvasItemInputSchema, planningCa
 const AGENT = "11111111-1111-4111-8111-111111111111";
 
 describe("planning canvas blueprints (PAR-13941, C14)", () => {
-  it("has the eleven blueprints, the nine playbooks and the four workshops, one per id", () => {
+  it("has the eleven blueprints, the nine playbooks, the four workshops and the three wireframes, one per id", () => {
     expect(PLANNING_CANVAS_BLUEPRINTS.map((blueprint) => blueprint.id)).toEqual([...PLANNING_CANVAS_BLUEPRINT_IDS]);
-    expect(PLANNING_CANVAS_BLUEPRINT_IDS).toEqual(["sprint_plan", "okr_workshop", "roadmap", "retro", "launch_checklist", "agent_workflow_map", "ninety_day_sprint", "ai_initiative_plan", "technical_solution_design", "ux_research", "org_plan", ...PLANNING_CANVAS_PLAYBOOK_IDS, ...PLANNING_CANVAS_WORKSHOP_IDS]);
+    expect(PLANNING_CANVAS_BLUEPRINT_IDS).toEqual(["sprint_plan", "okr_workshop", "roadmap", "retro", "launch_checklist", "agent_workflow_map", "ninety_day_sprint", "ai_initiative_plan", "technical_solution_design", "ux_research", "org_plan", ...PLANNING_CANVAS_PLAYBOOK_IDS, ...PLANNING_CANVAS_WORKSHOP_IDS, ...PLANNING_CANVAS_WIREFRAME_IDS]);
     expect(PLANNING_CANVAS_BLUEPRINTS.filter((blueprint) => blueprint.category === "blueprint")).toHaveLength(11);
     expect(PLANNING_CANVAS_BLUEPRINTS.filter((blueprint) => blueprint.category === "playbook").map((blueprint) => blueprint.id)).toEqual([...PLANNING_CANVAS_PLAYBOOK_IDS]);
+    expect(PLANNING_CANVAS_BLUEPRINTS.filter((blueprint) => blueprint.category === "wireframe").map((blueprint) => blueprint.id)).toEqual(["wireframe_web_page", "wireframe_mobile_app", "wireframe_component_sheet"]);
     expect(PLANNING_CANVAS_BLUEPRINTS.filter((blueprint) => blueprint.category === "workshop").map((blueprint) => blueprint.id)).toEqual([...PLANNING_CANVAS_WORKSHOP_IDS]);
   });
 
@@ -78,6 +80,23 @@ describe("planning canvas blueprints (PAR-13941, C14)", () => {
         const card = planningCanvasNodeFieldsSchema.safeParse({ ...fields, kind: "issue", ref: { id: AGENT } });
         expect(card.success, `${key}: ${JSON.stringify(card.error?.issues)}`).toBe(true);
       }
+    });
+  });
+
+  describe("wireframes (PAR-21345)", () => {
+    const nodesOf = (id: string) => planningCanvasBlueprint(id)!.items.filter((item) => item.itemType === "node");
+    it("uses only wf_ shapes, and the sheet shows ten components", () => {
+      for (const id of PLANNING_CANVAS_WIREFRAME_IDS) {
+        for (const item of nodesOf(id)) if (item.kind === "shape") expect(item.shape, item.key).toMatch(/^wf_/);
+      }
+      const used = new Set(nodesOf("wireframe_component_sheet").map((item) => (item.kind === "shape" ? item.shape : "x")).filter((s) => s !== "x"));
+      expect(used.size).toBe(10);
+    });
+    it("the mobile app has three screens and its buttons link screen to screen", () => {
+      const nodes = nodesOf("wireframe_mobile_app");
+      expect(nodes.filter((item) => item.kind === "frame").map((item) => item.key)).toEqual(["app-s1", "app-s2", "app-s3"]);
+      const links = nodes.flatMap((item) => ((item as { links?: Array<{ frameKey: string }> }).links ?? []).map((l) => [item.key, l.frameKey]));
+      expect(links).toEqual([["app-s1-button", "app-s2"], ["app-s2-button", "app-s3"]]);
     });
   });
 

@@ -12,6 +12,7 @@ import { IssueNode } from "@/components/planning-canvas/nodes/IssueNode";
 import { ProjectNode } from "@/components/planning-canvas/nodes/ProjectNode";
 import { MadeFromButton } from "@/components/planning-canvas/nodes/MadeFromButton";
 import { buildMadeFromIndex, madeFromKeys, madeIntoKeys, type MadeFromIndex } from "@/components/planning-canvas/nodes/view-switch";
+import { FrameLinkBadge } from "@/components/planning-canvas/nodes/FrameLinkBadge";
 import { NodeLinks } from "@/components/planning-canvas/nodes/NodeLinks";
 import { TableNode } from "@/components/planning-canvas/nodes/TableNode";
 import { EmbedNode } from "@/components/planning-canvas/nodes/EmbedNode";
@@ -104,6 +105,8 @@ type NodeViewProps = {
   lowDetail: boolean;
   /** Stickies and cards linked on this board; only given to an issue card, a kanban or a sticky. */
   made?: MadeFromIndex;
+  /** Title of the frame this node links to; null when that frame is gone; undefined without a frame link (PAR-21345). */
+  frameTitle?: string | null;
 };
 
 /**
@@ -122,6 +125,7 @@ const NodeView = memo(function NodeView({
   chartTable,
   lowDetail,
   made,
+  frameTitle,
 }: NodeViewProps) {
   const latest = useLatestCanvas();
   const theme = CANVAS_COLOR_THEMES[node.color] ?? CANVAS_COLOR_THEMES.yellow;
@@ -199,6 +203,7 @@ const NodeView = memo(function NodeView({
         <Render node={node} isEditing={isEditing} theme={theme} linkedNote={linkedNote} c={latest.current} />
       )}
       <NodeLinks issueIds={extraLinks} />
+      {frameTitle !== undefined ? <div className="pointer-events-none absolute bottom-full right-0 mb-0.5 max-w-2/3"><FrameLinkBadge title={frameTitle} /></div> : null}
       {RefRender && link?.refKind === "issue" && link.refId ? (
         <div className="pointer-events-auto absolute bottom-full right-0 mb-1"><MadeFromButton keys={madeFromKeys(made, link.refId)} label="from" /></div>
       ) : node.kind === "sticky" && link ? (
@@ -218,6 +223,13 @@ type NodesLayerProps = Pick<CanvasController, "selectedNodeIds" | "editingNodeId
   /** Every node on the board (not just the culled ones), for "made from". */
   allNodes: CanvasNode[];
 };
+
+/** undefined: no frame link; null: the linked frame is gone; else its title. */
+export function frameTitleOf(frameKey: string | null | undefined, nodes: readonly CanvasNode[]): string | null | undefined {
+  if (!frameKey) return undefined;
+  const frame = nodes.find((n) => n.id === frameKey && n.kind === "frame");
+  return frame ? frame.title : null;
+}
 
 /** Memoized: a pan that keeps the same culled set re-renders nothing here. */
 export const NodesLayer = memo(function NodesLayer({ nodes, selectedNodeIds, editingNodeId, connectFromId, notesById, linkMeta, typedMeta, lowDetail, allNodes }: NodesLayerProps) {
@@ -247,6 +259,7 @@ export const NodesLayer = memo(function NodesLayer({ nodes, selectedNodeIds, edi
             typed={typed}
             chartTable={source?.kind === "table" ? source.data : undefined}
             lowDetail={lowDetail && !isEditing}
+            frameTitle={frameTitleOf(linkMeta.get(node.id)?.frameKey, allNodes)}
             made={node.kind === "sticky" || typed?.kind === "kanban" || linkMeta.get(node.id)?.refKind === "issue" ? made : undefined}
           />
         );

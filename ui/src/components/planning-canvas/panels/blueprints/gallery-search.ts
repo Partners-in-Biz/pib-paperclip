@@ -1,13 +1,14 @@
 import type { PlanningCanvasBlueprint, PlanningCanvasTemplateSummary } from "@paperclipai/shared";
 
 /** The chips of the gallery (plan PAR-14257 D 7b, D 18). `all` is the unfiltered view; `template` is saved templates, mine and company. */
-export type GalleryFilter = "all" | "blueprint" | "playbook" | "workshop" | "template";
+export type GalleryFilter = "all" | "blueprint" | "playbook" | "workshop" | "wireframe" | "template";
 
 export const GALLERY_FILTERS: ReadonlyArray<{ id: GalleryFilter; label: string }> = [
   { id: "all", label: "All" },
   { id: "blueprint", label: "Blueprints" },
   { id: "playbook", label: "Playbooks" },
   { id: "workshop", label: "Workshops" },
+  { id: "wireframe", label: "Wireframes" },
   { id: "template", label: "Templates" },
 ];
 

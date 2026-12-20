@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { column, edge, keysOf, node } from "./planning-canvas-blueprint-kit.js";
 import { PLANNING_CANVAS_WORKSHOPS, PLANNING_CANVAS_WORKSHOP_IDS } from "./planning-canvas-workshops.js";
+import { PLANNING_CANVAS_WIREFRAMES, PLANNING_CANVAS_WIREFRAME_IDS } from "./planning-canvas-wireframes.js";
 import { PLANNING_CANVAS_PLAYBOOKS, PLANNING_CANVAS_PLAYBOOK_IDS } from "./planning-canvas-playbooks.js";
 import type { PlanningCanvasItemInput, PlanningCanvasTableColumnType } from "./types/planning-canvas.js";
 import { planningCanvasItemKeySchema } from "./validators/planning-canvas.js";
@@ -27,14 +28,15 @@ export const PLANNING_CANVAS_BLUEPRINT_IDS = [
   "org_plan",
   ...PLANNING_CANVAS_PLAYBOOK_IDS,
   ...PLANNING_CANVAS_WORKSHOP_IDS,
+  ...PLANNING_CANVAS_WIREFRAME_IDS,
 ] as const;
 export type PlanningCanvasBlueprintId = (typeof PLANNING_CANVAS_BLUEPRINT_IDS)[number];
 
 /** J.4 batch bucket: issues one apply may create, the parent included. */
 export const PLANNING_CANVAS_BLUEPRINT_ISSUES_PER_CALL_MAX = 50;
 
-/** Gallery category (plan PAR-14257 D 18): a `playbook` is a fuller, opinionated process board; a `workshop` is a live engage session (poll, timer) a person starts (PAR-21339). */
-export type PlanningCanvasBlueprintCategory = "blueprint" | "playbook" | "workshop";
+/** Gallery category (plan PAR-14257 D 18): a `playbook` is a fuller, opinionated process board; a `workshop` is a live engage session (poll, timer) a person starts (PAR-21339); a `wireframe` is a grey stencil layout (PAR-21345). */
+export type PlanningCanvasBlueprintCategory = "blueprint" | "playbook" | "workshop" | "wireframe";
 
 export interface PlanningCanvasBlueprint {
   id: PlanningCanvasBlueprintId;
@@ -392,6 +394,7 @@ export const PLANNING_CANVAS_BLUEPRINTS: readonly PlanningCanvasBlueprint[] = [
   },
   ...PLANNING_CANVAS_PLAYBOOKS,
   ...PLANNING_CANVAS_WORKSHOPS,
+  ...PLANNING_CANVAS_WIREFRAMES,
 ];
 
 export function planningCanvasBlueprint(id: string): PlanningCanvasBlueprint | null {

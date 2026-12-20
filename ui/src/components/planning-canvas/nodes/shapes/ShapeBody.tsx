@@ -16,6 +16,7 @@ export function ShapeBody({ node, isEditing, strokeHex, onTitleChange, onDone }:
   const def = shapeDef(node.shape);
   const w = Math.max(1, node.width);
   const h = Math.max(1, node.height);
+  const wireframe = def.group === "Wireframe";
   const compartments = def.text ? splitCompartments(node.title, def.text) : null;
 
   return (
@@ -26,7 +27,15 @@ export function ShapeBody({ node, isEditing, strokeHex, onTitleChange, onDone }:
         preserveAspectRatio="none"
         aria-hidden="true"
       >
-        <g stroke={strokeHex} strokeWidth={2} strokeLinejoin="round" strokeLinecap="round" fill={strokeHex} fillOpacity={0.15}>
+        <g
+          stroke={wireframe ? "currentColor" : strokeHex}
+          fill={wireframe ? "currentColor" : strokeHex}
+          fillOpacity={wireframe ? 0.06 : 0.15}
+          strokeWidth={wireframe ? 1.5 : 2}
+          strokeLinejoin="round"
+          strokeLinecap="round"
+          className={wireframe ? "text-muted-foreground" : undefined}
+        >
           {def.draw(w, h)}
         </g>
       </svg>
@@ -78,10 +87,11 @@ export function ShapeBody({ node, isEditing, strokeHex, onTitleChange, onDone }:
         <span
           className={cn(
             "absolute inset-0 flex items-center justify-center px-3 text-center text-sm font-semibold text-foreground",
+            wireframe && "text-xs font-medium",
             node.shape === "bpmn_pool" && "pl-9",
           )}
         >
-          <span className="max-h-full min-w-0 max-w-full overflow-hidden wrap-anywhere">{node.title || "Shape"}</span>
+          <span className="max-h-full min-w-0 max-w-full overflow-hidden wrap-anywhere">{node.title || (wireframe ? "" : "Shape")}</span>
         </span>
       )}
     </div>

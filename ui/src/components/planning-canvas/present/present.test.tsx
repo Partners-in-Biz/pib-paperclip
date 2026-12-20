@@ -101,6 +101,84 @@ describe("PresentMode", () => {
   });
 });
 
+vi.mock("@/components/planning-canvas/nodes/NodeView", async (orig) => ({ ...(await orig<object>()), NodesLayer: () => null }));
+
+describe("PresentMode frame links (PAR-21345)", () => {
+  const frames = orderFrames(nodes, new Map());
+  const key = (k: string) => act(() => void window.dispatchEvent(new KeyboardEvent("keydown", { key: k, bubbles: true, cancelable: true })));
+  // Stand-in for PresentPanel: one link button per target, like the panel draws over a linked node.
+  const mountLinks = () =>
+    act(() =>
+      root.render(
+        <PresentMode
+          frames={frames}
+          onExit={() => {}}
+          renderFrame={(f, _box, goToFrame) => (
+            <div>
+              <span data-testid="slide">{f.id}</span>
+              <button type="button" data-testid="to-c" onClick={() => goToFrame("c")} />
+              <button type="button" data-testid="to-gone" onClick={() => goToFrame("deleted")} />
+            </div>
+          )}
+        />,
+      ),
+    );
+  const shown = () => el.querySelector('[data-testid="slide"]')?.textContent;
+  const click = (id: string) => act(() => (el.querySelector(`[data-testid="${id}"]`) as HTMLElement).click());
+
+  it("clicking a linked node goes to its frame", () => {
+    mountLinks();
+    click("to-c");
+    expect(shown()).toBe("c");
+    expect(el.querySelector('[data-testid="present-position"]')?.textContent).toBe("3 / 3");
+  });
+  it("a deleted target does nothing", () => {
+    mountLinks();
+    key("ArrowRight");
+    click("to-gone");
+    expect(shown()).toBe("b");
+  });
+  it("arrow keys still change slide with a link on screen", () => {
+    mountLinks();
+    key("ArrowRight");
+    key("ArrowRight");
+    expect(shown()).toBe("c");
+    key("ArrowLeft");
+    expect(shown()).toBe("b");
+  });
+});
+
+describe("PresentPanel frame links (PAR-21345)", () => {
+  const linked = (id: string, frameKey: string, x: number, y: number) => ({ ...frame(id, x, y), kind: "shape", width: 50, height: 30 }) as CanvasNode;
+  const board = [frame("a", 0, 0), frame("b", 400, 0), linked("ok", "b", 10, 10), linked("gone", "zz", 10, 100)];
+  const c = {
+    presentOpen: true,
+    setPresentOpen: () => {},
+    nodes: board,
+    notesById: new Map(),
+    opStore: {
+      slideOrders: new Map(),
+      linkMeta: new Map([
+        ["ok", { refKind: null, refId: null, links: [], frameKey: "b" }],
+        ["gone", { refKind: null, refId: null, links: [], frameKey: "zz" }],
+      ]),
+      typedMeta: new Map(),
+    },
+  };
+  it("follows a live link and ignores a link to a deleted frame", async () => {
+    const { PresentPanel } = await import("@/components/planning-canvas/present/PresentPanel");
+    act(() => root.render(<PresentPanel c={c as never} />));
+    const btns = () => [...el.querySelectorAll<HTMLElement>('[data-testid="present-frame-link"]')];
+    expect(el.querySelector('[data-testid="present-title"]')?.textContent).toBe("a");
+    expect(btns().map((b) => b.dataset.missing !== undefined)).toEqual([false, true]);
+    expect(btns().every((b) => Number(b.style.zIndex) > 1)).toBe(true); // above the nodes (zIndex 1), so it gets the click
+    act(() => btns()[1]!.click());
+    expect(el.querySelector('[data-testid="present-title"]')?.textContent).toBe("a");
+    act(() => btns()[0]!.click());
+    expect(el.querySelector('[data-testid="present-title"]')?.textContent).toBe("b");
+  });
+});
+
 describe("FrameOrderList", () => {
   const frames = orderFrames(nodes, new Map());
   it("an editor reorders with the buttons", () => {

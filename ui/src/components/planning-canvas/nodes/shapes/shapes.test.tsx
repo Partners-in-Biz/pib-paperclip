@@ -35,6 +35,14 @@ describe("shape variants", () => {
     expect(html).toContain('data-shape-compartment="2"');
     expect(html).toContain("save()");
   });
+  it("lists the twelve wireframe stencils in a Wireframe library, drawn in grey", () => {
+    const wf = searchShapes("").find((g) => g.group === "Wireframe")!;
+    expect(wf.items).toHaveLength(12);
+    expect(searchShapes("button").flatMap((g) => g.items.map((i) => i.id))).toContain("wf_button");
+    const html = render(node("wf_card", "Pricing"));
+    expect(html).toContain("text-muted-foreground");
+    expect(html).toContain("Pricing");
+  });
   it("groups and searches the picker", () => {
     expect(searchShapes("").map((g) => g.group)).toEqual(SHAPE_GROUPS);
     expect(searchShapes("gateway").flatMap((g) => g.items.map((i) => i.id)).sort()).toEqual(["bpmn_gateway_exclusive", "bpmn_gateway_parallel"]);

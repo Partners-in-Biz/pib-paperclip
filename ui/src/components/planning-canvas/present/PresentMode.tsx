@@ -9,7 +9,7 @@ const SWIPE_MIN = 50;
 /**
  * Full-screen present mode: one frame at a time. Keys: Right, Space, PageDown next; Left, PageUp
  * previous; Esc exits. A horizontal swipe also moves. `renderFrame` draws the frame's contents,
- * so this stays a plain presenter that works for a viewer as well as an editor.
+ * so this stays a plain presenter (it also hands out `goToFrame` for frame links) that works for a viewer as well as an editor.
  */
 export function PresentMode({
   frames,
@@ -17,7 +17,7 @@ export function PresentMode({
   onExit,
 }: {
   frames: CanvasNode[];
-  renderFrame: (frame: CanvasNode, box: { width: number; height: number }) => ReactNode;
+  renderFrame: (frame: CanvasNode, box: { width: number; height: number }, goToFrame: (frameId: string) => boolean) => ReactNode;
   onExit: () => void;
 }) {
   const [index, setIndex] = useState(0);
@@ -28,6 +28,17 @@ export function PresentMode({
   const at = Math.min(index, Math.max(last, 0));
 
   const go = useCallback((delta: number) => setIndex((i) => Math.max(0, Math.min(i + delta, last))), [last]);
+
+  /** Jump to a frame by id (a frame link). False, and no move, when it is not in the deck. */
+  const goToFrame = useCallback(
+    (frameId: string) => {
+      const target = frames.findIndex((f) => f.id === frameId);
+      if (target < 0) return false;
+      setIndex(target);
+      return true;
+    },
+    [frames],
+  );
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -99,7 +110,7 @@ export function PresentMode({
       </div>
       <div ref={stage} className="relative min-h-0 flex-1 overflow-hidden" data-testid="present-stage">
         {frame ? (
-          renderFrame(frame, box)
+          renderFrame(frame, box, goToFrame)
         ) : (
           <p className="p-6 text-center text-sm text-muted-foreground">This board has no frames to present. Add a frame to start.</p>
         )}
