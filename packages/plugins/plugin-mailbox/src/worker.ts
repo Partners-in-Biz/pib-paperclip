@@ -94,6 +94,7 @@ import { cockpitSnapshot, publishAllCockpit } from "./cockpit.js";
 import { SqlStore, type RecentMessageRow } from "./db.js";
 import { mailboxDoneChecks } from "./done-checks.js";
 import { assertMayDraft, assertMayRead, assertMaySend, createEmailTemplate, defaultDelegation, MailboxError, type Delegation } from "./domain.js";
+import { runRetention } from "./retention.js";
 import { createEnv, errorMessage, type Env } from "./gmail/env.js";
 import { toMailAddress } from "./gmail/headers.js";
 import { connectStart, disconnect, oauthComplete, removeAccount } from "./gmail/oauth.js";
@@ -1374,6 +1375,8 @@ async function hourlyHousekeeping(ctx: PluginContext): Promise<void> {
     try {
       if (!(await configSaved(ctx, companyId))) continue;
       await scrubPrivateMail(ctx, companyId);
+      // Once per UTC day: mail text older than 30 days goes (a dry run unless the company settings say retention.dryRun false).
+      await runRetention(ctx, companyId, requireEnv().now());
       await reannounceDomainChecks(domainEnv(), companyId);
       // A sending domain waiting for its DNS records is looked at again at the provider (it asks for a fresh verification at most every 6 hours).
       if (await isModuleEnabled(ctx, companyId, PLUGIN_ID)) await refreshPendingDomains(requireEnv(), companyId);

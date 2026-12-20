@@ -101,6 +101,14 @@ export const instanceConfigSchema: JsonSchema = {
       enum: ["operator", "operator+roles", "off"],
       default: "operator",
     },
+    retention: {
+      type: "object",
+      title: "Mail text retention",
+      description: "Mail text from Gmail (body, snippet, triage, attachment list) is removed 30 days after it arrived; ids, addresses, subject and dates stay. Dry run is on until you switch it off: it only logs what it would change.",
+      properties: {
+        dryRun: { type: "boolean", title: "Dry run (log only, change nothing)", description: "On by default. Switch it off only after the dry-run counts were checked.", default: true },
+      },
+    },
     domainChecks: {
       type: "boolean",
       title: "Check sender domains every day",
