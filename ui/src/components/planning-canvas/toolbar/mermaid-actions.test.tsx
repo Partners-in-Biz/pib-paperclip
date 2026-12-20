@@ -98,3 +98,21 @@ it("hides To shapes on a markdown card with no mermaid fence", async () => {
   await render(controller({ markdown: "just text" }));
   expect(button("To shapes")).toBeUndefined();
 });
+
+it("To Mermaid on a 20-shape selection exports all 20 nodes and their edges", async () => {
+  const c = controller({ selected: [] });
+  const ids = Array.from({ length: 20 }, (_, i) => `n${i}`);
+  const items = new Map<string, unknown>();
+  ids.forEach((id, i) => items.set(id, field({ shape: "rectangle", title: `Step ${i}`, x: i * 150 })));
+  ids.slice(1).forEach((id, i) => items.set(`e${i}`, { itemType: "connector", fields: { fromKey: ids[i], toKey: id } }));
+  c.opStore.getItems = () => items as never;
+  c.nodes = ids.map((id) => node(id)) as never;
+  c.nodeById = new Map(c.nodes.map((n: { id: string }) => [n.id, n])) as never;
+  c.selectedNodeIds = ids;
+  c.contextMenu = { nodeId: "n7", x: 10, y: 10 };
+  await render(c);
+  await act(async () => button("To Mermaid")!.click());
+  const md = (c.opStore.addItem.mock.calls[0]![1] as { data: { markdown: string } }).data.markdown;
+  expect(md.match(/\["Step \d+"\]/g)).toHaveLength(20);
+  expect(md.match(/-->/g)).toHaveLength(19);
+});

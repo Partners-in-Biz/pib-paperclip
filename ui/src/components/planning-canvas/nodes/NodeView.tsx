@@ -34,7 +34,7 @@ const LONG_PRESS_MS = 500;
 const LONG_PRESS_SLOP = 8;
 
 /** Handlers shared by both detail levels: right-click and long-press open the node menu. */
-function useNodeMenu(node: CanvasNode) {
+export function useNodeMenu(node: CanvasNode) {
   const latest = useLatestCanvas();
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const origin = useRef<{ x: number; y: number } | null>(null);
@@ -42,12 +42,16 @@ function useNodeMenu(node: CanvasNode) {
     if (timer.current) clearTimeout(timer.current);
     timer.current = null;
   };
+  // A node already in the selection keeps the whole selection; otherwise it becomes the selection.
+  const keepSelection = () => {
+    if (!latest.current.selectedNodeIds.includes(node.id)) latest.current.setSelectedNodeIds([node.id]);
+  };
   return {
     onContextMenu: (e: React.MouseEvent) => {
       e.preventDefault();
       e.stopPropagation();
       cancel();
-      latest.current.setSelectedNodeIds([node.id]);
+      keepSelection();
       latest.current.setContextMenu({ nodeId: node.id, x: e.clientX, y: e.clientY });
     },
     onPointerDownCapture: (e: React.PointerEvent) => {
@@ -57,7 +61,7 @@ function useNodeMenu(node: CanvasNode) {
       const { clientX: x, clientY: y } = e;
       timer.current = setTimeout(() => {
         timer.current = null;
-        latest.current.setSelectedNodeIds([node.id]);
+        keepSelection();
         latest.current.setContextMenu({ nodeId: node.id, x, y });
       }, LONG_PRESS_MS);
     },
