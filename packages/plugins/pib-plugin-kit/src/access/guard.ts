@@ -438,6 +438,9 @@ export function createAccessGuard(ctx: PluginContext, options: AccessGuardOption
     }
     if (!("access" in a)) return { mode: "enforce", open: a.unverified, permissions: [] };
     if (a.access.reason === CANNOT_VERIFY_ACCESS) return { mode: "enforce", open: true, permissions: [] };
+    // PAR-21448: a plugin with no areas (Live) has only ANY_MEMBER rows, so it opens as the guard does for them:
+    // owners, admins and any active member; a non-member (his access carries a reason) stays closed.
+    if (areas.length === 0) return { mode: "enforce", open: a.access.bypass || !a.access.reason, permissions: [] };
     const permissions = allowedKeys(a.access, areas);
     return { mode: "enforce", open: permissions.length > 0, permissions };
   }

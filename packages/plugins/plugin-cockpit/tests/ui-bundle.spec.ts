@@ -19,5 +19,6 @@ describe("cockpit UI bundle", () => {
       expect(text, file).not.toMatch(/from\s*["']\.\.?\//);
       expect(text, file).not.toMatch(/import\(\s*["']\.\.?\//);
     }
-  });
+    // A full esbuild run: 5 s is too short on a busy shared runner.
+  }, 60_000);
 });
