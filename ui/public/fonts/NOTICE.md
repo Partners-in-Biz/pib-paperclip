@@ -28,3 +28,11 @@ The bundled WOFF2 files are included unmodified from the upstream v4.1 release.
 The refreshed task-row specimen uses this variable webfont for task identifiers.
 It supports upright weights 100–800. Existing uses of the system monospace stack
 remain unchanged until their design is reviewed.
+
+## Planning Canvas brand fonts (PAR-21342)
+
+Merriweather, Poppins and Caveat are bundled for board themes. Each is the Latin subset in
+weights 400 and 700, taken unmodified from `@fontsource/<name>@5.3.1` (SIL Open Font License 1.1;
+licence text in `Merriweather-OFL.txt`, `Poppins-OFL.txt`, `Caveat-OFL.txt`). They are fetched with
+the FontFace API only when a board theme names one (`ui/src/lib/planning-canvas-fonts.ts`); there is
+no `@font-face` for them in `index.css`.

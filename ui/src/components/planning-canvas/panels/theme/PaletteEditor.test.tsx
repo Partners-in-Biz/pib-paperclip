@@ -89,3 +89,22 @@ it("shows the server's refusal", async () => {
   await act(async () => button("Save palette").click());
   expect(container.querySelector('[role="alert"]')?.textContent).toContain("edit access required");
 });
+
+it("saves the chosen heading and body fonts, and nothing for Default", async () => {
+  const { onSave } = mount({ theme: { fonts: { body: "caveat" } } });
+  const select = (name: string) => container.querySelector<HTMLSelectElement>(`select[aria-label="Board ${name} font"]`)!;
+  expect(select("body").value).toBe("caveat");
+  const setter = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "value")!.set!;
+  act(() => {
+    setter.call(select("heading"), "merriweather");
+    select("heading").dispatchEvent(new Event("change", { bubbles: true }));
+  });
+  await act(async () => button("Save palette").click());
+  expect(onSave).toHaveBeenCalledWith({ colors: {}, fonts: { body: "caveat", heading: "merriweather" } });
+  act(() => {
+    setter.call(select("body"), "");
+    select("body").dispatchEvent(new Event("change", { bubbles: true }));
+  });
+  await act(async () => button("Save palette").click());
+  expect(onSave).toHaveBeenLastCalledWith({ colors: {}, fonts: { heading: "merriweather" } });
+});

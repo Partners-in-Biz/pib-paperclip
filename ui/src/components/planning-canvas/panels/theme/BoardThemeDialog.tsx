@@ -19,7 +19,7 @@ export function BoardThemeDialog({ open, onOpenChange, companyId, boardId, onToa
       <DialogContent className="max-h-dvh overflow-y-auto sm:max-w-md">
         <DialogHeader>
           <DialogTitle>Board theme</DialogTitle>
-          <DialogDescription>Colours for the seven note, frame and shape tokens on this board. Empty uses the company palette.</DialogDescription>
+          <DialogDescription>Colours for the seven note, frame and shape tokens, and a heading and body font. Empty uses the company palette.</DialogDescription>
         </DialogHeader>
         {/* Keyed on the stored theme so a remote change (plugin, another tab) refreshes the fields. */}
         <PaletteEditor

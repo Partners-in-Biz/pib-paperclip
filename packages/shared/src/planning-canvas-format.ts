@@ -27,6 +27,7 @@ import {
   type PlanningCanvasFileData,
   type PlanningCanvasChartData,
   isKnownPlanningCanvasNodeKind,
+  PLANNING_CANVAS_THEME_FONTS,
 } from "./types/planning-canvas.js";
 
 /**
@@ -487,6 +488,15 @@ function paletteLine(theme: PlanningCanvasTheme | null | undefined): string | nu
   return parts.length > 0 ? `Palette: ${parts.join(", ")}` : null;
 }
 
+/** `Fonts: heading = merriweather, body = inter` for the fonts a theme names; null when none. */
+function fontsLine(theme: PlanningCanvasTheme | null | undefined): string | null {
+  const parts = (["heading", "body"] as const).flatMap((slot) => {
+    const font = theme?.fonts?.[slot];
+    return font && (PLANNING_CANVAS_THEME_FONTS as readonly string[]).includes(font) ? [`${slot} = ${font}`] : [];
+  });
+  return parts.length > 0 ? `Fonts: ${parts.join(", ")}` : null;
+}
+
 /** `?format=markdown`: title, outline grouped by frame (item keys inline), then the flowchart. */
 export function planningCanvasToMarkdown(
   board: { title: string; description?: string | null; theme?: PlanningCanvasTheme | null },
@@ -500,6 +510,8 @@ export function planningCanvasToMarkdown(
   if (description) out.push(description, "");
   const palette = paletteLine(board.theme);
   if (palette) out.push(palette, "");
+  const fonts = fontsLine(board.theme);
+  if (fonts) out.push(fonts, "");
   for (const frame of frames) {
     const fields = frame.data as PlanningCanvasNodeFields;
     out.push(`## ${planningCanvasNodeLabel(fields, refs)} ${codeSpan(frame.key)}`, "");

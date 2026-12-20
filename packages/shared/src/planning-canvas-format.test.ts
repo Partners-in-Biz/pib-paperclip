@@ -363,13 +363,21 @@ describe("planning canvas export of file and chart nodes (wave 2 / 0)", () => {
 describe("planningCanvasToMarkdown palette line (PAR-21340)", () => {
   it("prints the set tokens in token order after the description, and nothing without a theme", () => {
     const themed = planningCanvasToMarkdown(
-      { title: "T", description: "D", theme: { colors: { rose: "#e11d48", blue: "#3b82f6" }, fonts: { body: "inter" } } },
+      { title: "T", description: "D", theme: { colors: { rose: "#e11d48", blue: "#3b82f6" }, fonts: { heading: "merriweather", body: "inter" } } },
       [],
       {},
     );
-    expect(themed).toBe("# T\n\nD\n\nPalette: blue = #3b82f6, rose = #e11d48\n\n_This board is empty._\n");
+    expect(themed).toBe("# T\n\nD\n\nPalette: blue = #3b82f6, rose = #e11d48\n\nFonts: heading = merriweather, body = inter\n\n_This board is empty._\n");
     expect(planningCanvasToMarkdown({ title: "T", theme: null }, [], {})).not.toContain("Palette:");
     expect(planningCanvasToMarkdown({ title: "T", theme: { fonts: { body: "inter" } } }, [], {})).not.toContain("Palette:");
+  });
+
+  it("prints a Fonts line for the fonts a theme names, and never an unknown id", () => {
+    const md = planningCanvasToMarkdown({ title: "T", theme: { fonts: { body: "caveat" } } }, [], {});
+    expect(md).toContain("Fonts: body = caveat");
+    expect(planningCanvasToMarkdown({ title: "T", theme: null }, [], {})).not.toContain("Fonts:");
+    const bad = { fonts: { heading: "comic-sans;}" } } as unknown as Parameters<typeof planningCanvasToMarkdown>[0]["theme"];
+    expect(planningCanvasToMarkdown({ title: "T", theme: bad }, [], {})).not.toContain("Fonts:");
   });
 
   it("never prints a value that is not a plain hex", () => {

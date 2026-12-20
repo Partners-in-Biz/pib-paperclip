@@ -5506,6 +5506,10 @@ html:has(.design-proposal-theme) .agent-markdown-name-field [data-slot="input"],
 }
 .agent-contact-pin-row[data-has-unread="true"] .agent-pin-text { mask-image: none; }
 
+/* Planning Canvas brand fonts (PAR-21342): the board root sets --canvas-font-heading / --canvas-font-body only when a theme names a font; otherwise these inherit the app font. Faces are added with the FontFace API on demand, so there is no @font-face for them here. */
+.canvas-font-heading { font-family: var(--canvas-font-heading, inherit); }
+.canvas-font-body { font-family: var(--canvas-font-body, inherit); }
+
 /* Planning Canvas board theme (PAR-21340): the board root sets --canvas-<token> and data-canvas-themed for the tokens a theme overrides. */
 [data-canvas-themed~="yellow"] [data-canvas-color="yellow"] {
   background-color: color-mix(in oklab, var(--canvas-yellow) 24%, var(--background));

@@ -26,10 +26,10 @@ function FrameNode({ node, isEditing, theme, c }: NodeRenderProps) {
             );
           }}
           onBlur={() => setEditingNodeId(null)}
-          className="w-full bg-transparent text-xs font-bold uppercase tracking-wider outline-none"
+          className="canvas-font-heading w-full bg-transparent text-xs font-bold uppercase tracking-wider outline-none"
         />
       ) : (
-        <span className={cn("text-xs font-bold uppercase tracking-wider", theme.frameHeader)}>
+        <span className={cn("canvas-font-heading text-xs font-bold uppercase tracking-wider", theme.frameHeader)}>
           {node.title || "Untitled Frame"}
         </span>
       )}
@@ -64,7 +64,7 @@ function StickyNode({ node, isEditing, c }: NodeRenderProps) {
               );
             }}
             placeholder="Title…"
-            className="w-full bg-transparent text-sm font-semibold outline-none"
+            className="canvas-font-body w-full bg-transparent text-sm font-semibold outline-none"
           />
           <textarea
             value={node.content}
@@ -75,19 +75,19 @@ function StickyNode({ node, isEditing, c }: NodeRenderProps) {
               );
             }}
             placeholder="Write idea…"
-            className="flex-1 resize-none bg-transparent text-xs leading-relaxed outline-none"
+            className="canvas-font-body flex-1 resize-none bg-transparent text-xs leading-relaxed outline-none"
           />
         </div>
       ) : (
         <div className="flex h-full flex-col justify-between gap-2 overflow-hidden">
           <div className="space-y-1 overflow-hidden">
             {node.title ? (
-              <div className="line-clamp-2 text-sm font-semibold leading-snug">
+              <div className="canvas-font-body line-clamp-2 text-sm font-semibold leading-snug">
                 {node.title}
               </div>
             ) : null}
             {node.content ? (
-              <p className="line-clamp-4 whitespace-pre-wrap text-xs leading-relaxed opacity-85">
+              <p className="canvas-font-body line-clamp-4 whitespace-pre-wrap text-xs leading-relaxed opacity-85">
                 {node.content}
               </p>
             ) : null}
@@ -120,7 +120,7 @@ function NoteNode({ node, theme, linkedNote }: NodeRenderProps) {
         <div className="flex items-start justify-between gap-1.5">
           <div className="flex min-w-0 items-center gap-1.5">
             <NotebookPen className="size-3.5 shrink-0 text-blue-500" />
-            <span className="truncate text-sm font-semibold text-foreground">
+            <span className="canvas-font-body truncate text-sm font-semibold text-foreground">
               {displayTitle}
             </span>
           </div>
@@ -136,7 +136,7 @@ function NoteNode({ node, theme, linkedNote }: NodeRenderProps) {
           ) : null}
         </div>
 
-        <p className="line-clamp-3 whitespace-pre-wrap text-xs leading-relaxed text-muted-foreground">
+        <p className="canvas-font-body line-clamp-3 whitespace-pre-wrap text-xs leading-relaxed text-muted-foreground">
           {displayBody.trim() || "Empty personal note"}
         </p>
 
@@ -198,10 +198,10 @@ function ShapeNode({ node, isEditing, theme, c }: NodeRenderProps) {
           );
         }}
         onBlur={() => setEditingNodeId(null)}
-        className="w-full bg-transparent text-center text-sm font-semibold text-foreground outline-none"
+        className="canvas-font-heading w-full bg-transparent text-center text-sm font-semibold text-foreground outline-none"
       />
     ) : (
-      <span className="text-sm font-semibold text-foreground">
+      <span className="canvas-font-heading text-sm font-semibold text-foreground">
         {node.title || "Shape"}
       </span>
     )
@@ -225,10 +225,10 @@ function TextNode({ node, isEditing, c }: NodeRenderProps) {
           );
         }}
         onBlur={() => setEditingNodeId(null)}
-        className="w-full bg-transparent text-xl font-bold text-foreground outline-none"
+        className="canvas-font-heading w-full bg-transparent text-xl font-bold text-foreground outline-none"
       />
     ) : (
-      <span className="text-xl font-bold tracking-tight text-foreground">
+      <span className="canvas-font-heading text-xl font-bold tracking-tight text-foreground">
         {node.title || "Text"}
       </span>
     )

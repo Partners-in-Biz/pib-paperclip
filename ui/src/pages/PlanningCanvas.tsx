@@ -1,4 +1,4 @@
-import { useRef } from "react";
+import { useEffect, useRef } from "react";
 import { ScheduleNoteHandoffDialog } from "@/components/ScheduleNoteHandoffDialog";
 import { ConnectorsLayer, MarqueeOverlay } from "@/components/planning-canvas/canvas/CanvasOverlays";
 import { useCanvasCulling } from "@/components/planning-canvas/canvas/useCanvasCulling";
@@ -12,6 +12,7 @@ import { PartnerBoardView } from "@/components/planning-canvas/partner/PartnerBo
 import { PanelSlot } from "@/components/planning-canvas/panels/panel-slots";
 import { useCanvasController } from "@/components/planning-canvas/state/useCanvasController";
 import { useBoardTheme } from "@/components/planning-canvas/panels/theme/useBoardTheme";
+import { canvasFontCssVars, canvasFontsToLoad, loadCanvasFont } from "@/lib/planning-canvas-fonts";
 import { canvasThemeCssVars, themedCanvasTokens } from "@/lib/planning-canvas-theme";
 import { cn } from "@/lib/utils";
 
@@ -25,7 +26,12 @@ export function PlanningCanvas() {
   latest.current = c;
   const linkRefs = useCanvasRefs(c.selectedCompanyId, c.activeBoard?.id, c.opStore.linkMeta, c.opStore.saveState);
   const { palette } = useBoardTheme(c.selectedCompanyId, c.activeBoard?.id);
-  const themeVars = canvasThemeCssVars(palette);
+  const themeVars = { ...canvasThemeCssVars(palette), ...canvasFontCssVars(palette) };
+  const fontKey = canvasFontsToLoad(palette).join(" ");
+  // Fonts are fetched only when the theme names one; a board with no font theme loads no new file.
+  useEffect(() => {
+    for (const font of fontKey ? (fontKey.split(" ") as ReturnType<typeof canvasFontsToLoad>) : []) void loadCanvasFont(font);
+  }, [fontKey]);
   const themedTokens = themedCanvasTokens(palette);
   const {
     selectedCompanyId,
