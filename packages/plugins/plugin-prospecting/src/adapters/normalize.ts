@@ -8,8 +8,13 @@
  *   legal gate (W1-06) takes consent only from a Campaigns consent row with evidence. The filter chain (W1-18) may propose
  *   a basis from the rules; nothing an adapter says is read.
  * - An address that would need cleaning is refused, not repaired: dropping a character could make it someone else's.
+ * - No email at all (migration 003, D12): only a `native:*` row, and only with a person name and a valid org domain (the
+ *   `candidates_person_key` CHECK). The pool holds names and company data, never a guessed address. Every other
+ *   adapter still needs an address.
+ * - Provenance keeps `source_kind`, `method` and `collected_at` when the row gives them (17.11 V2), as short tokens and
+ *   an ISO time; anything else in the row's provenance is dropped.
  */
-import type { AdapterKey } from "./types.js";
+import { isNativeAdapter, type AdapterKey } from "./types.js";
 
 export const MAX_EMAIL = 254;
 export const MAX_URL = 2000;
@@ -23,15 +28,20 @@ export const FIELD_MAX = { personName: 200, title: 200, orgName: 200, orgDomain:
 const CONTROL = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\u180b-\u180f\ufe00-\ufe0f\u{e0100}-\u{e01ef}]/gu;
 const HAS_CONTROL = new RegExp(CONTROL.source, "u");
 const EMAIL = /^[A-Za-z0-9.!#$%&*+/=?^_`{|}~-]{1,64}@[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)+$/;
+const DOMAIN = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/;
+const TOKEN = /^[a-z][a-z0-9_-]{0,39}$/;
 const COUNTRY = /^[A-Z]{2}$/;
 const ENTITY_TYPE = ["company", "sole_trader", "unknown"] as const;
 
-export type SkipReason = "invalid_row" | "invalid_email" | "no_provenance_url" | "duplicate";
+export type SkipReason = "invalid_row" | "invalid_email" | "no_person_key" | "no_provenance_url" | "duplicate";
+
+export interface Provenance { adapter: AdapterKey; url: string; retrievedAt: string; source_kind?: string; method?: string; collected_at?: string }
 
 export interface NormalizedCandidate {
   personName: string | null;
   title: string | null;
-  email: string;
+  /** Null only for a `native:*` row with a person name and an org domain. */
+  email: string | null;
   emailStatus: "unknown";
   orgName: string | null;
   orgDomain: string | null;
@@ -40,7 +50,7 @@ export interface NormalizedCandidate {
   country: string | null;
   entityType: (typeof ENTITY_TYPE)[number];
   basisProposed: "none";
-  provenance: { adapter: AdapterKey; url: string; retrievedAt: string };
+  provenance: Provenance;
 }
 
 /** Text as data: controls out (a run of them becomes one space), whitespace collapsed, capped. Never throws. */
@@ -72,6 +82,17 @@ function cleanUrl(value: unknown): string | null {
   }
 }
 
+const token = (value: unknown): string | undefined => {
+  const v = typeof value === "string" ? value.trim().toLowerCase() : "";
+  return TOKEN.test(v) ? v : undefined;
+};
+
+const isoTime = (value: unknown): string | undefined => {
+  if (typeof value !== "string" || value.length > 40) return undefined;
+  const t = Date.parse(value);
+  return Number.isFinite(t) ? new Date(t).toISOString() : undefined;
+};
+
 const pick = <T extends string>(value: unknown, allowed: readonly T[], fallback: T): T => {
   const v = typeof value === "string" ? value.trim().toLowerCase().replace(/[\s-]+/g, "_") : "";
   return (allowed as readonly string[]).includes(v) ? (v as T) : fallback;
@@ -81,27 +102,41 @@ const pick = <T extends string>(value: unknown, allowed: readonly T[], fallback:
 export function normalizeCandidate(row: unknown, adapter: AdapterKey, retrievedAt: string): { candidate: NormalizedCandidate } | { skip: SkipReason } {
   if (!row || typeof row !== "object" || Array.isArray(row)) return { skip: "invalid_row" };
   const r = row as Record<string, unknown>;
-  const email = cleanEmail(r.email);
-  if (!email) return { skip: "invalid_email" };
+  const personName = cleanText(r.personName, FIELD_MAX.personName);
+  const orgDomain = cleanText(typeof r.orgDomain === "string" ? r.orgDomain.toLowerCase() : null, FIELD_MAX.orgDomain);
+  const noEmail = r.email === null || r.email === undefined || (typeof r.email === "string" && r.email.trim() === "");
+  const email = noEmail ? null : cleanEmail(r.email);
+  if (!email) {
+    // A given address that fails the check is refused, never dropped to null: that would hide a bad row as a native one.
+    if (!noEmail || !isNativeAdapter(adapter)) return { skip: "invalid_email" };
+    if (!personName || !orgDomain || !DOMAIN.test(orgDomain)) return { skip: "no_person_key" };
+  }
   const prov = r.provenance && typeof r.provenance === "object" ? (r.provenance as Record<string, unknown>) : {};
   const url = cleanUrl(prov.url);
   if (!url) return { skip: "no_provenance_url" };
+  const provenance: Provenance = { adapter, url, retrievedAt };
+  const sourceKind = token(prov.source_kind ?? prov.sourceKind);
+  const method = token(prov.method);
+  const collectedAt = isoTime(prov.collected_at ?? prov.collectedAt);
+  if (sourceKind) provenance.source_kind = sourceKind;
+  if (method) provenance.method = method;
+  if (collectedAt) provenance.collected_at = collectedAt;
   const country = typeof r.country === "string" ? r.country.trim().toUpperCase() : "";
   return {
     candidate: {
-      personName: cleanText(r.personName, FIELD_MAX.personName),
+      personName,
       title: cleanText(r.title, FIELD_MAX.title),
       email,
       // Verification is ours to do (the verifier step), not a claim a source can make: stored as unknown.
       emailStatus: "unknown",
       orgName: cleanText(r.orgName, FIELD_MAX.orgName),
-      orgDomain: cleanText(typeof r.orgDomain === "string" ? r.orgDomain.toLowerCase() : null, FIELD_MAX.orgDomain),
+      orgDomain,
       orgSize: cleanText(r.orgSize, FIELD_MAX.orgSize),
       industry: cleanText(r.industry, FIELD_MAX.industry),
       country: COUNTRY.test(country) ? country : null,
       entityType: pick(r.entityType, ENTITY_TYPE, "unknown"),
       basisProposed: "none",
-      provenance: { adapter, url, retrievedAt },
+      provenance,
     },
   };
 }

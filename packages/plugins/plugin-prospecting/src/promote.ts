@@ -57,7 +57,8 @@ export function inCrmWithTag(email: string, tag: string, facts: ClientFacts): st
   return hit?.id ?? null;
 }
 
-interface BoundRow { id: string; person_name: string | null; email: string; org_domain: string | null; country: string | null; entity_type: string; basis_proposed: string; status: string; excluded_reason: string | null; promotion_key: string | null }
+// promoting and promoted rows always have an email (CHECK candidates_promote_email, migration 003); the type says null for the rest.
+interface BoundRow { id: string; person_name: string | null; email: string | null; org_domain: string | null; country: string | null; entity_type: string; basis_proposed: string; status: string; excluded_reason: string | null; promotion_key: string | null }
 
 async function boundRows(ctx: PluginContext, companyId: string, icpId: string, approvalId: string): Promise<BoundRow[]> {
   return ctx.db.query<BoundRow>(
@@ -73,8 +74,9 @@ export async function promoteTranche(ctx: PluginContext, companyId: string, inpu
   if (!icp) throw new PromoteError("icp_not_found");
   let bound = await boundRows(ctx, companyId, icp.id, input.approvalId);
   if (bound.length === 0) {
-    const accepted = await ctx.db.query<{ id: string; email: string }>(
-      `SELECT id, email FROM ${NAMESPACE}.candidates WHERE company_id = $1 AND icp_id = $2 AND status = 'accepted'`,
+    const accepted = await ctx.db.query<{ id: string; email: string | null }>(
+      // An accepted row with no email yet is not in the tranche (tranche.ts) and is never bound: it stays accepted.
+      `SELECT id, email FROM ${NAMESPACE}.candidates WHERE company_id = $1 AND icp_id = $2 AND status = 'accepted' AND email IS NOT NULL`,
       [companyId, icp.id],
     );
     if (accepted.length === 0 || trancheHash(accepted) !== input.trancheHash) throw new PromoteError("tranche_changed");
@@ -84,13 +86,13 @@ export async function promoteTranche(ctx: PluginContext, companyId: string, inpu
     await ctx.db.execute(
       `UPDATE ${NAMESPACE}.candidates AS c SET status = 'promoting', promotion_approval = $3, promotion_key = k.key, updated_at = now()
         FROM (SELECT * FROM unnest(${textArrayParam(4)}, ${textArrayParam(5)}) AS t(id, key)) AS k
-        WHERE c.id = k.id AND c.company_id = $1 AND c.icp_id = $2 AND c.status = 'accepted' AND c.promotion_approval IS NULL`,
+        WHERE c.id = k.id AND c.company_id = $1 AND c.icp_id = $2 AND c.status = 'accepted' AND c.promotion_approval IS NULL AND c.email IS NOT NULL`,
       [companyId, icp.id, input.approvalId, JSON.stringify(ids), JSON.stringify(keys)],
     );
     bound = await boundRows(ctx, companyId, icp.id, input.approvalId);
   }
   const tag = outboundTag(icp.id);
-  const open = bound.filter((r) => r.status === "promoting");
+  const open = bound.filter((r): r is BoundRow & { email: string } => r.status === "promoting" && r.email !== null);
   if (open.length > 0) {
     let facts: ClientFacts;
     try {
@@ -116,7 +118,7 @@ export async function promoteTranche(ctx: PluginContext, companyId: string, inpu
       }
     }
   }
-  const pending = bound.filter((r) => r.status === "promoting");
+  const pending = bound.filter((r): r is BoundRow & { email: string } => r.status === "promoting" && r.email !== null);
   return {
     icpId: icp.id,
     icpName: icp.name,

@@ -3,8 +3,9 @@
  * approves the ICP criteria: no version rows. Campaigns stores this snapshot with the approval and asks for it again
  * when a person approves or the campaign launches; a changed tranche or changed criteria refuses the approval.
  *
- * - The tranche is the ICP's `accepted` candidates. Its hash is a sha256 over their sorted ids and lower-case
- *   addresses, so one row more, one less or a swapped row changes it.
+ * - The tranche is the ICP's `accepted` candidates that have an email. Its hash is a sha256 over their sorted ids and
+ *   lower-case addresses, so one row more, one less or a swapped row changes it. An accepted row with no email yet
+ *   (migration 003) is left out of the tranche and its hash until the finder sets one; promotion skips it the same way.
  * - Campaigns asks over a request/reply route (kit `PROSPECTING_ROUTE_EVENTS`). Only plugins on
  *   `PROSPECTING_ROUTE_CALLERS` are heard, and the company is the host-set `event.companyId`, never the payload.
  * - Sample rows carry no address: name, title, organisation, country, basis and fit. Every value is data.
@@ -25,8 +26,9 @@ export interface TrancheSnapshot {
 }
 
 /** Same rows in any order give the same hash. Pure. */
-export function trancheHash(rows: Array<{ id: string; email: string }>): string {
-  const lines = rows.map((r) => `${r.id}\t${r.email.toLowerCase()}`).sort();
+export function trancheHash(rows: Array<{ id: string; email: string | null }>): string {
+  // A row with no email is not part of a tranche (the readers leave it out); dropping it here keeps the hash total.
+  const lines = rows.flatMap((r) => (r.email ? [`${r.id}\t${r.email.toLowerCase()}`] : [])).sort();
   return createHash("sha256").update(lines.join("\n")).digest("hex");
 }
 
@@ -38,7 +40,7 @@ export async function trancheSnapshot(ctx: PluginContext, companyId: string, icp
   if (!icp) return null;
   const rows = await ctx.db.query<{ id: string; email: string; person_name: string | null; title: string | null; org_name: string | null; org_domain: string | null; country: string | null; basis_proposed: string; fit: number | null }>(
     `SELECT id, email, person_name, title, org_name, org_domain, country, basis_proposed, fit FROM ${NAMESPACE}.candidates
-      WHERE company_id = $1 AND icp_id = $2 AND status = 'accepted' ORDER BY fit DESC NULLS LAST, id`,
+      WHERE company_id = $1 AND icp_id = $2 AND status = 'accepted' AND email IS NOT NULL ORDER BY fit DESC NULLS LAST, id`,
     [companyId, icp.id],
   );
   const excluded = await ctx.db.query<{ n: number }>(

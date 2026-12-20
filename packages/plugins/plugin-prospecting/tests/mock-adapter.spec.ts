@@ -12,8 +12,8 @@ describe("mock source adapter", () => {
     const a = await adapter.find(query, 12);
     expect(a).toEqual(await adapter.find(query, 12));
     expect(a).toHaveLength(12);
-    expect(new Set(a.map((c) => c.email.toLowerCase())).size).toBe(12);
-    expect(a.every((c) => c.email.endsWith(".test") && c.provenance.adapter === "mock")).toBe(true);
+    expect(new Set(a.map((c) => c.email!.toLowerCase())).size).toBe(12);
+    expect(a.every((c) => c.email!.endsWith(".test") && c.provenance.adapter === "mock")).toBe(true);
     expect(new Set(a.map((c) => c.country))).toEqual(new Set(["ZA", "GB"]));
     expect((await adapter.find({ ...query, icpId: "icp-2" }, 1))[0]!.email).not.toBe(a[0]!.email);
   });

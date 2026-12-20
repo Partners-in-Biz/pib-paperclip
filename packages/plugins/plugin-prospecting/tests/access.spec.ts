@@ -47,7 +47,7 @@ describe("Prospecting answers through the guard", () => {
     const as = (userId: string) => ({ companyId, actor: { type: "user" as const, userId } });
     return { harness, as };
   }
-  const expected = { version: "0.11.1", icps: 2, candidates: 5, tombstones: 1, suppressedAddresses: 3, suppressedDomains: 2, crmContacts: 4 };
+  const expected = { version: "0.12.0", icps: 2, candidates: 5, tombstones: 1, suppressedAddresses: 3, suppressedDomains: 2, crmContacts: 4 };
 
   it("switch absent: an operator with no grant reads the status as today", async () => {
     const { harness, as } = await boot(T.absent, null);

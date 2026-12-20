@@ -11,6 +11,7 @@
 import { createHash } from "node:crypto";
 import type { PluginContext } from "@paperclipai/plugin-sdk";
 import { registerEraseReceiver, suppressionEmail, type ContactEraseRequested, type EraseOutcome } from "@partnersinbiz/pib-plugin-kit";
+import { emailHost, FREE_MAIL } from "./client-match.js";
 import { NAMESPACE, PLUGIN_ID } from "./namespace.js";
 
 /** The tombstone hash of an email or a domain: sha256 hex of the trimmed lower-case value. */
@@ -18,15 +19,56 @@ export function tombstoneHash(value: string): string {
   return createHash("sha256").update(value.trim().toLowerCase()).digest("hex");
 }
 
+/**
+ * The `person` tombstone of a row with no email (migration 003, 17.12 item 3): sha256 hex of the lower-case name, a tab
+ * and the lower-case domain. Null when either part is missing.
+ */
+export function personHash(name: string | null | undefined, domain: string | null | undefined): string | null {
+  const n = typeof name === "string" ? name.trim().replace(/\s+/g, " ").toLowerCase() : "";
+  const d = typeof domain === "string" ? domain.trim().toLowerCase() : "";
+  return n && d ? createHash("sha256").update(`${n}\t${d}`).digest("hex") : null;
+}
+
+/** The tombstone a pool row leaves when it goes: its email hash, or with no email its person hash. Null when it has neither. */
+export function rowTombstone(row: { email: string | null; person_name?: string | null; org_domain?: string | null }): { kind: "email" | "person"; hash: string } | null {
+  if (row.email) return { kind: "email", hash: tombstoneHash(row.email) };
+  const hash = personHash(row.person_name, row.org_domain);
+  return hash ? { kind: "person", hash } : null;
+}
+
+/** The subject's name, when a request carries one (not in the kit type yet; read defensively). */
+export function subjectName(subject: unknown): string | null {
+  const name = subject && typeof subject === "object" ? (subject as Record<string, unknown>).name : null;
+  return typeof name === "string" && name.trim() ? name.trim().slice(0, 200) : null;
+}
+
+/**
+ * Null-email rows (migration 003, 17.12 item 3) are found by the email's domain: every row with no email at that domain
+ * goes (they are unpromoted pool rows, so deleting a colleague's row only means it may be found again). A free-mail
+ * domain names no company, so it matches none. With a name in the request, that person also gets a `person` tombstone.
+ */
 export async function eraseCandidates(ctx: PluginContext, companyId: string, request: ContactEraseRequested): Promise<EraseOutcome> {
   const raw = typeof request.subject?.email === "string" ? request.subject.email : "";
   const email = raw ? suppressionEmail(raw) : "";
   if (!email) return { counts: { candidates: 0 } };
-  const { rowCount } = await ctx.db.execute(`DELETE FROM ${NAMESPACE}.candidates WHERE company_id = $1 AND lower(email) = $2`, [companyId, email]);
+  const { rowCount: byEmail } = await ctx.db.execute(`DELETE FROM ${NAMESPACE}.candidates WHERE company_id = $1 AND lower(email) = $2`, [companyId, email]);
+  const domain = emailHost(email);
+  let byDomain = 0;
+  if (domain && !FREE_MAIL.has(domain)) {
+    byDomain = (await ctx.db.execute(`DELETE FROM ${NAMESPACE}.candidates WHERE company_id = $1 AND email IS NULL AND org_domain = $2`, [companyId, domain])).rowCount;
+  }
+  const rowCount = byEmail + byDomain;
   await ctx.db.execute(
     `INSERT INTO ${NAMESPACE}.tombstones (company_id, kind, hash, reason) VALUES ($1, 'email', $2, 'erased') ON CONFLICT (company_id, kind, hash) DO NOTHING`,
     [companyId, tombstoneHash(email)],
   );
+  const person = domain ? personHash(subjectName(request.subject), domain) : null;
+  if (person) {
+    await ctx.db.execute(
+      `INSERT INTO ${NAMESPACE}.tombstones (company_id, kind, hash, reason) VALUES ($1, 'person', $2, 'erased') ON CONFLICT (company_id, kind, hash) DO NOTHING`,
+      [companyId, person],
+    );
+  }
   const kept = await ctx.db.query<{ n: number }>(`SELECT count(*)::int AS n FROM ${NAMESPACE}.suppressed_addresses WHERE company_id = $1 AND email = $2`, [companyId, email]);
   return {
     counts: { candidates: rowCount },
