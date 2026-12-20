@@ -116,6 +116,33 @@ export function setupLive(ctx: PluginContext, deps: LiveDeps = {}) {
     };
   });
 
+  const FRAME_NAME = /^\d{13}-[0-9a-f]{8}\.png$/;
+  const MAX_FRAME_BYTES = 1_500_000;
+  const MAX_FRAMES_SHOWN = 60;
+
+  /** Names and times of the task's saved screenshots (the frame timeline). Empty when there are none yet. */
+  guard.action("live.frames", async (params, context) => {
+    const who = await checkPersonForIssue(ctx, context, params.issueId);
+    if (!who.ok) return refusalOf({ code: who.code, message: who.error });
+    const id = (await store.read(who.issue.id)).preview?.id;
+    if (!id) return { ok: true, frames: [] };
+    const listed = await gateway.frames(id);
+    const frames = listed.ok && Array.isArray(listed.body.frames) ? listed.body.frames : [];
+    return { ok: true, frames: frames.filter((f) => FRAME_NAME.test(String(f?.name))).slice(-MAX_FRAMES_SHOWN).map((f) => ({ name: f.name, at: f.at })) };
+  });
+
+  /** One saved screenshot as a data URL. The name is checked against the frame pattern, so it cannot reach another path. */
+  guard.action("live.frame", async (params, context) => {
+    const who = await checkPersonForIssue(ctx, context, params.issueId);
+    if (!who.ok) return refusalOf({ code: who.code, message: who.error });
+    const id = (await store.read(who.issue.id)).preview?.id;
+    const name = typeof params.name === "string" ? params.name : "";
+    if (!id || !FRAME_NAME.test(name)) return fail("LIVE_NO_FRAME", "That screenshot is not available.");
+    const png = await gateway.frameBytes(id, name);
+    if (!png || png.length > MAX_FRAME_BYTES) return fail("LIVE_NO_FRAME", "That screenshot is not available.");
+    return { ok: true, dataUrl: `data:image/png;base64,${png.toString("base64")}` };
+  });
+
   function viewPin(pin: Pin) {
     return { ...pin, displayState: displayState(pin, now()) };
   }

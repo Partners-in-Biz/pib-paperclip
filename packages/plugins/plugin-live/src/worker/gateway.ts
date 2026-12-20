@@ -49,6 +49,16 @@ export function createGatewayClient(fetchGateway: GatewayFetch) {
     }
   }
   const id = (previewId: string) => encodeURIComponent(previewId);
+  /** One frame's PNG bytes, or null when the gateway has none (404, unreachable, not an image). */
+  async function frameBytes(previewId: string, name: string): Promise<Buffer | null> {
+    try {
+      const res = await fetchGateway(`/previews/${id(previewId)}/frames/${encodeURIComponent(name)}`);
+      if (!res.ok || !String(res.headers.get("content-type") ?? "").startsWith("image/png")) return null;
+      return Buffer.from(await res.arrayBuffer());
+    } catch {
+      return null;
+    }
+  }
   return {
     register: (input: { issueId: string; companyId: string; profile: string }) =>
       call<{ id: string; host: string; newHost: boolean }>("POST", "/previews", input),
@@ -57,6 +67,8 @@ export function createGatewayClient(fetchGateway: GatewayFetch) {
     stop: (previewId: string) => call<{ status: string }>("POST", `/previews/${id(previewId)}/stop`, {}),
     /** Frames on disk (T5 snapshotter). A gateway without the route answers 404, which the caller treats as nothing to purge. */
     purge: (previewId: string) => call("POST", `/previews/${id(previewId)}/purge`, {}),
+    frames: (previewId: string) => call<{ frames: Array<{ name: string; at: number; bytes: number }> }>("GET", `/previews/${id(previewId)}/frames`),
+    frameBytes,
     list: () => call<{ previews: GatewayPreview[] }>("GET", "/previews"),
   };
 }
