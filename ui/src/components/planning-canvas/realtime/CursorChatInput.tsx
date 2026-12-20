@@ -34,12 +34,14 @@ export function CursorChatInput({ c }: { c: CanvasController }) {
     if (!setSay) return;
     const onKey = (event: KeyboardEvent) => {
       if (event.key !== "/" || event.ctrlKey || event.metaKey || event.altKey || isTyping(event.target)) return;
+      // Claim "/" before the global quick-search shortcut (a bubble listener on document) sees it.
       event.preventDefault();
+      event.stopPropagation();
       setAt(lastPointer.current ?? { x: 24, y: 24 });
       setOpen(true);
     };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
+    document.addEventListener("keydown", onKey, true);
+    return () => document.removeEventListener("keydown", onKey, true);
   }, [setSay]);
 
   useEffect(() => {
