@@ -299,7 +299,16 @@ d("company memory (Postgres)", () => {
       decision: (ownWork ? { allowed: true, scope: "linked", companyIds, ownWork: true } : { allowed: true, scope: "linked", companyIds }) as AccessCheck["decision"],
     });
     const as = async (check: AccessCheck, name: string, params: Record<string, unknown>, run: ToolRunContext = RUN) =>
-      (await runMemoryTool(h.env, name, params, run, check)) as { content: string; data: any; error?: string };
+      (await runMemoryTool(h.env, name, params, run, check)) as { content: string; data: LimitedData; error?: string };
+    type Fact = { text: string; clientRef: string | null };
+    type LimitedData = {
+      briefId?: string;
+      cached?: boolean;
+      client: { refs: string[] };
+      facts: Fact[];
+      active?: number;
+      stats?: unknown;
+    };
     const STEAN = limited(["nw"]);
     const leaksAcme = (r: unknown) => JSON.stringify(r).includes("Acme");
 
@@ -310,7 +319,7 @@ d("company memory (Postgres)", () => {
       const mine = await as(STEAN, "memory-recall", { issueId: "PIB-80" });
       expect(mine.error).toBeUndefined();
       expect(mine.data.client.refs).toEqual(["company:nw"]);
-      const texts: string[] = mine.data.facts.map((f: { text: string }) => f.text);
+      const texts: string[] = mine.data.facts.map((f) => f.text);
       expect(texts).toContain("Never publish anything on Sundays.");
       expect(texts.some((t) => t.startsWith("Northwind"))).toBe(true);
       expect(leaksAcme(mine)).toBe(false);
@@ -334,7 +343,7 @@ d("company memory (Postgres)", () => {
       const own = await as(holder, "memory-recall", { query: "Sundays", client: "own" });
       expect(own.error).toBeUndefined();
       expect(own.data.facts.length).toBeGreaterThan(0);
-      expect(own.data.facts.every((f: { clientRef: string | null }) => f.clientRef === null)).toBe(true);
+      expect(own.data.facts.every((f) => f.clientRef === null)).toBe(true);
     });
 
     it("search and review name one of his clients and never show another client's facts", async () => {
@@ -343,7 +352,7 @@ d("company memory (Postgres)", () => {
       expect((await as(STEAN, "memory-search", { query: "posts", client: "company:ac" })).error).toContain(NOT_AMONG_YOUR_COMPANIES);
       const found = await as(STEAN, "memory-search", { query: "posts approved marketing blog", client: "company:nw" });
       expect(found.error).toBeUndefined();
-      expect(found.data.facts.every((f: { clientRef: string | null }) => f.clientRef === null || f.clientRef === "company:nw")).toBe(true);
+      expect(found.data.facts.every((f) => f.clientRef === null || f.clientRef === "company:nw")).toBe(true);
       expect(leaksAcme(found)).toBe(false);
       expect((await as(STEAN, "memory-review", {})).error).toContain(NAME_YOUR_COMPANY);
       expect((await as(STEAN, "memory-review", { client: "company:ac" })).error).toContain(NOT_AMONG_YOUR_COMPANIES);
