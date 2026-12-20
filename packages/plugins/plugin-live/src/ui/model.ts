@@ -102,11 +102,11 @@ export interface StatusLine {
 }
 
 export function statusLine(preview: PreviewView | null): StatusLine {
-  if (!preview) return { tone: "neutral", title: "No preview yet", detail: "It starts when an agent run starts on this task." };
+  if (!preview) return { tone: "neutral", title: "No preview yet", detail: "Add the live label; it starts with the next agent run." };
   if (preview.status === "running") return { tone: "ok", title: "Live", detail: "the agent is building" };
   if (preview.status === "run_ended") return { tone: "warn", title: "Run ended", detail: "the preview stays up for a few minutes" };
   if (preview.status === "refused") return { tone: "bad", title: "Preview refused", detail: preview.error ?? "The preview could not start." };
-  return { tone: "neutral", title: "Preview stopped", detail: "It starts again with the next agent run." };
+  return { tone: "neutral", title: "Preview stopped", detail: "It starts again with the next agent run on a task labelled live." };
 }
 
 /** True while a token should be fetched and the iframe shown. */

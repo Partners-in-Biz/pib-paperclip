@@ -45,7 +45,7 @@ describe("feed, ticker and status", () => {
     expect(statusLine(null).title).toBe("No preview yet");
     expect(statusLine({ ...snap.preview!, status: "refused", error: "No workspace" }).detail).toBe("No workspace");
     expect(statusLine({ ...snap.preview!, status: "run_ended" }).tone).toBe("warn");
-    expect(tickerLine(readSnapshot(null), []).text).toMatch(/starts when an agent run/);
+    expect(tickerLine(readSnapshot(null), []).text).toMatch(/next agent run/);
   });
   it("survives junk from the worker", () => {
     expect(readSnapshot("x")).toEqual({ preview: null, note: null, pins: [] });

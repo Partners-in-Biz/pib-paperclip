@@ -73,14 +73,14 @@ export function setupLive(ctx: PluginContext, deps: LiveDeps = {}) {
     const { who } = r;
     const preview = (await store.read(who.issue.id)).preview;
     if (!preview?.id || !preview.host || preview.status === "refused" || preview.status === "stopped") {
-      return fail("LIVE_NO_PREVIEW", preview?.error ?? "No live preview is running for this task. It starts when an agent run starts.");
+      return fail("LIVE_NO_PREVIEW", preview?.error ?? "No live preview for this task. Add the `live` label; the preview starts with the next agent run.");
     }
     // The gateway is the source of truth for whether the preview is still up, and for which task it belongs to.
     const listed = await gateway.list();
     const live = listed.ok && Array.isArray(listed.body.previews)
       ? listed.body.previews.find((p) => p.id === preview.id && p.issueId === who.issue.id && p.companyId === who.companyId && ACTIVE_STATUSES.has(p.status))
       : undefined;
-    if (!live) return fail("LIVE_NO_PREVIEW", listed.ok ? "The preview has stopped. It starts again with the next agent run." : "The preview gateway is not reachable.");
+    if (!live) return fail("LIVE_NO_PREVIEW", listed.ok ? "The preview has stopped. It starts again with the next agent run on a task labelled `live`." : "The preview gateway is not reachable.");
     const raw = (await readLiveConfig(ctx, who.companyId)).signingKey;
     if (!isSecretRef(raw)) return fail("LIVE_NO_KEY", "The preview signing key is not set as a Paperclip secret in the Live settings.");
     const key = await ctx.secrets.resolve(raw as never, { companyId: who.companyId, configPath: "signingKey" });

@@ -105,7 +105,7 @@ export function projectConfig(config: LiveConfig, projectId: string | null | und
 export const projectsConfigField = {
   type: "array",
   title: "Projects with Live Build View",
-  description: "Each project gets one preview profile. The preview starts when an agent run starts on a task in the project.",
+  description: "Each project gets one preview profile. The preview starts when an agent run starts on a task in the project that has the `live` label.",
   items: {
     type: "object",
     required: ["projectId", "profile"],

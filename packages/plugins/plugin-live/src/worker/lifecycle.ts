@@ -13,6 +13,8 @@ import { LiveConfigError, projectConfig, readLiveConfig } from "./config.js";
 import type { GatewayClient } from "./gateway.js";
 import type { LiveIssueState, LiveStore, PreviewRecord } from "./state.js";
 
+/** Only a run on a task with this label (any case) starts a preview. */
+export const LIVE_LABEL = "live";
 export const CLOSED_STATUSES = new Set(["done", "cancelled"]);
 
 export interface LifecycleDeps {
@@ -72,6 +74,8 @@ export function createLifecycle({ ctx, store, gateway, now, emit, schedule }: Li
       return record(issueId, companyId, { ...base, status: "refused", error: err.message });
     }
     if (!entry) return;
+    const labels = (issue as { labels?: Array<{ name?: unknown }> | null }).labels ?? [];
+    if (!labels.some((l) => typeof l?.name === "string" && l.name.trim().toLowerCase() === LIVE_LABEL)) return;
     await store.linkRun(runId, { issueId, companyId });
     // A newer run supersedes any retry left by an earlier one.
     waiting.delete(issueId);
