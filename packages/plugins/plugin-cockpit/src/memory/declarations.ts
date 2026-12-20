@@ -93,7 +93,9 @@ export const MEMORY_TOOL_DECLARATIONS: PluginToolDeclaration[] = [
     name: MEMORY_TOOLS.review,
     displayName: "Memory review",
     description: "For the Operator's weekly retro: memory size and growth, briefs this week (Jev vs keyword baseline, average size), feedback with its coverage (briefs that got any feedback: zero is NO SIGNAL, not good news), likely duplicates to merge, noisy facts to fix or archive, stale facts, and pinned facts that describe a tool (they belong in its skill).",
-    parametersSchema: schema([], {}),
+    parametersSchema: schema([], {
+      client: { type: "string", description: 'Only for a run whose person is limited to his own companies: the client to review ("company:<crm id>", "contact:<crm id>", or "own" when he holds own work). Everyone else omits it.' },
+    }),
   },
 ];
 

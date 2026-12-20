@@ -1,5 +1,9 @@
 # SEO changelog
 
+## 0.63.0
+
+- Own work for a person limited to his own companies (PAR-20716 stage 1, kit 0.51.0). A record with no client (Partners in Biz's own sprints and their children) and a call that names own work (`client: "own"` / null, Growth scope `own`) are his only when his grant holds the own-work marker (`own` in his linked companies; `ownCompaniesOf(check, { ownWork: true })`). A sprint that names a client with no CRM link (`client_name` set, `client_ref` null) is never own work: refused by id and left out of `list-sprints` / `today` for him. "Every client" and `company:own` stay refused; the page load still refuses own work (no own-work picker yet). Nobody holds the marker until an owner adds it in Setup, so behaviour is unchanged on deploy. Agent tools now apply the own-scope `after` step, as page actions already did. No migration, no capability change. Rollback: revert the code.
+
 ## 0.62.11
 
 - Gemini Decisions spend cap (PAR-17829 T2b, PAR-21287) on keyword intent (the AI-visibility probe keeps its own `gemini-probe-spend` cap): USD 0.25 a UTC month and USD 0.05 a UTC day, kit counter `gemini-decisions-spend` in the plugin's own state, instance-wide. Every attempt reserves its worst case before the request and settles from `usage` after it. Over the cap there is no request, the caller keeps its existing fallback, and one warn line a UTC day says the cap refused a call. Caps only go down or are added; nothing here adds spend.

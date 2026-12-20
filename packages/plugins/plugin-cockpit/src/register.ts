@@ -797,11 +797,11 @@ export function registerCockpit(ctx: PluginContext, env: Env = createEnv(ctx)): 
   });
 
   for (const tool of COCKPIT_TOOLS) {
-    guard.tool(tool.name, tool, async (params, run) => {
+    guard.tool(tool.name, tool, async (params, run, check) => {
       // A tool call never waits long for the skill sync (kit `soon`).
       await env.skills.soon(run.companyId);
       const result = MEMORY_TOOL_NAMES.has(tool.name)
-        ? await runMemoryTool(env, tool.name, params, run)
+        ? await runMemoryTool(env, tool.name, params, run, check)
         : ACCESS_TOOL_SET.has(tool.name)
           ? await runAccessTool(env, tool.name, params, run)
         : PAPER_TOOL_NAME_SET.has(tool.name)

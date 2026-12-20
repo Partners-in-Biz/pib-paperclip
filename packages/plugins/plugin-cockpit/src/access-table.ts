@@ -4,8 +4,9 @@
  * the guard passes every call on unchanged. `tests/access-guard.spec.ts` fails on a missing or stale row.
  *
  * Catalog resources: `cockpit.dashboards` (view, export), `cockpit.settings` (view, edit) and `cockpit.paper` (view,
- * create, edit, approve). None is scopable, so no row is `scoped`. No preset gives a limited person the Cockpit in stage A
- * (stage E does); owners, admins and agents on their runs pass every row.
+ * create, edit, approve). `cockpit.dashboards` and `cockpit.paper` are scopable: only rows whose handler limits its records to
+ * the decision's companies are `scoped` (`cockpit.load`, the paper rows, and the memory read tools, which keep a limited
+ * person to his own clients' facts: `memory/tools.ts`, PAR-20716). Owners, admins and agents on their runs pass every row.
  *
  * Rule of thumb: reading what the Cockpit shows (dashboard, health, asks, memory, numbers) is `dashboards:view`, taking it
  * out (memory export) `dashboards:export`. Reading the company's set-up (profile, team, credentials, policies) is
@@ -62,10 +63,12 @@ export const COCKPIT_ACCESS_TABLE: AccessTable = Object.freeze({
   // Agent tools.
   ...rows(VIEW, [
     "tool:company-brief", "tool:health-issues", "tool:waiting-on-owner", "tool:agent-scorecards", "tool:repairs-list",
-    "tool:governor-state", "tool:watchdog-findings", "tool:hosted-usage-list", "tool:memory-recall", "tool:memory-search",
-    "tool:memory-review", "tool:measure-report", "tool:verification-month", "tool:improvement-list", "tool:goal-list", "tool:growth-ledger",
+    "tool:governor-state", "tool:watchdog-findings", "tool:hosted-usage-list", "tool:measure-report", "tool:verification-month", "tool:improvement-list", "tool:goal-list", "tool:growth-ledger",
     "tool:acceptance-report", "tool:skill-eval", "tool:harness-audit",
   ]),
+  // Memory reads: a limited person gets only his own clients' facts, and company-wide ones once his client is resolved
+  // (`runMemoryTool` enforces the decision's companies; PAR-20716). The memory writes stay on `cockpit.settings:edit`.
+  ...rows(dashboards("view", true), ["tool:memory-recall", "tool:memory-search", "tool:memory-review"]),
   ...rows(SETTINGS_VIEW, ["tool:company-profile", "tool:credential-list", "tool:access-check"]),
   ...rows(SETTINGS_EDIT, [
     "tool:update-company-profile", "tool:memory-add", "tool:memory-update", "tool:memory-feedback", "tool:open-closeout-review",

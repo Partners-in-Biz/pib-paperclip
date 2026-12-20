@@ -6,7 +6,7 @@
  */
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { createTestHarness, type TestHarness } from "@paperclipai/plugin-sdk/testing";
-import { NAME_YOUR_COMPANY, NOT_AMONG_YOUR_COMPANIES, PERMISSION_DENIED, accessCompanyScope, accessGrantScope, isRefusal } from "@partnersinbiz/pib-plugin-kit";
+import { NAME_YOUR_COMPANY, NOT_AMONG_YOUR_COMPANIES, OWN_WORK, PERMISSION_DENIED, accessCompanyScope, accessGrantScope, isRefusal } from "@partnersinbiz/pib-plugin-kit";
 import manifest from "../src/manifest.js";
 import plugin from "../src/worker.js";
 import { ACCESS_TABLE } from "../src/access-table.js";
@@ -61,10 +61,10 @@ describe.skipIf(!available)("a person limited to his own companies (enforce)", (
   const stateKey = (s: { scopeId?: string; namespace?: string; stateKey: string }) => `${s.scopeId ?? ""}|${s.namespace ?? ""}|${s.stateKey}`;
 
   /** Turns `enforce` (or `off`) on for the company with MEMBER on the Client manager preset (own companies). */
-  function limit(mode: "enforce" | "off" = "enforce") {
+  function limit(mode: "enforce" | "off" = "enforce", linkedCompanyIds: string[] = []) {
     const rows = new Map<string, unknown>([
       [stateKey(accessCompanyScope(COMPANY)), { mode, rev: 1, userIds: [MEMBER], receivedAt: new Date().toISOString() }],
-      [stateKey(accessGrantScope(COMPANY, MEMBER)), { preset: "clientManager" }],
+      [stateKey(accessGrantScope(COMPANY, MEMBER)), { preset: "clientManager", linkedCompanyIds }],
     ]);
     const { get } = harness.ctx.state;
     harness.ctx.state.get = async (scope: Parameters<typeof get>[0]) => (rows.has(stateKey(scope)) ? rows.get(stateKey(scope)) : get.call(harness.ctx.state, scope));
@@ -179,6 +179,37 @@ describe.skipIf(!available)("a person limited to his own companies (enforce)", (
     // Kit Growth tools take `scope`.
     expect((await tool("list-experiments", { scope: "client:company:other" })).error).toContain(NOT_AMONG_YOUR_COMPANIES);
     expect((await tool("list-experiments", {})).error).toContain(NAME_YOUR_COMPANY);
+  });
+
+  /** A sprint naming a client the CRM has no link for: client_ref null, client_name set (rule PAR-10075). */
+  const legacyAndOwnKeywords = async () => {
+    await pg.client.query(`INSERT INTO ${S}.sprints (id, company_id, name, site_url, site_name, start_date, client_name) VALUES ('sp-legacy', $1, 'sp-legacy', 'https://legacy.example', 'L', '2026-10-01', 'Legacy Client')`, [COMPANY]);
+    await pg.client.query(`INSERT INTO ${S}.keywords (id, company_id, sprint_id, phrase) VALUES ('kw-own', $1, 'sp-own', 'kw-own'), ('kw-legacy', $1, 'sp-legacy', 'kw-legacy')`, [COMPANY]);
+  };
+
+  it("own work (PAR-20716): without the own-work marker, own sprints stay closed (today's refusals)", async () => {
+    await legacyAndOwnKeywords();
+    limit();
+    expect((await tool("list-backlinks", { sprintId: "sp-own" })).error).toContain(NOT_AMONG_YOUR_COMPANIES);
+    expect((await tool("keyword-history", { keywordId: "kw-own" })).error).toContain(NOT_AMONG_YOUR_COMPANIES);
+    expect((await tool("list-sprints", { client: "own" })).error).toContain(NAME_YOUR_COMPANY);
+  });
+
+  it("own work (PAR-20716): a holder of the own-work marker reaches own sprints; a legacy-named sprint never", async () => {
+    await legacyAndOwnKeywords();
+    limit("enforce", [OWN_WORK]);
+    expect((await tool("list-backlinks", { sprintId: "sp-own" })).error).toBeUndefined();
+    expect((await tool("keyword-history", { keywordId: "kw-own" })).error).toBeUndefined();
+    for (const sprintId of ["sp-other", "sp-legacy", "sp-guessed"]) expect((await tool("list-backlinks", { sprintId })).error, sprintId).toContain(NOT_AMONG_YOUR_COMPANIES);
+    expect((await tool("keyword-history", { keywordId: "kw-legacy" })).error).toContain(NOT_AMONG_YOUR_COMPANIES);
+    // The own scope also matches legacy rows in SQL: they leave the list.
+    expect((await tool("list-sprints", { client: "own" })).data?.sprints?.map((s) => s.sprintId)).toEqual(["sp-own"]);
+    expect((await call("list-sprints", { client: null })) as { sprints: Sprint[] }).toMatchObject({ sprints: [{ sprintId: "sp-own" }] });
+    // His CRM companies still work; "every client", company:own and the own-work page load stay closed.
+    expect((await tool("list-sprints", { client: "company:acme" })).data?.sprints?.map((s) => s.sprintId)).toEqual(["sp-acme"]);
+    expect((await tool("list-sprints", { client: "all" })).error).toBeTruthy();
+    expect((await tool("list-sprints", { client: "company:own" })).error).toContain(NOT_AMONG_YOUR_COMPANIES);
+    expect(refusedWith(await act("seo.load", { client: "own" }))).toBe(NAME_YOUR_COMPANY);
   });
 
   it("the client summary answers only for his clients", async () => {

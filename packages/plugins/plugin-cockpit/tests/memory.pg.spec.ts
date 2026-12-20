@@ -4,6 +4,7 @@
  */
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import type { ToolRunContext } from "@paperclipai/plugin-sdk";
+import { NAME_YOUR_COMPANY, NOT_AMONG_YOUR_COMPANIES, type AccessCheck } from "@partnersinbiz/pib-plugin-kit";
 import { NAMESPACE } from "../src/namespace.js";
 import { clearMemoryJevCache } from "../src/memory/jev.js";
 import { exportMemory, harvestComment, importMemory, onCommentCreated, upkeep } from "../src/memory/service.js";
@@ -288,6 +289,103 @@ d("company memory (Postgres)", () => {
     expect(review.data.duplicates.length).toBe(1);
     expect(review.data.stats.facts.active).toBe(2);
     expect(review.content).toContain("2 active facts");
+  });
+
+  describe("a run whose person is limited to his own companies (PAR-20716)", () => {
+    // The guard's check for Stean-like access: CRM company nw is his ("Managed by"), ac is another company's.
+    const limited = (companyIds: string[], ownWork = false): AccessCheck => ({
+      mode: "enforce",
+      caller: { type: "agent", userId: null, agentId: RUN.agentId!, runId: RUN.runId! },
+      decision: (ownWork ? { allowed: true, scope: "linked", companyIds, ownWork: true } : { allowed: true, scope: "linked", companyIds }) as AccessCheck["decision"],
+    });
+    const as = async (check: AccessCheck, name: string, params: Record<string, unknown>, run: ToolRunContext = RUN) =>
+      (await runMemoryTool(h.env, name, params, run, check)) as { content: string; data: LimitedData; error?: string };
+    type Fact = { text: string; clientRef: string | null };
+    type LimitedData = {
+      briefId?: string;
+      cached?: boolean;
+      client: { refs: string[] };
+      facts: Fact[];
+      active?: number;
+      stats?: unknown;
+    };
+    const STEAN = limited(["nw"]);
+    const leaksAcme = (r: unknown) => JSON.stringify(r).includes("Acme");
+
+    it("recall on his client's issue holds only his client's facts and the company-wide ones; another client is refused", async () => {
+      await seedNorthwind();
+      h.addIssue({ id: "i-nw", identifier: "PIB-80", title: "[Northwind] Write the blog post", originKind: "plugin:partnersinbiz.seo" });
+      h.addIssue({ id: "i-ac", identifier: "PIB-81", title: "[Acme] Plan the social posts", originKind: "plugin:partnersinbiz.social" });
+      const mine = await as(STEAN, "memory-recall", { issueId: "PIB-80" });
+      expect(mine.error).toBeUndefined();
+      expect(mine.data.client.refs).toEqual(["company:nw"]);
+      const texts: string[] = mine.data.facts.map((f) => f.text);
+      expect(texts).toContain("Never publish anything on Sundays.");
+      expect(texts.some((t) => t.startsWith("Northwind"))).toBe(true);
+      expect(leaksAcme(mine)).toBe(false);
+      // The brief cache is keyed by issue and agent and ignores `client` (as for everyone): it serves his own brief.
+      const again = await as(STEAN, "memory-recall", { issueId: "PIB-80", client: "company:ac" });
+      expect(again.data.cached).toBe(true);
+      expect(leaksAcme(again)).toBe(false);
+      for (const params of [{ issueId: "PIB-81" }, { issueId: "PIB-80", client: "company:ac", fresh: true }, { query: "approval", client: "company:ac" }]) {
+        const refused = await as(STEAN, "memory-recall", params);
+        expect(refused.error, JSON.stringify(params)).toContain(NOT_AMONG_YOUR_COMPANIES);
+        expect(leaksAcme(refused.data ?? null)).toBe(false);
+      }
+    });
+
+    it("no client found: refused without the own-work marker; with it, only the company-wide facts", async () => {
+      await seedNorthwind();
+      h.addIssue({ id: "i-own", identifier: "PIB-82", title: "Tidy the internal checklist", originKind: "plugin:partnersinbiz.seo" });
+      expect((await as(STEAN, "memory-recall", { issueId: "PIB-82" })).error).toContain(NAME_YOUR_COMPANY);
+      expect((await as(STEAN, "memory-recall", { query: "Sundays", client: "own" })).error).toContain(NAME_YOUR_COMPANY);
+      const holder = limited(["nw"], true);
+      const own = await as(holder, "memory-recall", { query: "Sundays", client: "own" });
+      expect(own.error).toBeUndefined();
+      expect(own.data.facts.length).toBeGreaterThan(0);
+      expect(own.data.facts.every((f) => f.clientRef === null)).toBe(true);
+    });
+
+    it("search and review name one of his clients and never show another client's facts", async () => {
+      await seedNorthwind();
+      expect((await as(STEAN, "memory-search", { query: "posts" })).error).toContain(NAME_YOUR_COMPANY);
+      expect((await as(STEAN, "memory-search", { query: "posts", client: "company:ac" })).error).toContain(NOT_AMONG_YOUR_COMPANIES);
+      const found = await as(STEAN, "memory-search", { query: "posts approved marketing blog", client: "company:nw" });
+      expect(found.error).toBeUndefined();
+      expect(found.data.facts.every((f) => f.clientRef === null || f.clientRef === "company:nw")).toBe(true);
+      expect(leaksAcme(found)).toBe(false);
+      expect((await as(STEAN, "memory-review", {})).error).toContain(NAME_YOUR_COMPANY);
+      expect((await as(STEAN, "memory-review", { client: "company:ac" })).error).toContain(NOT_AMONG_YOUR_COMPANIES);
+      const review = await as(STEAN, "memory-review", { client: "company:nw" });
+      expect(review.error).toBeUndefined();
+      expect(review.data.active).toBe(3);
+      expect(review.data.stats).toBeUndefined();
+      expect(leaksAcme(review)).toBe(false);
+      // An owner's run (no limit) keeps the company-wide review.
+      expect((await tool("memory-review", {})).data.stats.facts.active).toBe(5);
+    });
+
+    it("a brief cached for an owner's run on an issue is not served to him when its client is not his", async () => {
+      await seedNorthwind();
+      h.addIssue({ id: "i-ac2", identifier: "PIB-83", title: "[Acme] Social calendar", originKind: "plugin:partnersinbiz.social" });
+      h.addIssue({ id: "i-nw2", identifier: "PIB-84", title: "[Northwind] Blog calendar", originKind: "plugin:partnersinbiz.seo" });
+      const ownersAcme = await recall({ issueId: "PIB-83" });
+      expect(ownersAcme.data.client.refs).toEqual(["company:ac"]);
+      const refused = await as(STEAN, "memory-recall", { issueId: "PIB-83" });
+      expect(refused.error).toContain(NOT_AMONG_YOUR_COMPANIES);
+      expect(leaksAcme(refused.data ?? null)).toBe(false);
+      // A cached brief whose client is his is served as before.
+      const ownersNw = await recall({ issueId: "PIB-84" });
+      const cached = await as(STEAN, "memory-recall", { issueId: "PIB-84" });
+      expect(cached.data.cached).toBe(true);
+      expect(cached.data.briefId).toBe(ownersNw.data.briefId);
+    });
+
+    it("without a check (an owner's run, a job) nothing changes", async () => {
+      await seedNorthwind();
+      const all = await tool("memory-search", { query: "posts approved marketing" });
+      expect(leaksAcme(all)).toBe(true);
+    });
   });
 
   describe("feedback signal (Q2-7): silence is not good news", () => {

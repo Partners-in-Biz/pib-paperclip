@@ -8,6 +8,8 @@ import {
   isMemoryKind,
   MEMORY_LIMITS,
   memoryAreaForOrigin,
+  NAME_YOUR_COMPANY,
+  NOT_AMONG_YOUR_COMPANIES,
   parseClientParam,
   type MemoryArea,
   type MemoryKind,
@@ -103,6 +105,21 @@ export interface ClientResolution {
   refs: string[];
   names: string[];
   how: "given" | "own" | "named" | "jev" | "none";
+}
+
+/**
+ * A call limited to a person's own companies (PAR-20716, built in `tools.ts` from the guard's check). `allows`
+ * says whether every client ref is his; no refs (own work, or no client found) is his only with the own-work marker.
+ * A brief then holds his client's facts plus company-wide ones, never another client's.
+ */
+export interface MemoryLimit {
+  allows(refs: readonly string[]): Promise<boolean>;
+}
+
+/** Refuses a resolved client that is not his (one answer for "not his" and "unknown", as elsewhere). */
+async function assertAllowed(limit: MemoryLimit | null | undefined, refs: readonly string[]): Promise<void> {
+  if (!limit || (await limit.allows(refs))) return;
+  throw new MemoryError(refs.length ? `${NOT_AMONG_YOUR_COMPANIES}.` : `${NAME_YOUR_COMPANY}: pass client ("company:<crm id>" or "contact:<crm id>").`);
 }
 
 /**
@@ -269,7 +286,7 @@ export async function selectFacts(
   return { selection: { method: "baseline", selected: baseline.facts, baselineIds, scores: {}, tokens: baseline.tokens, candidateCount: pool.length }, model: null, jevInputTokens: 0 };
 }
 
-export async function recall(env: Env, companyId: string, input: RecallInput, actor: Actor, options: { preview?: boolean } = {}): Promise<BriefResult> {
+export async function recall(env: Env, companyId: string, input: RecallInput, actor: Actor, options: { preview?: boolean; limit?: MemoryLimit | null } = {}): Promise<BriefResult> {
   const started = Date.now();
   const issueRef = text(input.issueId, 100);
   const query = text(input.query, 1000);
@@ -280,7 +297,9 @@ export async function recall(env: Env, companyId: string, input: RecallInput, ac
   const versionNow = await store.factsVersion(env.ctx, companyId);
   if (issue && actor.agentId && input.fresh !== true && !options.preview) {
     const cached = await store.recentBriefFor(env.ctx, companyId, issue.id, actor.agentId, SELECTION.cacheMinutes);
-    if (cached && cached.factsVersion === versionNow.version) {
+    // A brief cached for this issue and agent may have been built for someone else: a limited caller gets it only
+    // when its clients are his, else a fresh one (PAR-20716).
+    if (cached && cached.factsVersion === versionNow.version && (!options.limit || (await options.limit.allows(cached.clientRefs)))) {
       const facts = await store.getFacts(env.ctx, companyId, cached.factIds);
       const byId = new Map(facts.map((f) => [f.id, f]));
       return {
@@ -307,6 +326,7 @@ export async function recall(env: Env, companyId: string, input: RecallInput, ac
   const context = issue?.context ?? [];
   const area = isMemoryArea(input.area) ? input.area : memoryAreaForOrigin(issue?.originKind);
   const client = await resolveClients(env, companyId, input, { title, description, context }, { allowJev: true });
+  await assertAllowed(options.limit, client.refs);
   const task: TaskContext = {
     issueId: issue?.id ?? null,
     identifier: issue?.identifier ?? null,
@@ -367,15 +387,24 @@ export async function recall(env: Env, companyId: string, input: RecallInput, ac
 // Search
 // ---------------------------------------------------------------------------
 
-export async function search(env: Env, companyId: string, input: { query?: unknown; client?: unknown; clientName?: unknown; area?: unknown; limit?: unknown; includeArchived?: unknown }, actor: Actor) {
+export async function search(
+  env: Env,
+  companyId: string,
+  input: { query?: unknown; client?: unknown; clientName?: unknown; area?: unknown; limit?: unknown; includeArchived?: unknown },
+  actor: Actor,
+  options: { limit?: MemoryLimit | null } = {},
+) {
   const query = text(input.query, 500);
   if (!query) throw new MemoryError("query is required: say what you need to know, e.g. \"Northwind blog tone\".");
   const area = isMemoryArea(input.area) ? input.area : null;
+  // A limited person names his client: no search across every client for him (PAR-20716).
+  if (options.limit && !text(input.client, 200)) throw new MemoryError(`${NAME_YOUR_COMPANY}: pass client ("company:<crm id>" or "contact:<crm id>").`);
   const client = await resolveClients(env, companyId, input, { title: query, description: "", context: [] }, { allowJev: false });
+  await assertAllowed(options.limit, client.refs);
   const limit = Math.max(1, Math.min(MEMORY_LIMITS.searchMaxResults, typeof input.limit === "number" ? Math.floor(input.limit) : MEMORY_LIMITS.searchMaxResults));
   const task: TaskContext = { issueId: null, identifier: null, title: query, description: "", context: [], clientRefs: client.refs, clientNames: client.names, area };
   const own = typeof input.client === "string" && input.client.trim().toLowerCase() === "own";
-  const { selection, model, jevInputTokens } = await selectFacts(env, companyId, task, { mode: "search", maxFacts: limit, allClients: !own, includeArchived: input.includeArchived === true });
+  const { selection, model, jevInputTokens } = await selectFacts(env, companyId, task, { mode: "search", maxFacts: limit, allClients: !own && !options.limit, includeArchived: input.includeArchived === true });
   const id = shortId("s");
   const versionNow = await store.factsVersion(env.ctx, companyId);
   const body = selection.selected.length ? selection.selected.map((r) => factLine(r.fact)).join("\n") : `No stored facts match "${query}".`;
@@ -936,14 +965,8 @@ export function misfiledFacts(facts: MemoryFact[], known: KnownClient[], limit =
   return out;
 }
 
-export async function review(env: Env, companyId: string) {
-  const [stats, facts, coverage, known] = await Promise.all([
-    store.memoryStats(env.ctx, companyId),
-    store.activeFacts(env.ctx, companyId, 5000),
-    store.recallCoverage(env.ctx, companyId).catch(() => [] as Array<{ agentId: string; runs: number; withBrief: number }>),
-    clientDirectory(env, companyId),
-  ]);
-  const now = env.now().getTime();
+/** Likely duplicates (same client and area, 70%+ word overlap), most similar first. */
+function likelyDuplicates(facts: MemoryFact[]): Array<{ a: string; b: string; aText: string; bText: string; overlap: number }> {
   const groups = new Map<string, MemoryFact[]>();
   for (const f of facts) {
     const key = `${f.clientRef ?? "*"}|${f.area}`;
@@ -959,14 +982,57 @@ export async function review(env: Env, companyId: string) {
       }
     }
   }
-  duplicates.sort((x, y) => y.overlap - x.overlap);
-  const noisy = facts
+  return duplicates.sort((x, y) => y.overlap - x.overlap);
+}
+
+const noisyFacts = (facts: MemoryFact[]) =>
+  facts
     .filter((f) => f.noiseCount >= 2 && f.noiseCount > f.helpfulCount)
     .sort((a, b) => b.noiseCount - a.noiseCount)
     .slice(0, 15)
     .map((f) => ({ id: f.id, text: f.text, noise: f.noiseCount, helpful: f.helpfulCount }));
-  const staleDays = 120;
-  const stale = facts.filter((f) => !f.pinned && (f.lastUsedAt ? now - Date.parse(f.lastUsedAt) : now - Date.parse(f.createdAt)) > staleDays * 86_400_000);
+
+const STALE_DAYS = 120;
+const staleFacts = (facts: MemoryFact[], now: number) =>
+  facts.filter((f) => !f.pinned && (f.lastUsedAt ? now - Date.parse(f.lastUsedAt) : now - Date.parse(f.createdAt)) > STALE_DAYS * 86_400_000);
+
+/**
+ * The review for a person limited to his own companies (PAR-20716): one client of his, named, and only that client's
+ * facts (own work: the company-wide ones). No company-wide numbers, briefs, feedback or agents: those span every client.
+ */
+export async function reviewClient(env: Env, companyId: string, input: { client?: unknown }, limit: MemoryLimit) {
+  if (!text(input.client, 200)) throw new MemoryError(`${NAME_YOUR_COMPANY}: pass client ("company:<crm id>" or "contact:<crm id>").`);
+  const client = await resolveClients(env, companyId, input, { title: "", description: "", context: [] }, { allowJev: false });
+  await assertAllowed(limit, client.refs);
+  const refs = new Set(client.refs);
+  const facts = (await store.activeFacts(env.ctx, companyId, 5000)).filter((f) => (refs.size ? f.clientRef !== null && refs.has(f.clientRef) : f.clientRef === null));
+  const stale = staleFacts(facts, env.now().getTime());
+  return {
+    client,
+    active: facts.length,
+    duplicates: likelyDuplicates(facts).slice(0, 10),
+    noisy: noisyFacts(facts),
+    staleCount: stale.length,
+    staleExamples: stale.slice(0, 5).map((f) => ({ id: f.id, text: f.text, lastUsedAt: f.lastUsedAt })),
+  };
+}
+
+export async function review(env: Env, companyId: string) {
+  const [stats, facts, coverage, known] = await Promise.all([
+    store.memoryStats(env.ctx, companyId),
+    store.activeFacts(env.ctx, companyId, 5000),
+    store.recallCoverage(env.ctx, companyId).catch(() => [] as Array<{ agentId: string; runs: number; withBrief: number }>),
+    clientDirectory(env, companyId),
+  ]);
+  const now = env.now().getTime();
+  const groups = new Map<string, MemoryFact[]>();
+  for (const f of facts) {
+    const key = `${f.clientRef ?? "*"}|${f.area}`;
+    groups.set(key, [...(groups.get(key) ?? []), f]);
+  }
+  const duplicates = likelyDuplicates(facts);
+  const noisy = noisyFacts(facts);
+  const stale = staleFacts(facts, now);
   const overCap = [...groups.entries()].filter(([, list]) => list.length > SELECTION.scopeActiveCap).map(([key, list]) => ({ scope: key, active: list.length }));
   const m = stats.feedback30d;
   const signal = feedbackSignal(stats.briefs30d.total, m.briefsWithFeedback);

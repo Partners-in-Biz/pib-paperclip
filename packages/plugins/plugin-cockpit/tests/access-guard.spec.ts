@@ -46,8 +46,12 @@ describe("Cockpit access guard (PAR-12700, PAR-12701)", () => {
     expect(Object.keys(COCKPIT_ACCESS_TABLE).filter((key) => key.startsWith("api:")).sort()).toEqual(routes);
   });
 
-  it("uses only the Cockpit's own catalog resources, scopes overview/paper page actions, and keeps owner-only work ADMIN_ONLY", () => {
-    const expectedScoped = new Set(["cockpit.load", "paper.load", "paper.month", "paper.save", "paper.reset", "paper.write-now", "paper.compile-now"]);
+  it("uses only the Cockpit's own catalog resources, scopes overview/paper page actions and the memory read tools, and keeps owner-only work ADMIN_ONLY", () => {
+    const expectedScoped = new Set([
+      "cockpit.load", "paper.load", "paper.month", "paper.save", "paper.reset", "paper.write-now", "paper.compile-now",
+      // PAR-20716: `runMemoryTool` limits these to the decision's companies.
+      "tool:memory-recall", "tool:memory-search", "tool:memory-review",
+    ]);
     for (const [key, entry] of Object.entries(COCKPIT_ACCESS_TABLE)) {
       if (typeof entry === "object" && "resource" in entry) {
         expect(entry.resource, key).toMatch(/^cockpit\.(dashboards|settings|paper)$/);

@@ -9,11 +9,16 @@
  * (the sprint's, or the playbook's / growth program's own link), and every one must be his; a client the call names
  * must be his too. A guessed id and another company's record get the same answer (`NOT_AMONG_YOUR_COMPANIES`).
  *
+ * Own work (PAR-20716): a record with no client, and a call that names own work (`client: "own"` / null, scope
+ * `own`), are his only when his grant holds the own-work marker (kit `OWN_WORK`, `ownCompaniesOf(check, { ownWork:
+ * true })`). A record that names a client with no CRM link (`client_name` set, `client_ref` null) is never own work.
+ * The page load still refuses own work (no own-work picker yet).
+ *
  * The rules per key are in `own-rules.ts`. `load` opens his first company by name when none is named and leaves out
  * the company's settings, hire and setup; `limitedTo` lists his companies for a picker. `sprint` leaves out the
  * company's project list. `call` checks the handler a `seo.call*` action carries, on its params.
  */
-import { NAME_YOUR_COMPANY, NOT_AMONG_YOUR_COMPANIES, formatClientParam, isOwnClient, parseScopeKey, textArrayParam, type ClientScope } from "@partnersinbiz/pib-plugin-kit";
+import { NAME_YOUR_COMPANY, NOT_AMONG_YOUR_COMPANIES, OWN_WORK, formatClientParam, isOwnClient, parseScopeKey, textArrayParam, type ClientScope } from "@partnersinbiz/pib-plugin-kit";
 import { NAMESPACE } from "./namespace.js";
 import { PAGE_ONLY_HANDLERS } from "./access-table.js";
 import { HANDLER_RULES, PAGE_RULES, type HandlerRule, type OwnRule } from "./own-rules.js";
@@ -30,9 +35,9 @@ export const OWN_SCOPE_RULES: Readonly<Record<string, OwnRule>> = Object.freeze(
  * Record id params and how each finds its client. A child hangs off its sprint, a playbook change off its playbook,
  * an experiment off its growth program. `prefix`: cancel-previews also takes the first characters of an id.
  */
-const SPRINT_CHILD = (table: string) => `SELECT x.id, s.client_kind, s.client_ref FROM ${NAMESPACE}.${table} x JOIN ${NAMESPACE}.sprints s ON s.id = x.sprint_id AND s.company_id = x.company_id WHERE x.company_id = $1`;
+const SPRINT_CHILD = (table: string) => `SELECT x.id, s.client_kind, s.client_ref, s.client_name FROM ${NAMESPACE}.${table} x JOIN ${NAMESPACE}.sprints s ON s.id = x.sprint_id AND s.company_id = x.company_id WHERE x.company_id = $1`;
 const LOOKUPS: ReadonlyArray<{ params: readonly string[]; sql: string; prefix?: boolean }> = [
-  { params: ["sprintId", "sprintIds"], sql: `SELECT id, client_kind, client_ref FROM ${NAMESPACE}.sprints x WHERE company_id = $1` },
+  { params: ["sprintId", "sprintIds"], sql: `SELECT id, client_kind, client_ref, client_name FROM ${NAMESPACE}.sprints x WHERE company_id = $1` },
   { params: ["taskId", "taskIds"], sql: SPRINT_CHILD("sprint_tasks") },
   { params: ["previewId", "previewIds"], sql: SPRINT_CHILD("previews"), prefix: true },
   { params: ["keywordId", "targetKeywordId"], sql: SPRINT_CHILD("keywords") },
@@ -40,15 +45,18 @@ const LOOKUPS: ReadonlyArray<{ params: readonly string[]; sql: string; prefix?: 
   { params: ["contentId", "linksToPillarIds"], sql: SPRINT_CHILD("content") },
   { params: ["findingId"], sql: SPRINT_CHILD("audits") },
   { params: ["optimizationId"], sql: SPRINT_CHILD("optimizations") },
-  { params: ["changeId"], sql: `SELECT x.id, p.client_kind, p.client_ref FROM ${NAMESPACE}.playbook_changes x JOIN ${NAMESPACE}.playbooks p ON p.id = x.playbook_id AND p.company_id = x.company_id WHERE x.company_id = $1` },
-  { params: ["experimentId"], sql: `SELECT x.id, g.client_kind, g.client_ref FROM ${NAMESPACE}.growth_experiments x JOIN ${NAMESPACE}.growth_programs g ON g.id = x.program_id AND g.company_id = x.company_id WHERE x.company_id = $1` },
+  { params: ["changeId"], sql: `SELECT x.id, p.client_kind, p.client_ref, p.client_name FROM ${NAMESPACE}.playbook_changes x JOIN ${NAMESPACE}.playbooks p ON p.id = x.playbook_id AND p.company_id = x.company_id WHERE x.company_id = $1` },
+  { params: ["experimentId"], sql: `SELECT x.id, g.client_kind, g.client_ref, g.client_name FROM ${NAMESPACE}.growth_experiments x JOIN ${NAMESPACE}.growth_programs g ON g.id = x.program_id AND g.company_id = x.company_id WHERE x.company_id = $1` },
 ];
 
 export type OwnScopeAnswer = { refused: string } | { params: Params; after?: (result: unknown) => unknown };
-type ClientRow = { id: string; client_kind: string | null; client_ref: string | null };
+type ClientRow = { id: string; client_kind: string | null; client_ref: string | null; client_name: string | null };
 
 const named = (v: unknown) => v !== undefined && v !== null && v !== "";
-const rowClient = (r: ClientRow): ClientScope => (r.client_ref ? { kind: r.client_kind === "contact" ? "contact" : "company", id: r.client_ref } : null);
+/** A legacy row names a client the CRM has no link for (rule PAR-10075): never own work, never his. */
+const LEGACY = Symbol("legacy client");
+const rowClient = (r: ClientRow): ClientScope | typeof LEGACY =>
+  r.client_ref ? { kind: r.client_kind === "contact" ? "contact" : "company", id: r.client_ref } : r.client_name?.trim() ? LEGACY : null;
 
 /** The ids a param sends: null when it is sent in a form no handler reads as an id (refused, never skipped). */
 function idsOf(value: unknown): string[] | null {
@@ -78,7 +86,10 @@ async function recordsAreHis(env: Env, companyId: string, own: ReadonlySet<strin
       const found = new Set(rows.map((r) => r.id));
       // Every id sent must be found (a prefix by one of its rows), and every row found must be his.
       if (!ids.every((id) => found.has(id) || (lookup.prefix && rows.some((r) => r.id.startsWith(id))))) return { ok: false, count };
-      for (const row of rows) if (!(await isOwnClient(env.ctx, NAMESPACE, companyId, own, rowClient(row)))) return { ok: false, count };
+      for (const row of rows) {
+        const client = rowClient(row);
+        if (client === LEGACY || !(await isOwnClient(env.ctx, NAMESPACE, companyId, own, client, { ownWork: true }))) return { ok: false, count };
+      }
     }
   }
   return { ok: true, count };
@@ -103,17 +114,37 @@ function namedClients(params: Params): ClientScope[] | undefined {
   return out;
 }
 
+/**
+ * For a call that names own work (a holder of the own-work marker): the own scope (`client_ref IS NULL`) also
+ * matches sprints that name a client with no CRM link. Those are never his, so they leave every `sprints` list.
+ */
+async function withoutLegacySprints(env: Env, companyId: string): Promise<(result: unknown) => unknown> {
+  const rows = await env.ctx.db.query<{ id: string }>(
+    `SELECT id FROM ${NAMESPACE}.sprints WHERE company_id = $1 AND client_ref IS NULL AND COALESCE(btrim(client_name), '') <> ''`,
+    [companyId],
+  );
+  const legacy = new Set(rows.map((r) => r.id));
+  const idOf = (s: unknown) => (s && typeof s === "object" ? ((s as { sprintId?: unknown; id?: unknown }).sprintId ?? (s as { id?: unknown }).id) : undefined);
+  return (result) => {
+    if (!result || typeof result !== "object" || !Array.isArray((result as { sprints?: unknown }).sprints)) return result;
+    const r = result as { sprints: unknown[] };
+    return { ...r, sprints: r.sprints.filter((s) => !legacy.has(String(idOf(s)))) };
+  };
+}
+
 /** Checks one handler's params: the client it names and every record it names are his, and it names enough. */
 async function limitHandler(env: Env, companyId: string, own: ReadonlySet<string>, rule: HandlerRule, params: Params): Promise<OwnScopeAnswer> {
   const clients = namedClients(params);
   if (!clients) return { refused: NOT_AMONG_YOUR_COMPANIES };
-  if (clients.includes(null) || params.client === "all") return { refused: NAME_YOUR_COMPANY };
-  for (const c of clients) if (!(await isOwnClient(env.ctx, NAMESPACE, companyId, own, c))) return { refused: NOT_AMONG_YOUR_COMPANIES };
+  // Own work is named only by a holder of the own-work marker (PAR-20716); "every client" never.
+  if ((clients.includes(null) && !own.has(OWN_WORK)) || params.client === "all") return { refused: NAME_YOUR_COMPANY };
+  for (const c of clients) if (!(await isOwnClient(env.ctx, NAMESPACE, companyId, own, c, { ownWork: true }))) return { refused: NOT_AMONG_YOUR_COMPANIES };
   const client = clients.length > 0;
   const records = await recordsAreHis(env, companyId, own, params);
   if (!records.ok) return { refused: NOT_AMONG_YOUR_COMPANIES };
   const enough = rule === "record" ? records.count > 0 : rule === "client" ? client : records.count > 0 || client;
-  return enough ? { params } : { refused: NAME_YOUR_COMPANY };
+  if (!enough) return { refused: NAME_YOUR_COMPANY };
+  return clients.includes(null) ? { params, after: await withoutLegacySprints(env, companyId) } : { params };
 }
 
 /** His companies in the CRM copy, by name. */
@@ -154,7 +185,7 @@ export async function limitToOwnClients(env: Env, companyId: string, own: Readon
       if (!handlerRule) return { refused: NOT_AMONG_YOUR_COMPANIES };
       const inner = params.params && typeof params.params === "object" && !Array.isArray(params.params) ? (params.params as Params) : {};
       const answer = await limitHandler(env, companyId, own, handlerRule, inner);
-      return "refused" in answer ? answer : { params: { ...params, params: answer.params } };
+      return "refused" in answer ? answer : { params: { ...params, params: answer.params }, ...(answer.after ? { after: answer.after } : {}) };
     }
     case "load": {
       // The page sends `client: null` when its address names no client (for anyone else, our own sites). For him
@@ -164,6 +195,7 @@ export async function limitToOwnClients(env: Env, companyId: string, own: Readon
       const clients = await ownCompanies(env, companyId, own);
       const asked = namedClients(loadParams);
       if (asked && asked.length > 0) {
+        if (asked.includes(null)) return { refused: NAME_YOUR_COMPANY };
         const answer = await limitHandler(env, companyId, own, "client", loadParams);
         if ("refused" in answer) return answer;
         const client = formatClientParam(asked[0]!);
