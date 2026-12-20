@@ -11,6 +11,10 @@
 //   POST /previews/:id/start         {profile: {...}} -> spawns the child (T2; see lifecycle/)
 //   POST /previews/:id/run-ended     the agent run ended; idle stop 10 min later
 //   POST /previews/:id/stop          verified kill, or `leaked` when the process cannot be verified
+//   POST /previews/:id/snapshot      {path?, width?, height?} -> {name, at, bytes} (T5; 15 s, one at a time)
+//   GET  /previews/:id/frames        -> {frames: [{name, at, bytes}]}, oldest first
+//   GET  /previews/:id/frames/:name  -> image/png
+//   POST /purge                      {issueId} -> {purged}: deletes the issue's frames (issue done/cancelled)
 
 import { ACTIVE_STATUSES } from "./registry.mjs";
 import { checkStart, readMemAvailable } from "./guards.mjs";
@@ -18,6 +22,7 @@ import { TOKEN_PARAM, mintToken } from "./token.mjs";
 import { previewIdFromHost } from "./proxy.mjs";
 import { CHILD_PORT_MIN, CHILD_PORT_MAX } from "./lifecycle/ports.mjs";
 import { LifecycleError } from "./lifecycle/index.mjs";
+import { SnapshotError } from "./snapshot/index.mjs";
 
 export { CHILD_PORT_MIN, CHILD_PORT_MAX };
 const MAX_BODY = 16 * 1024;
@@ -67,7 +72,7 @@ export function askAllows({ registry, hostSuffix }, domain) {
   }
 }
 
-export function createAdminHandler({ config, registry, keyring, log, lifecycle = null, readMem = readMemAvailable, bootTime, now = Date.now }) {
+export function createAdminHandler({ config, registry, keyring, log, lifecycle = null, snapshotter = null, readMem = readMemAvailable, bootTime, now = Date.now }) {
   const hostOf = (id) => `${id}.${config.hostSuffix}`;
 
   async function route(req, res, url) {
@@ -109,6 +114,23 @@ export function createAdminHandler({ config, registry, keyring, log, lifecycle =
       log({ event: "preview_registered", preview: preview.id, issueId: preview.issueId, newHost });
       return json(res, newHost ? 201 : 200, { id: preview.id, host: hostOf(preview.id), newHost });
     }
+    if (req.method === "POST" && url.pathname === "/purge") {
+      const body = await readJson(req);
+      if (typeof body.issueId !== "string" || !FIELD_RE.test(body.issueId)) return json(res, 400, { error: "invalid_field", field: "issueId" });
+      const preview = registry.byIssue(body.issueId);
+      const purged = preview && snapshotter ? snapshotter.purge(preview.id) : 0;
+      log({ event: "purge", issueId: body.issueId, preview: preview?.id ?? null, frames: purged });
+      return json(res, 200, { purged });
+    }
+    if (req.method === "GET" && parts[0] === "previews" && parts[2] === "frames" && (parts.length === 3 || parts.length === 4)) {
+      const preview = registry.get(parts[1]);
+      if (!preview || !snapshotter) return json(res, 404, { error: "not_found" });
+      if (parts.length === 3) return json(res, 200, { frames: snapshotter.frames.list(preview.id) });
+      const png = snapshotter.frames.read(preview.id, parts[3]);
+      if (!png) return json(res, 404, { error: "not_found" });
+      res.writeHead(200, { "content-type": "image/png", "content-length": png.length, "cache-control": "no-store" });
+      return res.end(png);
+    }
     if (req.method === "POST" && parts[0] === "previews" && parts.length === 3) {
       const preview = registry.get(parts[1]);
       if (!preview) return json(res, 404, { error: "not_found" });
@@ -130,6 +152,12 @@ export function createAdminHandler({ config, registry, keyring, log, lifecycle =
         }
         const started = await lifecycle.start(preview.id, body.profile);
         return json(res, 200, { id: started.id, status: started.status, upstreamPort: started.upstreamPort, isolation: started.mode });
+      }
+      if (parts[2] === "snapshot") {
+        if (!snapshotter) return json(res, 501, { error: "snapshot_disabled" });
+        const body = await readJson(req);
+        const frame = await snapshotter.snapshot(preview.id, { path: body.path, width: body.width, height: body.height });
+        return json(res, 200, frame);
       }
       if (parts[2] === "run-ended") {
         if (!lifecycle) return json(res, 501, { error: "lifecycle_disabled" });
@@ -168,6 +196,11 @@ export function createAdminHandler({ config, registry, keyring, log, lifecycle =
       if (url.pathname === "/ask") {
         res.writeHead(403, { "content-type": "text/plain" });
         return res.end("no");
+      }
+      if (err instanceof SnapshotError) {
+        log({ event: "snapshot_refused", path: url.pathname, code: err.code });
+        if (!res.headersSent) json(res, err.status, { error: err.code, message: err.message });
+        return;
       }
       if (err instanceof LifecycleError) {
         log({ event: "lifecycle_refused", path: url.pathname, code: err.code });

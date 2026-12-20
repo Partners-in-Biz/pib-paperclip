@@ -17,6 +17,8 @@ import { ID_RE } from "../registry.mjs";
 export const CGROUP_MOUNT = "/sys/fs/cgroup";
 export const LEAF_PREFIX = "preview-";
 const LEAF_RE = new RegExp(`^${LEAF_PREFIX}([0-9a-f]{32})$`);
+export const SNAPSHOT_LEAF = "snapshot";
+export const SNAPSHOT_LIMITS = Object.freeze({ memoryMax: 1024 ** 3, pidsMax: 256 });
 
 /** The real fs calls, in one object so tests can record their order on a fake root. */
 export const realFs = {
@@ -137,6 +139,43 @@ export class CgroupManager {
       if (err.code !== "ENOENT") this.log({ event: "cgroup_rmdir_failed", leaf: this.leafName(id), reason: err.code });
       return false;
     }
+  }
+
+  // The snapshot leaf (T5): one fixed `snapshot/` leaf that only ever holds the snapshot
+  // Chromium. listLeaves() never returns it, so preview reconcile leaves it alone.
+
+  snapshotProcsPath() {
+    return join(this.root, SNAPSHOT_LEAF, "cgroup.procs");
+  }
+
+  /** Pids in snapshot/, or null when it does not exist. */
+  snapshotPids() {
+    let text;
+    try {
+      text = this.fs.read(this.snapshotProcsPath());
+    } catch (err) {
+      if (err.code === "ENOENT") return null;
+      throw err;
+    }
+    return text.split(/\s+/).filter((s) => /^\d+$/.test(s)).map(Number);
+  }
+
+  /** Creates snapshot/ (or reuses it) and writes its limits. */
+  createSnapshotLeaf({ memoryMax = SNAPSHOT_LIMITS.memoryMax, pidsMax = SNAPSHOT_LIMITS.pidsMax } = {}) {
+    const dir = join(this.root, SNAPSHOT_LEAF);
+    try {
+      this.fs.mkdir(dir);
+    } catch (err) {
+      if (err.code !== "EEXIST") throw err;
+    }
+    this.fs.write(join(dir, "memory.max"), String(memoryMax));
+    this.fs.write(join(dir, "pids.max"), String(pidsMax));
+    return { dir, procs: this.snapshotProcsPath() };
+  }
+
+  /** Kills everything in snapshot/. Only the snapshot Chromium ever joins that leaf. */
+  killSnapshot() {
+    this.fs.write(join(this.root, SNAPSHOT_LEAF, "cgroup.kill"), "1");
   }
 
   /** Preview ids with a leaf under the root. */
