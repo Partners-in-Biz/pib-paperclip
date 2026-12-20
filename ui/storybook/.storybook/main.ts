@@ -36,7 +36,12 @@ const config: StorybookConfig = {
         "import.meta.env.VITE_PAPERCLIP_INSTANCE_URL": JSON.stringify(paperclipInstanceOrigin),
       },
       plugins: [tailwindcss(), storybookAgentAvatarAssets(), storybookButtonUsage()],
-      server: { proxy: { "/api/agent-avatars": { target: process.env.PAPERCLIP_STORYBOOK_API_URL ?? "http://localhost:3100", changeOrigin: true } } },
+      server: {
+        proxy: { "/api/agent-avatars": { target: process.env.PAPERCLIP_STORYBOOK_API_URL ?? "http://localhost:3100", changeOrigin: true } },
+        // Live Build View: behind the gateway the HMR socket must use the public port, not the
+        // child's. Only set when the profile asks; plain `pnpm storybook` is unchanged.
+        ...(process.env.PIB_LIVE_HMR_CLIENT_PORT ? { hmr: { clientPort: Number(process.env.PIB_LIVE_HMR_CLIENT_PORT) } } : {}),
+      },
       optimizeDeps: { include: ["motion/react", "react", "react-dom"] },
       resolve: {
         // Storybook's core and the react-vite builder each resolve their own

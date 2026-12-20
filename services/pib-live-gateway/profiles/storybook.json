@@ -1,0 +1,7 @@
+{
+  "name": "storybook",
+  "command": ["storybook", "dev", "-p", "$PORT", "-c", "storybook/.storybook", "--ci", "--no-open"],
+  "cwd": "/ABSOLUTE/PATH/TO/WORKTREE/ui",
+  "env": { "PIB_LIVE_HMR_CLIENT_PORT": "443", "STORYBOOK_DISABLE_TELEMETRY": "1" },
+  "nodeEnv": "development"
+}
