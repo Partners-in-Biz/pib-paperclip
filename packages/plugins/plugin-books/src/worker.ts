@@ -146,7 +146,9 @@ const optStrArr = (p: Record<string, unknown>, key: string): string[] | undefine
 
 /** The pen-name fields of an action or tool call: the routing keys are dropped, anything else unknown is refused later. */
 function penNameFields(p: Record<string, unknown>): Record<string, unknown> {
-  const { companyId: _companyId, penNameId: _penNameId, ...fields } = p;
+  // The SDK host adds `renderEnvironment` (null when the page sent none) to every action's params; the pen-name
+  // allowlist refuses unknown keys, so it must not reach it (PAR-21461).
+  const { companyId: _companyId, penNameId: _penNameId, renderEnvironment: _renderEnvironment, ...fields } = p;
   return fields;
 }
 
