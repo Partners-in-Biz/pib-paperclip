@@ -5,7 +5,8 @@
  * callers fall back to the keyword baseline, so a brief never fails.
  */
 import type { PluginContext } from "@paperclipai/plugin-sdk";
-import { decisionConfig, jevEvaluate, readConfig, SecretResolver, type DecisionClientConfig, type JevResponse } from "@partnersinbiz/pib-plugin-kit";
+import { decisionConfig, decisionSpend, jevEvaluate, readConfig, SecretResolver, type DecisionClientConfig, type JevResponse } from "@partnersinbiz/pib-plugin-kit";
+import { DECISIONS_GEMINI_CAPS } from "../decisions-caps.js";
 import { SELECTION, type JevBatch } from "./engine.js";
 
 const CACHE_MS = 5 * 60_000;
@@ -18,7 +19,7 @@ export async function memoryJevConfig(ctx: PluginContext, companyId: string): Pr
   let value: DecisionClientConfig | null = null;
   try {
     const config = await readConfig(ctx, companyId);
-    value = await decisionConfig(new SecretResolver(ctx, companyId, config), config);
+    value = await decisionConfig(new SecretResolver(ctx, companyId, config), config, decisionSpend(ctx, companyId, DECISIONS_GEMINI_CAPS));
   } catch (error) {
     ctx.logger.info("Memory: Jev settings could not be read; using the keyword baseline", { companyId, error: error instanceof Error ? error.message : String(error) });
   }

@@ -14,6 +14,7 @@ function fakeCtx(config: Record<string, unknown> = {}) {
         return { rowCount: 1 };
       }),
     },
+    state: { get: vi.fn(async () => null), set: vi.fn(async () => undefined), delete: vi.fn(async () => undefined) },
     logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
   } as unknown as PluginContext;
   return { ctx, executed };

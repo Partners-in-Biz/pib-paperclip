@@ -24,6 +24,7 @@ import {
   decide as kitDecide,
   decideMany,
   decisionConfig,
+  decisionSpend,
   readConfig,
   SecretResolver,
   type DecisionClientConfig,
@@ -32,6 +33,7 @@ import {
   type JevQuestions,
 } from "@partnersinbiz/pib-plugin-kit";
 import { cleanText } from "./adapters/normalize.js";
+import { DECISIONS_GEMINI_CAPS } from "./decisions-caps.js";
 import { filterCandidates, type FilterSummary } from "./filter.js";
 import type { Icp } from "./icps.js";
 import { NAMESPACE } from "./namespace.js";
@@ -199,7 +201,7 @@ export interface ScoreSummary {
 async function resolveConfig(ctx: PluginContext, companyId: string): Promise<DecisionClientConfig | null> {
   try {
     const config = await readConfig(ctx, companyId);
-    return await decisionConfig(new SecretResolver(ctx, companyId, config), config);
+    return await decisionConfig(new SecretResolver(ctx, companyId, config), config, decisionSpend(ctx, companyId, DECISIONS_GEMINI_CAPS));
   } catch (error) {
     ctx.logger.info("Prospecting scorer: settings could not be read", { error: error instanceof Error ? error.message.slice(0, 200) : "unknown" });
     return null;

@@ -1,6 +1,6 @@
 {
   "name": "@partnersinbiz/pib-plugin-kit",
-  "version": "0.49.0",
+  "version": "0.50.0",
   "private": true,
   "type": "module",
   "description": "Worker-side helpers shared by the Partners in Biz Paperclip plugins.",
@@ -24,7 +24,8 @@
     "./permissions": "./src/permissions.ts",
     "./handoff": "./src/handoff.ts",
     "./refusal": "./src/access/refusal.ts",
-    "./access-testing": "./src/access/testing.ts"
+    "./access-testing": "./src/access/testing.ts",
+    "./decisions-testing": "./src/decisions-testing.ts"
   },
   "scripts": {
     "test": "pnpm --filter @paperclipai/plugin-sdk ensure-build-deps && vitest run --config ./vitest.config.ts && vitest run --config ./vitest.contract.config.ts",

@@ -1,7 +1,7 @@
 /**
  * PAR-17829 plan rev 3, T2a: the Gemini Decisions cap inside `jevEvaluate`. Each test fails on the code before T2a.
  */
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { PluginContext } from "@paperclipai/plugin-sdk";
 import {
   GEMINI_DECISION_RATES,
@@ -9,6 +9,8 @@ import {
   decideBatch,
   decisionConfig,
   decisionMediaPart,
+  decisionSpend,
+  resetDecisionBudgetWarnings,
   estimateDecisionInputTokens,
   jevEvaluate,
   JevError,
@@ -76,6 +78,30 @@ describe("jevEvaluate spend cap", () => {
     expect(err.status).toBeNull();
     expect(err.retryable).toBe(false);
     expect(f.count()).toBe(0);
+  });
+
+  it("a gemini_budget refusal logs one warn line per UTC day per namespace", async () => {
+    resetDecisionBudgetWarnings();
+    const { state, map } = fakeState();
+    map.set(D(), 150_000);
+    map.set(D("2026-12-21"), 150_000);
+    const warn = vi.fn();
+    const f = scripted([() => new Response(okBody(), { status: 200 })]);
+    const config = configWith(state, { logger: { warn } });
+    for (let i = 0; i < 3; i += 1) await jevEvaluate(config, "hello", questions, { fetchImpl: f.fetchImpl, now: () => NOW }).catch(() => undefined);
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(warn.mock.calls[0]![1]).toMatchObject({ reason: "budget_day", namespace: NS, day: DAY });
+    await jevEvaluate(config, "hello", questions, { fetchImpl: f.fetchImpl, now: () => new Date("2026-12-21T01:00:00Z") }).catch(() => undefined);
+    expect(warn).toHaveBeenCalledTimes(2);
+    expect(f.count()).toBe(0);
+  });
+
+  it("decisionSpend wires the plugin's state, the decisions namespace and its logger", () => {
+    const { state } = fakeState();
+    const logger = { warn: vi.fn() };
+    const spend = decisionSpend({ ...state, logger } as unknown as PluginContext, "co-1", caps);
+    expect(spend).toMatchObject({ companyId: "co-1", caps, namespace: NS });
+    expect(spend.logger).toBe(logger);
   });
 
   it("503 then 200 holds the reserve twice minus the settle delta", async () => {
@@ -151,11 +177,6 @@ describe("jevEvaluate spend cap", () => {
     expect(f.count()).toBe(0);
   });
 
-  it("without spend the call is not counted (T2a keeps today's behaviour)", async () => {
-    const f = scripted([() => new Response(okBody(), { status: 200 })]);
-    const res = await jevEvaluate({ apiKey: "k" }, "hello", questions, { fetchImpl: f.fetchImpl });
-    expect(res.usage?.input_tokens).toBe(1_000);
-  });
 });
 
 describe("decideBatch on a budget error", () => {
@@ -179,7 +200,6 @@ describe("decisionConfig", () => {
     const { state } = fakeState();
     const spend = { state, companyId: "co-1", caps, namespace: NS };
     expect(await decisionConfig(resolver, {}, spend)).toEqual({ apiKey: "key", model: "gemini-decision-1", spend });
-    expect(await decisionConfig(resolver, {})).toEqual({ apiKey: "key", model: "gemini-decision-1" });
   });
 });
 

@@ -537,7 +537,7 @@ async function decideCategory(ctx: PluginContext, companyId: string, settings: B
   const decision = await decideExpense(
     ctx,
     companyId,
-    await jevFor(resolver, settings),
+    await jevFor(ctx, companyId, resolver, settings),
     expense.id,
     expenseState({ ...expense, senderVatRegistered: Boolean(String((settings.sender as Record<string, unknown> | undefined)?.vatNumber ?? "").trim()) }),
     categories,

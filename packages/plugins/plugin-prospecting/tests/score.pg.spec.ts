@@ -2,7 +2,9 @@
 import { randomUUID } from "node:crypto";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import type { ToolRunContext } from "@paperclipai/plugin-sdk";
-import { HANDOFF_EVENTS, PIB_PLUGINS, pluginEvent, decide as kitDecide, type DecisionResult, type JevAnswer } from "@partnersinbiz/pib-plugin-kit";
+import { HANDOFF_EVENTS, PIB_PLUGINS, pluginEvent, decide as kitDecide, decisionSpend, resetDecisionBudgetWarnings, type DecisionResult, type JevAnswer } from "@partnersinbiz/pib-plugin-kit";
+import { exhaustDecisionsDay } from "@partnersinbiz/pib-plugin-kit/decisions-testing";
+import { DECISIONS_GEMINI_CAPS } from "../src/decisions-caps.js";
 import { getIcp } from "../src/icps.js";
 import { candidateState, neutralise, scoreCandidates, ScoreError, type ScoreDeps } from "../src/score.js";
 import { registerSuppressionCopy } from "../src/suppressions.js";
@@ -12,7 +14,15 @@ import { embeddedAvailable, startPg, type PgHarness } from "./helpers/pg.js";
 const available = await embeddedAvailable();
 const NS = "plugin_prospecting_8ed884ee55";
 const CO = "co-1";
-const CONFIG = { apiKey: "test-key", model: "gemini-decision-1" };
+/** Test spend config: a no-op state and caps far above any test call (PAR-17829 T2b made `spend` required). */
+const TEST_SPEND = {
+  state: { state: { get: async () => null, set: async () => undefined, delete: async () => undefined } } as never,
+  companyId: "co-1",
+  caps: { monthCapMicroUsd: 1e12, dayCapMicroUsd: 1e12, companyShare: 1 },
+  namespace: "gemini-decisions-spend",
+};
+
+const CONFIG = { apiKey: "test-key", spend: TEST_SPEND, model: "gemini-decision-1" };
 let pg: PgHarness;
 let icpId = "";
 const run = (): ToolRunContext => ({ companyId: CO, agentId: "agent-1", runId: "run-1", projectId: "" }) as ToolRunContext;
@@ -181,6 +191,32 @@ describe.skipIf(!available)("scorer (S7)", () => {
     const empty = await runProspectingTool(pg.ctx, "create-icp", { name: "Empty" }, run());
     const emptyIcp = (await getIcp(pg.ctx, CO, (empty.data as { icp: { id: string } }).icp.id))!;
     await expect(scoreCandidates(pg.ctx, CO, emptyIcp, { config: CONFIG })).rejects.toThrow(/no positive or negative criteria/);
+  });
+});
+
+describe.skipIf(!available)("scorer Gemini Decisions cap", () => {
+  it("is USD 0.25 a month and USD 0.05 a day (not in the plan's table; the smallest cap, as Social, SEO, Campaigns and Billing)", () => {
+    expect(DECISIONS_GEMINI_CAPS).toEqual({ monthCapMicroUsd: 250_000, dayCapMicroUsd: 50_000, companyShare: 1 });
+  });
+
+  it("over the day cap: no request, the row stays new for the next run, and the refusal is logged once", async () => {
+    resetDecisionBudgetWarnings();
+    const warns: string[] = [];
+    (pg.ctx as unknown as { logger: { warn: (m: string) => void } }).logger.warn = (m: string) => void warns.push(m);
+    const id = await seed("cap@acme.test");
+    await exhaustDecisionsDay(pg.ctx.state, DECISIONS_GEMINI_CAPS);
+    let requests = 0;
+    const fetchImpl = (async () => {
+      requests += 1;
+      return new Response("{}", { status: 200 });
+    }) as unknown as typeof fetch;
+    const config = { apiKey: "k", model: "gemini-decision-1", spend: decisionSpend(pg.ctx, CO, DECISIONS_GEMINI_CAPS) };
+    for (let i = 0; i < 2; i += 1) {
+      expect(await scoreCandidates(pg.ctx, CO, await icp(), { config, decide: kitDecide, fetchImpl })).toMatchObject({ scored: 0, failed: 1 });
+    }
+    expect(requests).toBe(0);
+    expect((await row(id)).status).toBe("new");
+    expect(warns.filter((m) => m.includes("Gemini Decisions budget"))).toHaveLength(1);
   });
 });
 

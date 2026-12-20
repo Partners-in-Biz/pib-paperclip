@@ -4,7 +4,8 @@
  * Anthropic key for receipt reading, Jev, dunning and numbering.
  */
 import type { PluginContext } from "@paperclipai/plugin-sdk";
-import { decisionConfig, readConfig, SecretResolver, TAX_CODES, type DecisionClientConfig, type R2Config, type TaxCode } from "@partnersinbiz/pib-plugin-kit";
+import { decisionConfig, decisionSpend, readConfig, SecretResolver, TAX_CODES, type DecisionClientConfig, type R2Config, type TaxCode } from "@partnersinbiz/pib-plugin-kit";
+import { DECISIONS_GEMINI_CAPS } from "./decisions-caps.js";
 import type { PaymentSettings } from "./pay/settings.js";
 import { withPreferences } from "./preferences.js";
 
@@ -204,9 +205,9 @@ export async function anthropicConfig(resolver: SecretResolver, settings: Billin
   return { apiKey, model: str(settings.anthropic?.model) ?? RECEIPT_MODEL_DEFAULT };
 }
 
-export async function jevFor(resolver: SecretResolver, settings: BillingSettings): Promise<DecisionClientConfig | null> {
+export async function jevFor(ctx: PluginContext, companyId: string, resolver: SecretResolver, settings: BillingSettings): Promise<DecisionClientConfig | null> {
   try {
-    return await decisionConfig(resolver, settings as Record<string, unknown>);
+    return await decisionConfig(resolver, settings as Record<string, unknown>, decisionSpend(ctx, companyId, DECISIONS_GEMINI_CAPS));
   } catch {
     return null;
   }

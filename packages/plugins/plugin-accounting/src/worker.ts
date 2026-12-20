@@ -13,6 +13,7 @@ import {
   createAccessGuard,
   createSkillSyncer,
   decisionConfig,
+  decisionSpend,
   decisionStats,
   isModuleEnabled,
   LEDGER_EVENTS,
@@ -39,6 +40,7 @@ import {
   SETUP_STATUS_ROUTE,
   type AccessGuard,
 } from "@partnersinbiz/pib-plugin-kit";
+import { DECISIONS_GEMINI_CAPS } from "./decisions-caps.js";
 import { ACCOUNTING_ACCESS_TABLE } from "./access-table.js";
 import { cockpitSnapshot, publishCockpitThrottled, recordChainCheck } from "./service/cockpit.js";
 import { acceptMany, acceptOne, listBankLinesTool, requestedAccountCode } from "./service/compact.js";
@@ -161,7 +163,7 @@ const ACTIONS: Record<string, Handler> = {
     if (actor.kind === "user") await tryLinkBookkeeper(ctx, companyId, syncSkills);
     const settings = await readSettings(ctx, companyId);
     const chart = await loadChart(ctx, companyId);
-    const jev = await decisionConfig(new SecretResolver(ctx, companyId, settings.raw), settings.raw).catch(() => null);
+    const jev = await decisionConfig(new SecretResolver(ctx, companyId, settings.raw), settings.raw, decisionSpend(ctx, companyId, DECISIONS_GEMINI_CAPS)).catch(() => null);
     const r2 = await privateR2(ctx, companyId, settings.raw).catch(() => null);
     return {
       book,
