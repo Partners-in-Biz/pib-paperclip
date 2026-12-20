@@ -8,6 +8,7 @@ export const DEFAULTS = Object.freeze({
   hostSuffix: "live.partnersinbiz.online",
   frameAncestor: "https://paperclip.partnersinbiz.online",
   stateDir: "/var/lib/pib-live-gateway",
+  cgroupRoot: "auto",
 });
 
 export const MIN_KEY_LENGTH = 32;
@@ -29,6 +30,15 @@ function port(value, fallback, name) {
 function key(value, name) {
   if (value === undefined || value === "") return null;
   if (value.length < MIN_KEY_LENGTH) throw new ConfigError(`${name} must be at least ${MIN_KEY_LENGTH} characters`);
+  return value;
+}
+
+// "auto" (default): our own cgroup from /proc/self/cgroup (the unit has Delegate=yes).
+// "off": always prlimit+nice. Otherwise an absolute path (tests, odd layouts).
+function cgroupRoot(value) {
+  if (value === undefined || value === "" || value === "auto") return DEFAULTS.cgroupRoot;
+  if (value === "off") return "off";
+  if (!value.startsWith("/") || value.split("/").includes("..")) throw new ConfigError("LIVE_CGROUP_ROOT must be auto, off or an absolute path");
   return value;
 }
 
@@ -54,5 +64,6 @@ export function loadConfig(env = process.env) {
     hostSuffix,
     frameAncestor,
     stateDir: env.LIVE_STATE_DIR || DEFAULTS.stateDir,
+    cgroupRoot: cgroupRoot(env.LIVE_CGROUP_ROOT),
   };
 }

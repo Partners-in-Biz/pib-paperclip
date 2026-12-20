@@ -1,6 +1,6 @@
 # pib-live-gateway
 
-Live Build View gateway (PAR-21208, plan rev 5). Puts an agent's running preview on a private,
+Live Build View gateway (PAR-21208, plan rev 6). Puts an agent's running preview on a private,
 unguessable host so the task page can frame it. T1 (PAR-21269) is the core; lifecycle (T2),
 the live client (T4), Caddy/systemd install (T5), audit (T8) and the plugin side (T3) follow.
 
@@ -19,12 +19,14 @@ No dependencies: Node 22+ standard library only. Not a pnpm workspace member on 
 
 | Admin route | What |
 |---|---|
-| `GET /health` | `{ok, registry, active, bootTime}`; `ok:false` when the registry is missing or corrupt |
+| `GET /health` | `{ok, registry, active, leaked, isolation, bootTime}`; `ok:false` when the registry is missing or corrupt |
 | `GET /ask?domain=` | Caddy `on_demand_tls ask`: 200 only for an active preview host; anything else or any error: 403 |
 | `GET /previews` | registry entries |
 | `POST /previews` | `{issueId, companyId, profile, upstreamPort?}`; guards run first; 201 new host, 200 reused |
 | `POST /previews/:id/token` | `{userId}` -> `{token, url, expiresAt}` |
-| `POST /previews/:id/stop` | marks stopped (T2 kills the process group) |
+| `POST /previews/:id/start` | `{profile: {...}}` -> spawns the child (see Lifecycle); no profile: 400 `no_profile` |
+| `POST /previews/:id/run-ended` | the agent run ended; the preview stops 10 min later |
+| `POST /previews/:id/stop` | verified kill; 409 with `status: leaked` when the process cannot be verified |
 
 ## Token -> cookie
 
@@ -69,6 +71,60 @@ also denies all other egress.
 MemAvailable < 3 GB (or unreadable): refused. 3 active previews: the 4th is refused with a
 message. 10 new hosts per rolling week (Let's Encrypt): refused; reusing an issue's host is free.
 
+## Lifecycle (T2, `src/lifecycle/`, plan rev 6)
+
+**Profile.** Always sent in the start call (the plugin reads it from the owner-set company
+config); never read from the repo. Strict shape, unknown keys refused:
+
+    {"name": "storybook", "command": ["/usr/bin/node", "node_modules/.bin/storybook", "dev", "-p", "$PORT"],
+     "cwd": "/abs/worktree/ui", "env": {"STORYBOOK_DISABLE_TELEMETRY": "1"},
+     "nodeEnv": "development", "limits": {"memoryMax": 1610612736, "pidsMax": 256}}
+
+`command` is argv (no shell); `$PORT` is replaced. `name` must equal the name the preview was
+registered with. A profile with `egress` set is refused: previews have no outbound network.
+Prefer a real binary over a `#!/usr/bin/env` chain: the leader's cmdline must stay stable after
+start (300 ms), because stop compares it.
+
+**Env.** Built from scratch: `PATH`, `HOME` (from the gateway), `NODE_ENV`, `PORT`, plus the
+profile's `env`. Names that are reserved or look like credentials (`PAPERCLIP_*`, `LIVE_*`,
+`*TOKEN*`, `*SECRET*`, `*API_KEY*`, `NODE_OPTIONS`, `LD_*`, DB URLs ...) are refused.
+
+**Ports.** 41000-41899: not held by a registry entry, not reserved by a start in flight, and
+bindable on 127.0.0.1.
+
+**Isolation: delegated cgroup.** The unit has `Delegate=yes` (T5). At boot the gateway moves
+itself into `<unit cgroup>/gateway/`, then writes `+memory +pids` to the unit's
+`cgroup.subtree_control`. Each preview gets `preview-<id>/` with `memory.max` (default 1.5 GiB)
+and `pids.max` (default 256). The child is `/bin/sh -c 'echo $$ > <leaf>/cgroup.procs || exit 97;
+exec "$@"'`, so it joins the leaf before the profile command runs (exec keeps the pid; every
+grandchild starts in the leaf). If the cgroup cannot be set up at boot (read-only, controllers
+not delegated), the gateway logs `cgroup_fallback` and uses `prlimit --nofile --core=0` + `nice
+-n 10` instead (never `ulimit -v`/RLIMIT_AS, never RLIMIT_NPROC). Egress stays denied either
+way: `IPAddressDeny` is on the unit. `LIVE_CGROUP_ROOT=off` forces the fallback.
+
+**Stop = verified kill.** After start the gateway records the leader's pid, its `/proc/<pid>/stat`
+starttime and its cmdline. Stop reads them again first:
+
+| /proc says | cgroup mode | fallback |
+|---|---|---|
+| match (and the leader is in its leaf) | write `1` to the leaf's `cgroup.kill`, rmdir the leaf | SIGTERM to the process group, SIGKILL after 3 s if still a match |
+| gone | empty leaf: removed, `stopped`; processes left in the leaf: `leaked` | `stopped` |
+| mismatch, unreadable, missing leaf, leader not in leaf | `leaked`, alert hook, nothing killed | `leaked`, alert hook, nothing killed |
+
+A `leaked` preview is not served, counts toward the cap of 3, and cannot be re-registered until
+a person clears it. The alert hook is `opts.alert` (T8 wires the audit/notification); by default
+it logs `{event: "alert", kind: "preview_leaked" | "orphan_leaf"}`.
+
+**Boot reconcile.** Registry missing/corrupt: nothing is killed or changed; populated
+`preview-*` leaves are reported as `orphan_leaf`. Otherwise every entry with a pid is verified:
+match is adopted, gone becomes `exited`, anything else `leaked`. Empty leaves without a running
+entry are removed; populated ones are reported, never killed.
+
+**Auto stop.** A sweep every 30 s stops a preview 10 min after `run-ended`, or after 20 min
+without a viewer (the public listener refreshes `lastViewerAt`).
+
+Child output goes to `<LIVE_STATE_DIR>/logs/<id>.log` (0600, truncated on each start).
+
 ## Environment (EnvironmentFile, 0600)
 
 | Var | Default |
@@ -79,3 +135,4 @@ message. 10 new hosts per rolling week (Let's Encrypt): refused; reusing an issu
 | `LIVE_FRAME_ANCESTOR` | `https://paperclip.partnersinbiz.online` |
 | `LIVE_STATE_DIR` | `/var/lib/pib-live-gateway` |
 | `LIVE_PUBLIC_PORT` / `LIVE_ADMIN_PORT` | `41900` / `41901` |
+| `LIVE_CGROUP_ROOT` | `auto` (own cgroup from `/proc/self/cgroup`); `off` = prlimit+nice; or an absolute path |

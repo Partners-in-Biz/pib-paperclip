@@ -30,8 +30,13 @@ export function checkStart({ registry, issueId, readMem = readMemAvailable, now 
     return refuse("registry_unavailable", 503, `The preview registry is ${registry.status}; no new previews until it is fixed.`);
   }
   const existing = registry.byIssue(issueId);
+  if (existing?.status === "leaked") {
+    return refuse("preview_leaked", 409, "This task's last preview process could not be verified and may still run. A person must clear it first.");
+  }
   const active = registry.active();
   if (existing && active.some((p) => p.id === existing.id)) return { ok: true, existing: true };
+  // A leaked process may still hold memory, so it counts toward the cap (fail closed).
+  const held = active.length + registry.list().filter((p) => p.status === "leaked").length;
 
   let mem = null;
   try {
@@ -42,7 +47,7 @@ export function checkStart({ registry, issueId, readMem = readMemAvailable, now 
   if (!Number.isFinite(mem) || mem < MIN_MEM_AVAILABLE_BYTES) {
     return refuse("low_memory", 503, "The server has less than 3 GB of free memory; try again later.");
   }
-  if (active.length >= MAX_ACTIVE_PREVIEWS) {
+  if (held >= MAX_ACTIVE_PREVIEWS) {
     return refuse(
       "cap_reached",
       409,
