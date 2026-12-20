@@ -95,3 +95,15 @@ describe("overlay and avatars", () => {
     expect(html).toContain("Back to boards");
   });
 });
+
+describe("cursor chat bubble", () => {
+  it("renders say as literal text, never as HTML", () => {
+    const view = new RealtimeView();
+    const evil = "<img src=x onerror=alert(1)>";
+    view.applyPresence({ type: "presence.update", ...peer("c1", ada, { cursor: { x: 5, y: 5 }, say: evil }) });
+    const html = renderToStaticMarkup(<RealtimeOverlay c={controller(view)} />);
+    expect(html).toContain("&lt;img src=x onerror=alert(1)&gt;");
+    expect(html).not.toContain("<img");
+    expect(html).toContain("max-w-48");
+  });
+});

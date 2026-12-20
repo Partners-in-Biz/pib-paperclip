@@ -19,6 +19,8 @@ export interface LocalPresence {
   viewport: PresenceViewport | null;
   voice?: VoicePresenceState;
   recording?: boolean;
+  /** Cursor chat: at most 120 characters, drawn as text only. */
+  say?: string | null;
 }
 
 export interface PresencePeer extends LocalPresence {

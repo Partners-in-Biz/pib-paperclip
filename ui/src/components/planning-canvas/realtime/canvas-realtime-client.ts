@@ -51,6 +51,7 @@ export function presenceFrame(presence: LocalPresence) {
   const extras: Record<string, unknown> = {};
   if (presence.voice !== undefined) extras.voice = presence.voice;
   if (presence.recording !== undefined) extras.recording = presence.recording;
+  if (presence.say !== undefined) extras.say = presence.say;
   let frame = JSON.stringify({ type: "presence", cursor, selection, viewport, ...extras });
   while (frame.length > MAX_PRESENCE_BYTES && selection.length > 0) {
     selection = selection.slice(0, Math.floor(selection.length / 2));
