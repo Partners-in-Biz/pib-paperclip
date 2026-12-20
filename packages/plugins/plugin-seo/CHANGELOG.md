@@ -2,7 +2,7 @@
 
 ## 0.64.0
 
-- AI-visibility probes (`probe-ai-visibility`) write one finance event per Gemini or OpenAI response that reports usage (PAR-21592, plan PAR-21483 T4): biller `google`/`openai`, estimated USD from usage times the probe's rates (OpenAI tokens only, no web-search fee), `projectId` from the client's CRM project link else null, key `seo-probe:<probeRunId>:<engine>`, one fixed `occurredAt` per call. An error with no usage writes nothing; a failed write never fails the probe. New capability `finance.events.create`: stop-first deploy. Rollback: revert the PR; written rows stay and are correct receipts.
+- AI-visibility probes (`probe-ai-visibility`) write one finance event per Gemini or OpenAI response that reports usage (PAR-21592, plan PAR-21483 T4): biller `google`/`openai`, estimated USD from usage times the probe's rates (OpenAI tokens only, no web-search fee), `projectId` from the client's CRM project link else null, key `seo-probe:<probeRunId>:<engine>`, one fixed `occurredAt` per call. An error with no usage writes nothing; a failed write never fails the probe. Amounts under 0.0001 cent round to zero (`amountCents` has 4 decimals). New capability `finance.events.create`: stop-first deploy. Rollback: revert the PR; written rows stay and are correct receipts.
 
 ## 0.63.0
 

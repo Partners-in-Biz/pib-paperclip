@@ -309,7 +309,7 @@ describe("AI probe finance events (PAR-21592)", () => {
     const finance = { ctx: ctx as never, companyId: "c", probeRunId: "run2", projectId: null, occurredAt: "2026-12-20T08:00:00.000Z" };
     const spend = { ctx: ctx as never, companyId: "c" };
     await runVisibilityProbe(okOpenAi({ input_tokens: 10, output_tokens: 10 }), { ...base, provider: "openai", spend, finance });
-    expect((recordEvent.mock.calls[0]![0] as { projectId: unknown }).projectId).toBeNull();
+    expect((recordEvent.mock.calls[0]![0] as unknown as { projectId: unknown }).projectId).toBeNull();
     recordEvent.mockClear();
     await runVisibilityProbe(okOpenAi(), { ...base, provider: "openai", spend, finance });
     const failed = await runVisibilityProbe(async () => new Response("no", { status: 500 }), { ...base, provider: "openai", spend, finance });
