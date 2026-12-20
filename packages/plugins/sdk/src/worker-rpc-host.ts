@@ -880,6 +880,10 @@ export function startWorkerRpcHost(options: WorkerRpcHostOptions): WorkerRpcHost
           return callHost("issues.get", { issueId, companyId });
         },
 
+        async accessPeople(issueId: string, companyId: string) {
+          return callHost("issues.accessPeople", { issueId, companyId });
+        },
+
         async create(input) {
           return callHost("issues.create", {
             companyId: input.companyId,

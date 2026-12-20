@@ -293,6 +293,7 @@ export interface HostServices {
   issues: {
     list(params: WorkerToHostMethods["issues.list"][0]): Promise<WorkerToHostMethods["issues.list"][1]>;
     get(params: WorkerToHostMethods["issues.get"][0], context?: WorkerHostCallContext): Promise<WorkerToHostMethods["issues.get"][1]>;
+    accessPeople(params: WorkerToHostMethods["issues.accessPeople"][0], context?: WorkerHostCallContext): Promise<WorkerToHostMethods["issues.accessPeople"][1]>;
     create(params: WorkerToHostMethods["issues.create"][0], context?: WorkerHostCallContext): Promise<WorkerToHostMethods["issues.create"][1]>;
     update(params: WorkerToHostMethods["issues.update"][0], context?: WorkerHostCallContext): Promise<WorkerToHostMethods["issues.update"][1]>;
     getRelations(params: WorkerToHostMethods["issues.relations.get"][0]): Promise<WorkerToHostMethods["issues.relations.get"][1]>;
@@ -373,7 +374,7 @@ export interface HostServices {
   /** Provides authorization grant, policy, preview, and audit helpers. */
   authorization: {
     listGrants(params: WorkerToHostMethods["authorization.grants.list"][0]): Promise<WorkerToHostMethods["authorization.grants.list"][1]>;
-    setGrants(params: WorkerToHostMethods["authorization.grants.set"][0]): Promise<WorkerToHostMethods["authorization.grants.set"][1]>;
+    setGrants(params: WorkerToHostMethods["authorization.grants.set"][0], context?: WorkerHostCallContext): Promise<WorkerToHostMethods["authorization.grants.set"][1]>;
     policySummary(params: WorkerToHostMethods["authorization.policies.summary"][0]): Promise<WorkerToHostMethods["authorization.policies.summary"][1]>;
     getPolicy(params: WorkerToHostMethods["authorization.policies.get"][0]): Promise<WorkerToHostMethods["authorization.policies.get"][1]>;
     updatePolicy(params: WorkerToHostMethods["authorization.policies.update"][0]): Promise<WorkerToHostMethods["authorization.policies.update"][1]>;
@@ -530,6 +531,7 @@ const METHOD_CAPABILITY_MAP: Record<WorkerToHostMethodName, PluginCapability | n
   // Issues
   "issues.list": "issues.read",
   "issues.get": "issues.read",
+  "issues.accessPeople": "issues.read",
   "issues.create": "issues.create",
   "issues.update": "issues.update",
   "issues.relations.get": "issue.relations.read",
@@ -1032,6 +1034,9 @@ export function createHostClientHandlers(
     "issues.get": gated("issues.get", async (params, context) => {
       return services.issues.get(params, context);
     }),
+    "issues.accessPeople": gated("issues.accessPeople", async (params, context) => {
+      return services.issues.accessPeople(params, context);
+    }),
     "issues.create": gated("issues.create", async (params, context) => {
       return services.issues.create(params, context);
     }),
@@ -1208,8 +1213,8 @@ export function createHostClientHandlers(
     "authorization.grants.list": gated("authorization.grants.list", async (params) => {
       return services.authorization.listGrants(params);
     }),
-    "authorization.grants.set": gated("authorization.grants.set", async (params) => {
-      return services.authorization.setGrants(params);
+    "authorization.grants.set": gated("authorization.grants.set", async (params, context) => {
+      return services.authorization.setGrants(params, context);
     }),
     "authorization.policies.summary": gated("authorization.policies.summary", async (params) => {
       return services.authorization.policySummary(params);
