@@ -302,6 +302,11 @@ describe("planning canvas flows database support", () => {
       expect(stale.status, stale.text).toBe(409);
       expect(stale.body.details.code).toBe("flow_changed");
       expect(await runsOf(board.id)).toHaveLength(1);
+      // The re-read version (what the dialog reloads after the 409) runs the new steps.
+      const reread = await flowVersion(board.id);
+      const again = await run(session(EDITOR), board.id, { baseVersion: reread.version });
+      expect(again.status, again.text).toBe(201);
+      expect(await runsOf(board.id)).toHaveLength(2);
     });
 
     it("a repeated clientRequestId creates one issue and one wake", async () => {

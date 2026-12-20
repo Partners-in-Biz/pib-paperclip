@@ -143,6 +143,24 @@ describe("FlowNode (wave 3 / 6)", () => {
     m.done();
   });
 
+  it("reloads on the real flow_changed body, where the code is in details", async () => {
+    getBoard.mockResolvedValueOnce(boardWith(["Draft"], 2, "a1")).mockResolvedValueOnce(boardWith(["Draft", "Check"], 3, "a1"));
+    const body = { error: "The flow changed after you confirmed it; review the steps and run again", details: { code: "flow_changed", version: 3 } };
+    run.mockRejectedValueOnce(new ApiError(body.error, 409, body)).mockResolvedValueOnce({ runIssueId: "i1", runIdentifier: null, agentId: "a1", repeat: false });
+    const m = mount("edit", { steps: ["Draft"], agentId: "a1" });
+    act(() => button("Run flow")!.click());
+    await flush();
+    act(() => button("Confirm and run")!.click());
+    await flush();
+    expect(document.querySelector("[data-testid=flow-run-problem]")!.textContent).toContain("changed");
+    expect(document.querySelector("[data-testid=flow-run-steps]")!.textContent).toBe("DraftCheck");
+    act(() => button("Confirm and run")!.click());
+    await flush();
+    expect(run).toHaveBeenLastCalledWith("c1", "b1", "f1", { baseVersion: 3, clientRequestId: expect.any(String) });
+    expect(document.body.textContent).toContain("Started");
+    m.done();
+  });
+
   it("shows rate limit and switched-off as messages, and hides Run after off", async () => {
     getBoard.mockResolvedValue(boardWith(["Draft"], 2, "a1"));
     run.mockRejectedValueOnce(new ApiError("x", 429, { error: "canvas_flow_rate_limited" })).mockRejectedValueOnce(new ApiError("x", 403, { error: "canvas_flow_disabled" }));
