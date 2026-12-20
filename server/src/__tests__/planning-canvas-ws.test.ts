@@ -288,6 +288,31 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
   });
 
   describe("two clients", () => {
+    it("cursor chat: say is cut to 120, control characters stripped, shared with peers and never stored", async () => {
+      const board = await makeBoard({ scope: "company", memberAccess: "view" });
+      const owner = await join(Y, board.id, sessionHeaders(OWNER));
+      const member = await join(Y, board.id, sessionHeaders(MEMBER));
+      await owner.until(() => owner.of("presence.update").find((m) => (m.actor as { id: string }).id === MEMBER), "member join");
+      const revisionBefore = (await request(app).get(`/api/companies/${Y}/planning-canvases/${board.id}`).set(sessionHeaders(OWNER))).body;
+
+      member.send({ type: "presence", cursor: null, selection: [], viewport: null, say: `  hi\u0007\n${"x".repeat(200)}` });
+      const update = await owner.until(
+        () => owner.of("presence.update").find((m) => typeof m.say === "string"),
+        "say update",
+      );
+      expect(update.say).toBe(`hi${"x".repeat(118)}`);
+      expect((update.say as string).length).toBe(120);
+
+      member.send({ type: "presence", cursor: null, selection: [], viewport: null, say: "<img src=x onerror=alert(1)>" });
+      await owner.until(() => owner.of("presence.update").find((m) => m.say === "<img src=x onerror=alert(1)>"), "literal say");
+      member.send({ type: "presence", cursor: null, selection: [], viewport: null, say: null });
+      await owner.until(() => owner.of("presence.update").at(-1)?.say === undefined, "say cleared");
+
+      const after = (await request(app).get(`/api/companies/${Y}/planning-canvases/${board.id}`).set(sessionHeaders(OWNER))).body;
+      expect(after).toEqual(revisionBefore);
+      expect(JSON.stringify(after)).not.toContain("onerror");
+    });
+
     it("presence fans out to the other socket of the same board only; ops.applied reaches both after REST and agent ops", async () => {
       const board = await makeBoard({ scope: "company", memberAccess: "edit" });
       const elsewhere = await makeBoard({ scope: "company", memberAccess: "edit" });

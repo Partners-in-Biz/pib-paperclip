@@ -129,6 +129,18 @@ const voiceStateSchema = z.object({
   muted: z.boolean(),
   speaking: z.boolean(),
 });
+/** Cursor chat (PAR-21343): control characters out, trimmed, cut to 120. Empty is null. Memory only, never stored. */
+export const PLANNING_CANVAS_WS_SAY_MAX = 120;
+// eslint-disable-next-line no-control-regex
+const CONTROL_CHARS = /[\u0000-\u001f\u007f-\u009f\u2028\u2029]/g;
+const sayText = z
+  .string()
+  .max(PLANNING_CANVAS_WS_MAX_PAYLOAD)
+  .nullable()
+  .transform((value) => {
+    const text = (value ?? "").replace(CONTROL_CHARS, "").trim().slice(0, PLANNING_CANVAS_WS_SAY_MAX).trim();
+    return text.length > 0 ? text : null;
+  });
 const presenceMessageSchema = z.object({
   type: z.literal("presence"),
   cursor: z.object({ x: finite, y: finite }).nullable(),
@@ -136,6 +148,7 @@ const presenceMessageSchema = z.object({
   viewport: z.object({ x: finite, y: finite, zoom: finite, width: finite.optional(), height: finite.optional() }).nullable(),
   voice: voiceStateSchema.optional(),
   recording: z.boolean().optional(),
+  say: sayText.optional(),
 });
 const voiceSignalMessageSchema = z.object({
   type: z.literal("voice.signal"),
@@ -555,6 +568,7 @@ export function createPlanningCanvasHub(db: Db, opts: PlanningCanvasHubOptions =
       viewport: parsed.viewport,
       ...(parsed.voice !== undefined ? { voice: parsed.voice } : {}),
       ...(parsed.recording !== undefined ? { recording: parsed.recording } : {}),
+      ...(parsed.say ? { say: parsed.say } : {}),
     };
     for (const peer of readers(client.boardId, client)) send(peer, { type: "presence.update", ...presenceOf(client, peer) });
   }

@@ -16,6 +16,7 @@ import { RealtimeView } from "@/components/planning-canvas/realtime/realtime-vie
 import type { CanvasBoard } from "@/components/planning-canvas/state/useCanvasBoard";
 import type { CanvasData } from "@/components/planning-canvas/state/useCanvasData";
 import type { CanvasState } from "@/components/planning-canvas/state/useCanvasState";
+import { SAY_FADE_MS } from "@/components/planning-canvas/realtime/SayBubble";
 
 export function planningCanvasSocketPath(companyId: string, boardId: string) {
   return `/api/companies/${encodeURIComponent(companyId)}/planning-canvases/${encodeURIComponent(boardId)}/ws`;
@@ -156,6 +157,21 @@ export function useCanvasRealtime(ctx: CanvasData & CanvasState & CanvasBoard) {
     clientRef.current?.setPresence({ recording });
   }, []);
 
+  const sayTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  /** Cursor chat: show `text` beside the cursor; it clears 6 s after the last change. null clears now. */
+  const setSay = useCallback((text: string | null) => {
+    if (sayTimerRef.current) clearTimeout(sayTimerRef.current);
+    sayTimerRef.current = null;
+    clientRef.current?.setPresence({ say: text });
+    if (text) sayTimerRef.current = setTimeout(() => clientRef.current?.setPresence({ say: null }), SAY_FADE_MS);
+  }, []);
+  useEffect(
+    () => () => {
+      if (sayTimerRef.current) clearTimeout(sayTimerRef.current);
+    },
+    [],
+  );
+
   const revoked = revokedBoardId !== null && revokedBoardId === boardId;
   /** Leave the revoked board: drop it from the list and open another. */
   const leaveRevokedBoard = useCallback(() => {
@@ -180,6 +196,7 @@ export function useCanvasRealtime(ctx: CanvasData & CanvasState & CanvasBoard) {
     subscribeSignal,
     setVoicePresence,
     setRecordingPresence,
+    setSay,
   };
 }
 

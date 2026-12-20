@@ -2,6 +2,7 @@ import { useSyncExternalStore } from "react";
 import { Mic, MicOff, MousePointer2 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { peerColor } from "@/components/planning-canvas/realtime/realtime-view";
+import { SayBubble } from "@/components/planning-canvas/realtime/SayBubble";
 import type { CanvasController } from "@/components/planning-canvas/state/useCanvasController";
 
 /** Above every node: node z-indexes grow with each "bring to front". */
@@ -82,6 +83,7 @@ export function RealtimeOverlay({ c }: { c: CanvasController }) {
               ) : null}
               <span className="truncate">{labelFor(peer.actor)}</span>
             </span>
+            {peer.say ? <SayBubble text={peer.say} label={labelFor(peer.actor)} /> : null}
           </div>
         );
       })}

@@ -5,6 +5,7 @@ import { useCanvasCulling } from "@/components/planning-canvas/canvas/useCanvasC
 import { CanvasRefsContext, useCanvasRefs } from "@/components/planning-canvas/nodes/canvas-refs";
 import { CanvasRefContext } from "@/components/planning-canvas/nodes/canvas-context";
 import { NodesLayer } from "@/components/planning-canvas/nodes/NodeView";
+import { CursorChatInput } from "@/components/planning-canvas/realtime/CursorChatInput";
 import { RealtimeOverlay } from "@/components/planning-canvas/realtime/RealtimeOverlay";
 import { PartnerBoardView } from "@/components/planning-canvas/partner/PartnerBoardView";
 import { PanelSlot } from "@/components/planning-canvas/panels/panel-slots";
@@ -123,6 +124,7 @@ export function PlanningCanvas() {
               />
               <RealtimeOverlay c={c} />
             </div>
+            <CursorChatInput c={c} />
           </div>
 
           {/* Side columns. From md up this box is the anchor for the Chat button and zoom controls
