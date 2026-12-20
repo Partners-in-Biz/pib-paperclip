@@ -478,6 +478,18 @@ export interface AccessSettings {
   neverGrant: string[];
   /** Keep `access-check` and `access-request` callable by every seat whose tools grant names tools. */
   grantLookupTools: boolean;
+  /**
+   * PAR-17855: the owner or admin on record when the deciding seat applies a request itself under `enforce`. Unset,
+   * malformed or `local-board`: none, and `access-grant` refuses every agent run there as before.
+   */
+  operatorUserId: string | null;
+}
+
+/** A user id as core stores it: letters, digits, `_` and `-`; never the local board. */
+function operatorId(value: unknown): string | null {
+  if (typeof value !== "string") return null;
+  const id = value.trim();
+  return /^[A-Za-z0-9_-]{1,128}$/.test(id) && id !== "local-board" ? id : null;
 }
 
 /** Reads `access` from the Cockpit settings. Malformed values are dropped. */
@@ -485,5 +497,5 @@ export function parseAccessSettings(config: unknown, seatAgentId: string | null)
   const root = record(record(config)?.access) ?? {};
   const queue = typeof root.boardQueueIssue === "string" && /^[A-Za-z][A-Za-z0-9]{1,9}-\d{1,7}$/.test(root.boardQueueIssue.trim()) ? root.boardQueueIssue.trim().toUpperCase() : null;
   const neverList = Array.isArray(root.neverGrant) ? [...new Set(root.neverGrant.filter((v): v is string => typeof v === "string").map((v) => v.trim()).filter((v) => v.length >= 2 && v.length <= 80))].slice(0, 100) : [];
-  return { seatAgentId, boardQueueIssue: queue, neverGrant: neverList, grantLookupTools: root.grantLookupTools !== false };
+  return { seatAgentId, boardQueueIssue: queue, neverGrant: neverList, grantLookupTools: root.grantLookupTools !== false, operatorUserId: operatorId(root.operatorUserId) };
 }

@@ -16,7 +16,7 @@
  * itself once the secret shows on the seat.
  */
 import type { PluginApiRequestInput, PluginApiResponse, ToolResult, ToolRunContext } from "@paperclipai/plugin-sdk";
-import { createWorkIssue, toolFail, toolOk } from "@partnersinbiz/pib-plugin-kit";
+import { createWorkIssue, toolFail, toolOk, type AccessCheck } from "@partnersinbiz/pib-plugin-kit";
 import {
   ACCESS_TOOL_NAMES,
   INVENTORY_STALE_HOURS,
@@ -100,6 +100,18 @@ export async function readAccessSettings(env: Env, companyId: string): Promise<A
     env.ctx.logger.info("Access: settings could not be read", { companyId, error: message(error) });
     return parseAccessSettings(null, null);
   }
+}
+
+/**
+ * PAR-17855: the operator the guard names for an agent run on `access-grant`: the setting, only for the deciding
+ * seat. Reads the config on every call; a read that throws throws, so the guard refuses (unlike `readAccessSettings`).
+ */
+export async function accessOperatorFor(env: Env, companyId: string, agentId: string | null): Promise<string | null> {
+  const config = await env.ctx.config.get(companyId);
+  const rights = parseDecisionRights(config);
+  const settings = parseAccessSettings(config, rights.enabled ? rights.seats.access ?? rights.seats.other ?? null : null);
+  if (!agentId || !settings.seatAgentId || agentId !== settings.seatAgentId) return null;
+  return settings.operatorUserId;
 }
 
 interface Seat {
@@ -595,7 +607,31 @@ async function applyToolGrant(env: Env, companyId: string, seat: Seat, toolName:
   return { ok: true, changed: true };
 }
 
-export async function accessGrant(env: Env, run: Pick<ToolRunContext, "agentId" | "runId" | "companyId">, raw: unknown): Promise<ToolResult> {
+/**
+ * PAR-17855 (P3): who is behind the request and the task it was filed for. Under the operator each must be an active
+ * owner or admin, with no unproven agent write on either; a read that fails refuses. Returns the refusal, or null.
+ */
+async function nobodyLimitedBehind(env: Env, companyId: string, request: IssueLike, task: IssueLike | null): Promise<string | null> {
+  const ref = request.identifier ?? request.id;
+  if (!task) return `${ref} names no task it was filed for, so who is behind it cannot be checked.`;
+  try {
+    const people = new Set<string>();
+    for (const issue of [request, task]) {
+      const rows = await env.ctx.issues.accessPeople(issue.id, companyId);
+      if (!rows) return `Who is behind ${issue.identifier ?? issue.id} could not be read.`;
+      if (rows.unprovenWrite) return `${issue.identifier ?? issue.id} has an agent write core could not tie to a proven run (unproven), so who is behind it is not known.`;
+      for (const id of rows.userIds) people.add(id);
+    }
+    const members = await env.ctx.access.members.list({ companyId });
+    const isAdmin = (id: string) => members.some((m) => m.principalType === "user" && m.principalId === id && String(m.status) === "active" && (m.membershipRole === "owner" || m.membershipRole === "admin"));
+    const limited = [...people].filter((id) => id !== "local-board" && !isAdmin(id));
+    return limited.length ? `${limited.map((id) => `user ${id}`).join(", ")} on ${ref} or its task is not an owner or admin.` : null;
+  } catch (error) {
+    return `Who is behind ${ref} could not be read (${message(error)}).`;
+  }
+}
+
+export async function accessGrant(env: Env, run: Pick<ToolRunContext, "agentId" | "runId" | "companyId">, raw: unknown, check?: Pick<AccessCheck, "operatorUserId">): Promise<ToolResult> {
   const p = params(raw);
   const { ctx } = env;
   const companyId = run.companyId;
@@ -607,6 +643,11 @@ export async function accessGrant(env: Env, run: Pick<ToolRunContext, "agentId" 
   const reason = redactSecrets(str(p.reason, 300));
   if (decision !== "yes" && decision !== "no") return toolFail('decision must be "yes" or "no".') as ToolResult;
   if (!reason) return toolFail("Pass reason: one line on why (for a no, the one thing that would change it).") as ToolResult;
+  // PAR-17855: set only under `enforce` when the guard let this agent run through under the operator.
+  const operatorUserId = check?.operatorUserId ?? null;
+  if (operatorUserId && !str(p.requestIssueId, 80)) {
+    return toolFail(`As an agent, give access on the access request: pass requestIssueId (the issue access-request opened). Seat, kind, name and issueId without a request are for a person's own call.`) as ToolResult;
+  }
 
   let request: IssueLike | null = null;
   let parsed: ParsedRequest | null = null;
@@ -618,6 +659,10 @@ export async function accessGrant(env: Env, run: Pick<ToolRunContext, "agentId" 
     parsed = parseRequestOriginId(request.originId);
     if (!parsed) return toolFail(`${request.identifier ?? request.id} does not say what was asked for. Pass seat, kind, name and issueId instead.`) as ToolResult;
     task = request.parentId ? ((await ctx.issues.get(request.parentId, companyId).catch(() => null)) as IssueLike | null) : null;
+    if (operatorUserId) {
+      const stop = await nobodyLimitedBehind(env, companyId, request, task);
+      if (stop) return toolFail(`${stop} Nothing was changed. Pass ${request.identifier ?? request.id} to an owner: assign it to one with a one-line comment; do not apply it.`) as ToolResult;
+    }
   } else {
     if (!str(p.issueId, 80)) return toolFail("Pass requestIssueId (the access request), or seat, kind, name and issueId (the task the access is for).") as ToolResult;
     task = (await ctx.issues.get(str(p.issueId, 80), companyId).catch(() => null)) as IssueLike | null;
@@ -633,6 +678,8 @@ export async function accessGrant(env: Env, run: Pick<ToolRunContext, "agentId" 
 
   const taskRef = task ? task.identifier ?? task.id : null;
   const requestRef = request ? request.identifier ?? request.id : null;
+  // PAR-17855: the record names the operator, the deciding seat and the run. Not in the board queue's fixed-format line.
+  const why = operatorUserId ? `${reason} Operator on record: user ${operatorUserId}; applied by ${decider.name}, run ${run.runId}.` : reason;
   const say = async (issueId: string, body: string) =>
     ctx.issues.createComment(issueId, body, companyId, { authorAgentId: run.agentId }).catch((error) => ctx.logger.info("Access: a comment was not posted", { issueId, error: message(error) }));
   const close = async (note: string) => {
@@ -645,10 +692,10 @@ export async function accessGrant(env: Env, run: Pick<ToolRunContext, "agentId" 
 
   if (decision === "no") {
     const what = kind === "tool" ? `the tool ${name}` : "the stored secret";
-    await close(`DECISION (${DECISION_LABEL}): no, ${reason}`);
-    if (task) await say(task.id, `**Access not given** by ${decider.name}: ${seat.name} does not get ${what}. ${reason}`);
+    await close(`DECISION (${DECISION_LABEL}): no, ${why}`);
+    if (task) await say(task.id, `**Access not given** by ${decider.name}: ${seat.name} does not get ${what}. ${why}`);
     if (task && !request) await ctx.issues.requestWakeup(task.id, companyId, { reason: `Access decided: no.`, idempotencyKey: `access-no:${task.id}:${seat.id}:${name}`, actorRunId: run.runId, actorAgentId: run.agentId }).catch(() => undefined);
-    await log(`deny_${kind}`, "no", `${seat.name}: ${name}. ${reason}`);
+    await log(`deny_${kind}`, "no", `${seat.name}: ${name}. ${why}`);
     return toolOk(`Recorded: no. ${requestRef ? `${requestRef} is closed and the asker is woken.` : `${taskRef} has the answer.`}`, { decision: "no", seat: seat.name, kind, name }) as ToolResult;
   }
 
@@ -656,7 +703,7 @@ export async function accessGrant(env: Env, run: Pick<ToolRunContext, "agentId" 
   if (!want.ok) {
     // Already there (granted by hand, or attached since the request): the request is settled, not refused.
     if (/^Not needed:/.test(want.reason)) {
-      await close(`DECISION (${DECISION_LABEL}): yes, ${reason}\n\nNothing to change: ${want.reason.replace(/^Not needed: /, "")}`);
+      await close(`DECISION (${DECISION_LABEL}): yes, ${why}\n\nNothing to change: ${want.reason.replace(/^Not needed: /, "")}`);
       if (task) await say(task.id, `**Access is in place** for ${seat.name}: ${want.reason.replace(/^Not needed: /, "")}`);
       return toolOk(`Nothing to change: ${want.reason.replace(/^Not needed: /, "")}${requestRef ? ` ${requestRef} is closed.` : ""}`, { decision: "yes", changed: false, seat: seat.name, kind, name }) as ToolResult;
     }
@@ -674,11 +721,11 @@ export async function accessGrant(env: Env, run: Pick<ToolRunContext, "agentId" 
       const queue = world.settings.boardQueueIssue ? ` Put one line on ${world.settings.boardQueueIssue} for the board: "${seat.name} needs ${want.toolName} for ${taskRef ?? "its task"}".` : "";
       return toolFail(`${applied.reason}${queue}`) as ToolResult;
     }
-    const line = `ACCESS GRANTED: ${seat.name} may use \`${want.toolName}\` (named in its tools grant)${taskRef ? ` for ${taskRef}` : ""}. Decided by ${decider.name}: ${reason}`;
-    await close(`DECISION (${DECISION_LABEL}): yes, ${reason}\n\n${line}`);
+    const line = `ACCESS GRANTED: ${seat.name} may use \`${want.toolName}\` (named in its tools grant)${taskRef ? ` for ${taskRef}` : ""}. Decided by ${decider.name}: ${why}`;
+    await close(`DECISION (${DECISION_LABEL}): yes, ${why}\n\n${line}`);
     if (task) await say(task.id, `${line}\n\nCall it by its full name. It works from the seat's next run.`);
     if (task && !request) await ctx.issues.requestWakeup(task.id, companyId, { reason: `Access granted: ${want.toolName}.`, idempotencyKey: `access-yes:${task.id}:${seat.id}:${want.toolName}`, actorRunId: run.runId, actorAgentId: run.agentId }).catch(() => undefined);
-    await log("grant_tool", "granted", `${seat.name}: ${want.toolName}${taskRef ? ` for ${taskRef}` : ""}. ${reason}`);
+    await log("grant_tool", "granted", `${seat.name}: ${want.toolName}${taskRef ? ` for ${taskRef}` : ""}. ${why}`);
     return toolOk(`Granted. ${seat.name} may now use ${want.toolName}.${requestRef ? ` ${requestRef} is closed, which wakes the asker.` : ""} The line is on ${taskRef ?? requestRef}.`, { decision: "yes", changed: true, seat: seat.name, kind: "tool", name: want.toolName }) as ToolResult;
   }
 
@@ -702,22 +749,22 @@ export async function accessGrant(env: Env, run: Pick<ToolRunContext, "agentId" 
   }
   const waits = `The board attaches it from ${queueRef}; that is not a question for the owner. This closes by itself once "${want.secret.name}" shows on ${seat.name} as ${want.envName}.`;
   if (request) {
-    await say(request.id, `DECISION (${DECISION_LABEL}): yes, ${reason}\n\nACCESS APPROVED: ${seat.name} gets the stored secret "${want.secret.name}" as \`${want.envName}\`${taskRef ? ` for ${taskRef}` : ""}. ${waits}`);
+    await say(request.id, `DECISION (${DECISION_LABEL}): yes, ${why}\n\nACCESS APPROVED: ${seat.name} gets the stored secret "${want.secret.name}" as \`${want.envName}\`${taskRef ? ` for ${taskRef}` : ""}. ${waits}`);
     await ctx.issues.update(request.id, { status: "blocked", blockedByIssueIds: [queue.id] }, companyId).catch((error) => ctx.logger.info("Access: the request was not parked on the board queue", { issueId: request!.id, error: message(error) }));
   }
-  if (task) await say(task.id, `ACCESS APPROVED: ${seat.name} gets the stored secret "${want.secret.name}" as \`${want.envName}\`. Decided by ${decider.name}: ${reason}. ${waits}`);
-  await log("approve_secret", queuedAt ? "already_queued" : "queued", `${seat.name}: "${want.secret.name}" as ${want.envName}${taskRef ? ` for ${taskRef}` : ""}. ${reason}`);
+  if (task) await say(task.id, `ACCESS APPROVED: ${seat.name} gets the stored secret "${want.secret.name}" as \`${want.envName}\`. Decided by ${decider.name}: ${why}. ${waits}`);
+  await log("approve_secret", queuedAt ? "already_queued" : "queued", `${seat.name}: "${want.secret.name}" as ${want.envName}${taskRef ? ` for ${taskRef}` : ""}. ${why}`);
   return toolOk(
     `Approved. ${queuedAt ? `The line was already on ${queueRef} (since ${clock(queuedAt)}).` : `One line is on ${queueRef} for the board to attach "${want.secret.name}" to ${seat.name} as ${want.envName}.`} ${requestRef ? `${requestRef} waits on ${queueRef} and closes by itself when it is attached.` : ""} Nothing more for you to do.`,
     { decision: "yes", queued: !queuedAt, boardQueue: queueRef, seat: seat.name, kind: "secret", name: want.secret.name, envName: want.envName },
   ) as ToolResult;
 }
 
-export async function runAccessTool(env: Env, name: string, raw: unknown, run: ToolRunContext): Promise<ToolResult> {
+export async function runAccessTool(env: Env, name: string, raw: unknown, run: ToolRunContext, check?: Pick<AccessCheck, "operatorUserId">): Promise<ToolResult> {
   try {
     if (name === ACCESS_TOOL_NAMES.check) return await accessCheck(env, run, raw);
     if (name === ACCESS_TOOL_NAMES.request) return await accessRequest(env, run, raw);
-    if (name === ACCESS_TOOL_NAMES.grant) return await accessGrant(env, run, raw);
+    if (name === ACCESS_TOOL_NAMES.grant) return await accessGrant(env, run, raw, check);
     return toolFail(`Unknown tool ${name}`) as ToolResult;
   } catch (error) {
     env.ctx.logger.info("Access tool failed", { name, error: message(error) });

@@ -36,7 +36,7 @@ import { nightlyAcceptance, onPluginVersion, requestAcceptanceNow } from "./acce
 import { ACCEPTANCE_TOOL_SET, runAcceptanceTool } from "./acceptance-tools.js";
 import { EVAL_TOOL_SET, runEvalTool } from "./eval-tools.js";
 import { buildSkillPolicy, isReflectionCoach } from "./skill-policy.js";
-import { ACCESS_TOOL_SET, handleAccessInventory, runAccessTool } from "./access.js";
+import { ACCESS_TOOL_SET, accessOperatorFor, handleAccessInventory, runAccessTool } from "./access.js";
 import { AGENT_TOOL_NAMES, runAgentTool } from "./agent-tools.js";
 import { REVIEW_FINDING_TOOL_SET, runReviewFindingTool } from "./review-findings.js";
 import { HARNESS_TOOL_SET, runHarnessTool } from "./harness-audit.js";
@@ -225,6 +225,8 @@ export function registerCockpit(ctx: PluginContext, env: Env = createEnv(ctx)): 
     pluginKey: PLUGIN_KEY,
     table: COCKPIT_ACCESS_TABLE,
     linkedCompanies: (companyId, userId) => listManagedCrmCompanyIds(ctx, NAMESPACE, companyId, userId),
+    // PAR-17855: the deciding seat may apply an access request under the operator in `access.operatorUserId`.
+    accessOperator: async (companyId, caller) => (caller.type === "agent" ? accessOperatorFor(env, companyId, caller.agentId) : null),
   });
   GUARDS.set(ctx, guard);
   for (const { routeKey } of manifest.apiRoutes ?? []) guard.apiRoute(routeKey, (input) => handleApiRoute(env, input));
@@ -803,7 +805,7 @@ export function registerCockpit(ctx: PluginContext, env: Env = createEnv(ctx)): 
       const result = MEMORY_TOOL_NAMES.has(tool.name)
         ? await runMemoryTool(env, tool.name, params, run, check)
         : ACCESS_TOOL_SET.has(tool.name)
-          ? await runAccessTool(env, tool.name, params, run)
+          ? await runAccessTool(env, tool.name, params, run, check)
         : PAPER_TOOL_NAME_SET.has(tool.name)
           ? await runPaperTool(env, tool.name, params, run)
         : AGENT_TOOL_NAMES.has(tool.name)

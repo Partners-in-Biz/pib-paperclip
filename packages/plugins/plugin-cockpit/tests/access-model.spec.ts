@@ -230,7 +230,7 @@ describe("inventory and settings", () => {
     expect(parseRequestOriginId("cockpit:decision:x")).toBeNull();
   });
   it("reads the settings and drops what is malformed", () => {
-    expect(parseAccessSettings({ access: { boardQueueIssue: " par-9356 ", neverGrant: ["peet", "", 4, "peet"], grantLookupTools: false } }, DEV)).toEqual({ seatAgentId: DEV, boardQueueIssue: "PAR-9356", neverGrant: ["peet"], grantLookupTools: false });
-    expect(parseAccessSettings({ access: { boardQueueIssue: "the board issue" } }, null)).toEqual({ seatAgentId: null, boardQueueIssue: null, neverGrant: [], grantLookupTools: true });
+    expect(parseAccessSettings({ access: { boardQueueIssue: " par-9356 ", neverGrant: ["peet", "", 4, "peet"], grantLookupTools: false } }, DEV)).toEqual({ seatAgentId: DEV, boardQueueIssue: "PAR-9356", neverGrant: ["peet"], grantLookupTools: false, operatorUserId: null });
+    expect(parseAccessSettings({ access: { boardQueueIssue: "the board issue" } }, null)).toEqual({ seatAgentId: null, boardQueueIssue: null, neverGrant: [], grantLookupTools: true, operatorUserId: null });
   });
 });

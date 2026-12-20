@@ -399,7 +399,7 @@ export function createAccessGuard(ctx: PluginContext, options: AccessGuardOption
    * real row; the operator named, not the local board, and an active owner or admin. A read that throws refuses
    * (the caller's `try`).
    */
-  async function operatorVerdict(companyId: string, key: string, entry: AccessTableEntry, caller: AccessCaller, mode: AccessMode, source: SwitchSource): Promise<Verdict> {
+  async function operatorVerdict(companyId: string, key: string, entry: AccessTableEntry | undefined, caller: AccessCaller, mode: AccessMode, source: SwitchSource): Promise<Verdict> {
     const host = caller.onBehalfOf;
     if (host?.kind !== "person" && host?.kind !== "agent_service") return { ok: false, reason: NO_CLASS, userId: null };
     if (host.kind === "agent_service" && !OPERATOR_ORIGINS.includes(host.origin ?? "")) return { ok: false, reason: OPERATOR_ORIGIN, userId: null };
