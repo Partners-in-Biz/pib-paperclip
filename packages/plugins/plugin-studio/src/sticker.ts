@@ -8,6 +8,7 @@
  *  - The prompt path lives in generation.ts (`store`): the provider result is stored, then cut out by `runtime.matte`.
  */
 import { createHash } from "node:crypto";
+import { readFileSync, statSync } from "node:fs";
 import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { PluginContext } from "@paperclipai/plugin-sdk";
@@ -17,7 +18,8 @@ import { StudioConfig } from "./config.js";
 import { num } from "./db.js";
 import { StudioError } from "./errors.js";
 import { assertOpenToPerson } from "./scope.js";
-import { externalModelPath, U2NETP } from "./ml/external-models.js";
+import { externalModelDir, externalModelPath, modelDirProblem, U2NETP } from "./ml/external-models.js";
+import { fakeProviderOn } from "./provider.js";
 import { startRunner, type StartRunnerOptions } from "./ml/slots.js";
 import { assertOwnKey, extFor, getObject, sniffMime } from "./storage.js";
 import { failureFromRun } from "./video-edit/matte-jobs.js";
@@ -30,6 +32,42 @@ export const STICKER_PROMPT_SUFFIX = "die-cut sticker, plain background";
 export const MAX_STICKER_INPUT_BYTES = 10 * 1024 * 1024;
 export const STICKER_TIMEOUT_SEC = 180;
 const INPUT_MIMES = new Set(["image/png", "image/jpeg", "image/webp"]);
+
+export const STICKERS_NOT_SET_UP = "Stickers aren't set up on this server yet (the cut-out model file is missing). Nothing was started; ask support to install it.";
+
+const checked = new Map<string, { size: number; mtimeMs: number; ok: boolean }>();
+/** u2netp sits in the models folder with its pinned size and SHA-256 (placed per host by `fetch-model.mjs u2netp`). The fake provider mode (tests) counts as ready. */
+export function stickerModelReady(dir: string = externalModelDir()): boolean {
+  if (fakeProviderOn()) return true;
+  if (modelDirProblem(dir)) return false;
+  const file = `${dir.replace(/\/+$/, "")}/${U2NETP.file}`;
+  try {
+    const st = statSync(file);
+    const seen = checked.get(file);
+    if (seen && seen.size === st.size && seen.mtimeMs === st.mtimeMs) return seen.ok;
+    const ok = st.size === U2NETP.bytes && createHash("sha256").update(readFileSync(file)).digest("hex") === U2NETP.sha256;
+    checked.set(file, { size: st.size, mtimeMs: st.mtimeMs, ok });
+    return ok;
+  } catch {
+    return false;
+  }
+}
+
+/** Before any price, reserve or provider call: a sticker with no model would spend credits and end with nothing. */
+export function assertStickersReady(): void {
+  if (!stickerModelReady()) throw new StudioError(STICKERS_NOT_SET_UP, "not_configured");
+}
+
+/** Codes a retry can't fix for this picture: the store step stops retrying and keeps the original. */
+export const PERMANENT_STICKER_CODES: ReadonlySet<string> = new Set(["too_large", "unsupported_type", "model_missing", "bad_input", "rlimit", "not_configured"]);
+
+const MESSAGES: Record<string, string> = {
+  timeout: "The cut-out took too long. Try a smaller picture.",
+  rlimit: "This picture is too large to cut out. Try a smaller one.",
+  cancelled: "The cut-out was stopped.",
+  model_missing: "The cut-out model is missing or damaged on this server.",
+  bad_input: "Studio could not read this picture.",
+};
 
 export interface StickerDeps {
   startRunner?: (args: string[], opts: StartRunnerOptions) => Promise<RunHandle>;
@@ -55,7 +93,7 @@ export async function matteSticker(bytes: Uint8Array, id: string, deps: StickerD
     await writeFile(input, bytes);
     const handle = await run(["matte-still", "--model", model, "--in", input, "--out", out], { cwd: dir, timeoutSec: STICKER_TIMEOUT_SEC, killAfterSec: 10, captureStdout: true });
     const failure = failureFromRun(await handle.done);
-    if (failure) throw new StudioError(failure.message, failure.code);
+    if (failure) throw new StudioError(MESSAGES[failure.code] ?? "The cut-out failed. Try again.", failure.code);
     const png = new Uint8Array(await readFile(out));
     if (!pngHasAlpha(png)) throw new StudioError("The cut-out came back without a see-through background.", "runner_failed");
     return png;
@@ -81,6 +119,7 @@ export async function stickerFromAsset(
   const row = await getAssetRow(ctx, companyId, assetId);
   const scope = scopeOfRow(row);
   assertOpenToPerson(scope, actor.restriction);
+  if (row.status === "archived" || row.kind !== "image") throw new StudioError("Make stickers from a picture in the library.", "bad_asset");
   if (!INPUT_MIMES.has(row.mime)) throw new StudioError("Make stickers from a PNG, JPEG or WebP picture.", "unsupported_type");
   if (num(row.bytes) > MAX_STICKER_INPUT_BYTES) throw new StudioError(`Stickers are made from pictures up to ${MAX_STICKER_INPUT_BYTES / 1024 / 1024} MB.`, "too_large");
   assertOwnKey(companyId, row.r2_key);

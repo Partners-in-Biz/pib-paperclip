@@ -4,7 +4,11 @@
  * clicks at 19 of 20 let exactly one through; the agent path (a run on a board chat thread) counts; the switch and a
  * throwing settings read refuse; the ledger names the board's client or own work; inputs are copied at the click.
  */
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { StudioError } from "../src/errors.js";
 import type { PluginContext, ToolRunContext } from "@paperclipai/plugin-sdk";
 import { rememberClientProjects } from "@partnersinbiz/pib-plugin-kit";
 import { boardGenerationFor, boardMarkForRun, boardUsedToday, type BoardMark } from "../src/board-generation.js";
@@ -19,6 +23,9 @@ const PNG = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
 const available = await embeddedAvailable();
 let pg: Pg;
 
+afterAll(() => {
+  delete process.env.PIB_STUDIO_FAKE_PROVIDER;
+});
 beforeAll(async () => {
   if (available) pg = await startPg();
 }, 120_000);
@@ -79,6 +86,7 @@ describe.skipIf(!available)("generate on a board card (PAR-14281)", () => {
   let runtime: Runtime;
 
   beforeEach(async () => {
+    process.env.PIB_STUDIO_FAKE_PROVIDER = "1";
     await pg.reset();
     resetQueueStateForTests();
     settings = { value: { generate: true } };
@@ -181,6 +189,52 @@ describe.skipIf(!available)("generate on a board card (PAR-14281)", () => {
       expect((await pg.client.query(`SELECT status, asset_id FROM ${T("generations")}`)).rows).toEqual([{ status: "succeeded", asset_id: id }]);
       expect((await ledger()).map((r) => r.kind)).toEqual(["reserve"]);
       expect(puts.length).toBe(2);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("a sticker with no cut-out model is refused before any reserve, row or provider call", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "no-models-"));
+    process.env.PIB_STUDIO_MODELS_DIR = dir;
+    delete process.env.PIB_STUDIO_FAKE_PROVIDER;
+    try {
+      await expect(click("user-1", null, { sticker: true })).rejects.toMatchObject({ code: "not_configured" });
+      await expect(estimateGeneration(ctx, CO, { model: MODEL, prompt: "x", sticker: true }, { userId: "user-1" }, runtime)).rejects.toMatchObject({ code: "not_configured" });
+      expect(await ledger()).toEqual([]);
+      expect((await pg.client.query(`SELECT count(*)::int AS n FROM ${T("generations")}`)).rows[0]).toEqual({ n: 0 });
+      expect(provider.estimates + provider.submits).toBe(0);
+    } finally {
+      delete process.env.PIB_STUDIO_MODELS_DIR;
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("a cut-out that fails for good keeps the provider's picture visible and does not retry; a transient one retries", async () => {
+    vi.stubGlobal("fetch", vi.fn(async (_u: string, init?: { method?: string }) => (init?.method === "PUT" ? new Response(null, { status: 200 }) : new Response(null, { status: 404 }))));
+    try {
+      const JPG = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 0, 16, 0x4a, 0x46, 0x49, 0x46, 0, 1, 1, 0, 0, 1, 0, 1, 0, 0]);
+      const matte = vi.fn(async () => {
+        throw new StudioError("Too big.", "too_large");
+      });
+      runtime = { ...runtime, matte, download: async () => JPG };
+      const out = await click("user-1", null, { sticker: true });
+      await processQueue(ctx, runtime);
+      await processQueue(ctx, runtime);
+      const id = out.generationIds[0]!;
+      expect(matte).toHaveBeenCalledTimes(1);
+      expect((await pg.client.query(`SELECT status, asset_id, error_code, attempts FROM ${T("generations")}`)).rows).toEqual([{ status: "succeeded", asset_id: id, error_code: "sticker_cutout_failed", attempts: 0 }]);
+      expect((await pg.client.query(`SELECT id, status, tags FROM ${T("assets")}`)).rows).toEqual([{ id, status: "draft", tags: [] }]);
+
+      // A transient failure (no code) is retried by the existing store loop and leaves no asset behind.
+      await pg.reset();
+      await setCap(ctx, CO, "company", 100, "owner-1");
+      runtime = { ...runtime, matte: vi.fn(async () => { throw new Error("runner hiccup"); }) };
+      await click("user-1", null, { sticker: true });
+      await processQueue(ctx, runtime);
+      await processQueue(ctx, runtime);
+      expect((await pg.client.query(`SELECT status, attempts FROM ${T("generations")}`)).rows[0]).toMatchObject({ status: "storing" });
+      expect((await pg.client.query(`SELECT count(*)::int AS n FROM ${T("assets")}`)).rows[0]).toEqual({ n: 0 });
     } finally {
       vi.unstubAllGlobals();
     }
