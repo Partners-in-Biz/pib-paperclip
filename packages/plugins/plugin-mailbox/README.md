@@ -64,6 +64,12 @@ Listens to `plugin.<sender>.mail.send.requested` for every kit `MAIL_SENDERS` pl
 - A retry first looks the message up by its Message-ID, so an attempt Gmail accepted is not sent twice.
 - Over the rate, Gmail down or the account needs reconnecting: nothing is stored and the sender's outbox retries. No connected account, a bad address, an expired attachment link or a message Gmail refuses: `failed` with `permanent: true`. The Sent tab retries by hand.
 
+## 0.17.0: mail text is removed after 30 days (PAR-20329 T2)
+
+- A daily step in the hourly housekeeping blanks Google-derived text of mail older than 30 days (body, snippet, triage, category, scores, attachment list; the stored draft of settled sends) and deletes old message decisions. Ids, addresses, subject, labels, dates, client refs and send records stay.
+- Reply-needed issue text older than 30 days loses its quoted snippet ("Mail text removed after 30 days..."); new issues and follow-up comments never quote it.
+- Setting `retention.dryRun` is on by default: the step only logs what it would change. It writes only when the company's settings say `retention.dryRun: false`.
+
 ## 0.16.0: an agent's send-draft refuses cold contacts (PAR-20842, W1-28)
 
 - `send-draft` by an agent is refused when any recipient is a CRM contact tagged `outbound:*`, whatever the draft's purpose (D9: drafts only for cold mail). It fails closed when the CRM check fails. A person's send from the Mailbox drafts is unchanged.
