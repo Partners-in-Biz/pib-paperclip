@@ -18,7 +18,7 @@ const TABLE: AccessTable = {
 const ADS_VIEW = { allow: ["ads.work:view"], scopeOverrides: { ads: "all" } };
 
 /** A plugin context with the switch row, members, grants and runs; every core read is counted. */
-function fake(mode: "off" | "report" | "enforce" | null) {
+function fake(mode: "off" | "report" | "enforce" | null, pluginKey: string = PLUGIN) {
   const state = new Map<string, unknown>();
   if (mode) state.set("company", { mode, rev: 1, userIds: [], receivedAt: new Date().toISOString() });
   const members: Array<{ principalType: string; principalId: string; status: string; membershipRole: string }> = [];
@@ -45,7 +45,7 @@ function fake(mode: "off" | "report" | "enforce" | null) {
     logger: { info: () => undefined },
   } as unknown as PluginContext;
   const seen: AccessCheck[] = [];
-  const guard = createAccessGuard(ctx, { pluginKey: PLUGIN, table: TABLE });
+  const guard = createAccessGuard(ctx, { pluginKey, table: TABLE });
   guard.apiRoute("report", async (_i, check) => (seen.push(check), { status: 200, body: { route: "report" } }));
   const fallback = async (input: PluginApiRequestInput): Promise<PluginApiResponse> => ({ status: 200, body: { fallback: input.routeKey } });
   return {
@@ -205,6 +205,26 @@ describe("access.me", () => {
     expect(await f.me({ type: "user", userId: "bare" })).toEqual({ mode: "enforce", open: false, permissions: [] });
     expect(await f.me({ type: "user", userId: "crm" })).toEqual({ mode: "enforce", open: false, permissions: [] });
     expect(await f.me({ type: "user", userId: "stranger" })).toEqual({ mode: "enforce", open: false, permissions: [] });
+  });
+
+  it("enforce, plugin with no areas (Live, PAR-21448): owner, admin and any active member open; a non-member closed", async () => {
+    expect(PLUGIN_AREAS["partnersinbiz.live"]).toEqual([]);
+    const f = fake("enforce", "partnersinbiz.live");
+    f.member("own", "owner");
+    f.member("adm", "admin");
+    f.member("bare", "operator");
+    const open = { mode: "enforce", open: true, permissions: [] };
+    expect(await f.me({ type: "user", userId: "own" })).toEqual(open);
+    expect(await f.me({ type: "user", userId: "adm" })).toEqual(open);
+    expect(await f.me({ type: "user", userId: "bare" })).toEqual(open);
+    expect(await f.me({ type: "user", userId: "stranger" })).toEqual({ mode: "enforce", open: false, permissions: [] });
+    expect(await f.me({ type: "user", userId: null })).toEqual({ mode: "enforce", open: false, permissions: [] });
+  });
+
+  it("plugin with no areas: a person core marks restricted, with no company row, stays closed", async () => {
+    const f = fake(null, "partnersinbiz.live");
+    f.member("bare", "operator");
+    expect(await f.me({ type: "user", userId: "bare", onBehalfOfUserId: "bare", onBehalfOfRestricted: true })).toEqual({ mode: "off", open: false, permissions: [] });
   });
 
   it("enforce: an agent is answered for the person the host sent; none sent, or no run, is closed (no run lookup, stage 5)", async () => {
