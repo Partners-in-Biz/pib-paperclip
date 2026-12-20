@@ -43,6 +43,16 @@ function isAlreadyExistsError(error: unknown): boolean {
 
 export type RemoteClaudePermissionDefaultMode = "default" | "bypassPermissions";
 
+/**
+ * PAR-21616: the Claude CLI loads the signed-in claude.ai account's connectors
+ * (Gmail, Drive, Calendar, ...) on its own, outside the Paperclip tool gateway,
+ * so core restriction and connector rules never see them. Agent runs always
+ * switch them off; this value wins over adapter config env.
+ */
+export const CLAUDE_AI_CONNECTORS_OFF_ENV = Object.freeze({
+  ENABLE_CLAUDEAI_MCP_SERVERS: "false",
+} as const);
+
 function sanitizeRemoteClaudeSettings(
   raw: string | null,
   defaultMode: RemoteClaudePermissionDefaultMode,

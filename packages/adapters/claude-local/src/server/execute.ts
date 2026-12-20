@@ -82,6 +82,7 @@ import {
   isClaudeModelNotFoundError,
 } from "./parse.js";
 import {
+  CLAUDE_AI_CONNECTORS_OFF_ENV,
   materializeRemoteClaudeConfig,
   prepareClaudeConfigSeed,
   resolveManagedClaudeRuntimeStateDir,
@@ -310,6 +311,8 @@ async function buildClaudeRuntimeConfig(input: ClaudeExecutionInput): Promise<Cl
     if (isPaperclipRuntimeEnvKey(key) && key in env) continue;
     env[key] = value;
   }
+  // PAR-21616: never load the host account's claude.ai connectors in a run.
+  Object.assign(env, CLAUDE_AI_CONNECTORS_OFF_ENV);
 
   if (isOpenRouterUrl(env.ANTHROPIC_BASE_URL ?? process.env.ANTHROPIC_BASE_URL)) {
     env.ANTHROPIC_CUSTOM_HEADERS = openRouterClaudeHeaders(env.ANTHROPIC_CUSTOM_HEADERS ?? process.env.ANTHROPIC_CUSTOM_HEADERS);
@@ -682,6 +685,8 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
     executionTargetIsRemote,
     executionCwd: effectiveExecutionCwd,
   });
+  // The refresh above re-applies config env; the connector switch still wins.
+  Object.assign(env, CLAUDE_AI_CONNECTORS_OFF_ENV);
   const restoreRemoteWorkspace = preparedExecutionTargetRuntime
     ? () => preparedExecutionTargetRuntime.restoreWorkspace((line) => onLog("stdout", line))
     : null;
@@ -877,8 +882,11 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
       args.push("--append-system-prompt-file", attemptInstructionsFilePath);
     }
     if (runtimeMcpServers.length > 0) {
-      args.push("--mcp-config", effectiveMcpConfigPath, "--strict-mcp-config");
+      args.push("--mcp-config", effectiveMcpConfigPath);
     }
+    // PAR-21616: always strict, so user, project and plugin MCP servers outside
+    // the Paperclip gateway never load, also when the run has no gateway servers.
+    args.push("--strict-mcp-config");
     args.push("--add-dir", effectivePromptBundleAddDir);
     if (extraArgs.length > 0) args.push(...extraArgs);
     return args;

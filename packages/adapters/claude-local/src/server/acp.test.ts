@@ -290,6 +290,12 @@ describe("claude_local ACP lane", () => {
     expect(buildClaudeAcpConfig({ env: { CLAUDE_CODE_USE_VERTEX: "1" } }).model).toBe("");
   });
 
+  it("keeps claude.ai account connectors off over config env (PAR-21616)", () => {
+    expect(buildClaudeAcpConfig({}).env).toMatchObject({ ENABLE_CLAUDEAI_MCP_SERVERS: "false" });
+    expect(buildClaudeAcpConfig({ env: { ENABLE_CLAUDEAI_MCP_SERVERS: "true", FOO: "bar" } }).env)
+      .toMatchObject({ ENABLE_CLAUDEAI_MCP_SERVERS: "false", FOO: "bar" });
+  });
+
   it("maps Claude config to the ACPX Claude target", () => {
     expect(buildClaudeAcpConfig({
       engine: "acp",
