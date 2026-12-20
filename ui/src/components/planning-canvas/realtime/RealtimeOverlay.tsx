@@ -7,6 +7,7 @@ import type { CanvasController } from "@/components/planning-canvas/state/useCan
 
 /** Above every node: node z-indexes grow with each "bring to front". */
 const OVERLAY_Z = 1_000_000;
+const SAY_EDGE_PX = 224;
 const LABEL_CLASS = "block max-w-48 truncate whitespace-nowrap rounded-md px-1.5 py-0.5 text-xs font-medium text-white shadow-sm";
 
 /**
@@ -21,6 +22,9 @@ export function RealtimeOverlay({ c }: { c: CanvasController }) {
   if (peers.length === 0 && flashes.size === 0) return null;
   const { nodeById } = c;
   const inverse = 1 / c.viewport.zoom;
+  // A bubble is up to 12 rem wide: near the right edge of the board it opens to the left instead.
+  const boardWidth = c.canvasRef?.current?.clientWidth ?? 0;
+  const nearRightEdge = (worldX: number) => boardWidth > 0 && boardWidth - (worldX * c.viewport.zoom + c.viewport.x) < SAY_EDGE_PX;
 
   return (
     <div className="pointer-events-none absolute left-0 top-0" style={{ zIndex: OVERLAY_Z }} data-testid="planning-canvas-realtime-overlay">
@@ -83,7 +87,7 @@ export function RealtimeOverlay({ c }: { c: CanvasController }) {
               ) : null}
               <span className="truncate">{labelFor(peer.actor)}</span>
             </span>
-            {peer.say ? <SayBubble text={peer.say} label={labelFor(peer.actor)} /> : null}
+            {peer.say ? <SayBubble text={peer.say} label={labelFor(peer.actor)} flip={nearRightEdge(peer.cursor.x)} /> : null}
           </div>
         );
       })}
