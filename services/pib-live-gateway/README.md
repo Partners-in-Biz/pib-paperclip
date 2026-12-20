@@ -41,7 +41,7 @@ and the jti, then answers 302 to the same URL without the token, setting
 Upstream `X-Frame-Options` and any `frame-ancestors` are stripped; we set
 `frame-ancestors <LIVE_FRAME_ANCESTOR>`, `X-Robots-Tag: noindex, nofollow` and serve
 `/robots.txt` as `Disallow: /`. Upstream requests carry `Accept-Encoding: identity`; HTML gets
-the client tag (`/__live/client.js`, placeholder until T4) after `<head>`. Our cookie is
+the client tag (`/__live/client.js`, source in `client/live-client.js`) after `<head>`. Our cookie is
 stripped before the upstream and an upstream cannot set it. WebSocket upgrades need
 `Origin: https://<that preview host>` and a valid session.
 
@@ -136,3 +136,15 @@ Child output goes to `<LIVE_STATE_DIR>/logs/<id>.log` (0600, truncated on each s
 | `LIVE_STATE_DIR` | `/var/lib/pib-live-gateway` |
 | `LIVE_PUBLIC_PORT` / `LIVE_ADMIN_PORT` | `41900` / `41901` |
 | `LIVE_CGROUP_ROOT` | `auto` (own cgroup from `/proc/self/cgroup`); `off` = prlimit+nice; or an absolute path |
+
+## Live client (T4, PAR-21271)
+
+`client/live-client.js` is served at `/__live/client.js` with the parent origin
+(`LIVE_FRAME_ANCESTOR`) prepended. It never writes HTML and posts only to that exact origin.
+
+- In: `pib-live:file-changed` (1 s trailing debounce, at most 1 reload per 3 s; Vite HMR is left
+  alone) and `pib-live:pin-mode {on}`. Accepted only when `event.origin` equals the parent origin
+  and `event.source` is `window.parent`; anything else is ignored.
+- Out: `pib-live:ready`, `pib-live:changed {changed[], url}` (text hash + box per element, kept in
+  sessionStorage so it also diffs across a reload; MutationObserver covers HMR) and
+  `pib-live:pin {selector, rect, url, viewport}`. Every string is capped at 200 chars.

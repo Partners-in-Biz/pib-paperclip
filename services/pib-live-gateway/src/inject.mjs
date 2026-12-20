@@ -1,13 +1,18 @@
 // HTML injection hook. T4 ships the real live client; this module owns where it goes.
 
+import { readFileSync } from "node:fs";
 import { brotliDecompressSync, gunzipSync, inflateSync } from "node:zlib";
 
 export const CLIENT_PATH = "/__live/client.js";
 export const CLIENT_TAG = `<script src="${CLIENT_PATH}" defer></script>`;
 export const MAX_HTML_BYTES = 20 * 1024 * 1024;
 
-/** Placeholder client until T4 lands. Served same-origin from the preview host. */
-export const PLACEHOLDER_CLIENT = "/* pib-live client placeholder (T4) */\n";
+const CLIENT_SOURCE = readFileSync(new URL("../client/live-client.js", import.meta.url), "utf8");
+
+/** The client script with the parent origin (the only origin it talks to) in front. Served same-origin. */
+export function buildClient(parentOrigin) {
+  return `globalThis.__PIB_LIVE_CONFIG__=${JSON.stringify({ parentOrigin }).replace(/</g, "\\u003c")};\n${CLIENT_SOURCE}`;
+}
 
 export function isHtml(contentType) {
   return /^\s*text\/html\b/i.test(String(contentType ?? ""));
