@@ -41,6 +41,7 @@ import {
   parseObject,
 } from "@paperclipai/adapter-utils/server-utils";
 import {
+  CLAUDE_AI_CONNECTORS_OFF_ENV,
   materializeRemoteClaudeConfig,
   overrideRemoteClaudeLocalPermissionMode,
   prepareClaudeConfigSeed,
@@ -152,7 +153,8 @@ export function buildClaudeAcpConfig(
     ...config,
     model,
     // ACP reads ANTHROPIC_MODEL at startup; keep it aligned with CLI precedence.
-    ...(model ? { env: { ...env, ANTHROPIC_MODEL: model } } : {}),
+    // PAR-21616: claude.ai account connectors stay off; this wins over config env.
+    env: { ...env, ...(model ? { ANTHROPIC_MODEL: model } : {}), ...CLAUDE_AI_CONNECTORS_OFF_ENV },
     agent: "claude",
     mode,
     permissionMode,
