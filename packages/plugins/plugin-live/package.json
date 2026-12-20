@@ -1,6 +1,6 @@
 {
   "name": "@partnersinbiz/plugin-live",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "private": true,
   "type": "module",
   "description": "Live Build View: watch an agent's build as a live preview on the task, and pin changes for the agent.",
