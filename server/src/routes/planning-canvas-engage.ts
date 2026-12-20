@@ -30,7 +30,7 @@ import { logPlanningCanvasActivity, planningCanvasForRequest } from "./planning-
  * Anonymity: answers are keyed by `voter_key`, an HMAC of the session and the
  * person under `PAPERCLIP_ENGAGE_VOTER_SECRET` (see
  * `services/planning-canvas-engage-secret.ts`). Create and answer refuse with
- * a generic 500 when the secret is missing, short, a dev default or
+ * a 503 ("Engage voter secret not configured", no secret value) when the secret is missing, short, a dev default or
  * unreadable. Rotating the secret lets every person answer again and loses
  * `mine` on open sessions. No route returns voter keys, or any user id of an
  * anonymous session. Each handler first takes the request body off `req`, so request and error logs never hold the body with the user (Q-4b).
@@ -76,7 +76,7 @@ function parse<T>(schema: { safeParse: (value: unknown) => { success: true; data
 
 function secretSafe<T>(run: () => Promise<T>): Promise<T> {
   return run().catch((error: unknown) => {
-    if (error instanceof PlanningCanvasEngageSecretError) throw new HttpError(500, "Internal server error");
+    if (error instanceof PlanningCanvasEngageSecretError) throw new HttpError(503, "Engage voter secret not configured", { code: CODES.secretNotConfigured });
     throw error;
   });
 }
