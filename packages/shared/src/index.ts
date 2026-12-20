@@ -2975,6 +2975,8 @@ export * from "./types/planning-canvas.js";
 export * from "./validators/planning-canvas.js";
 export * from "./types/planning-canvas-sessions.js";
 export * from "./validators/planning-canvas-sessions.js";
+export * from "./types/planning-canvas-engage.js";
+export * from "./validators/planning-canvas-engage.js";
 export * from "./types/partner-shared-projects.js";
 export * from "./validators/partner-shared-projects.js";
 export * from "./planning-canvas-format.js";
