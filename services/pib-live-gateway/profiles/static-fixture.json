@@ -1,0 +1,8 @@
+{
+  "name": "static-fixture",
+  "command": ["node", "fixtures/static-site/server.mjs"],
+  "cwd": "/ABSOLUTE/PATH/TO/services/pib-live-gateway",
+  "env": {},
+  "nodeEnv": "production",
+  "limits": { "memoryMax": 268435456, "pidsMax": 32 }
+}
