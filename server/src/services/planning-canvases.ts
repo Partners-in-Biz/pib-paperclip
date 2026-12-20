@@ -259,11 +259,6 @@ export function planningCanvasService(db: Db) {
     });
   }
 
-  /**
-   * Board read (B.5). No filters: the full board (legacy `data` plus items).
-   * `since` (with tombstones; `resync` below `purged_through_revision`),
-   * `keys`, `area` and `q` narrow the items; `format` serializes live items.
-   */
   async function getCompanyPalette(companyId: string): Promise<PlanningCanvasTheme | null> {
     const [row] = await db
       .select({ theme: planningCanvasCompanyPalettes.theme })
@@ -295,6 +290,11 @@ export function planningCanvasService(db: Db) {
     return { theme, palette };
   }
 
+  /**
+   * Board read (B.5). No filters: the full board (legacy `data` plus items).
+   * `since` (with tombstones; `resync` below `purged_through_revision`),
+   * `keys`, `area` and `q` narrow the items; `format` serializes live items.
+   */
   async function readBoard(
     board: PlanningCanvasBoardRow,
     query: PlanningCanvasReadQuery = {},

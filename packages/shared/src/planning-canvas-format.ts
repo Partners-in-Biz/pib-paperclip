@@ -478,7 +478,6 @@ export function planningCanvasToMermaid(items: PlanningCanvasFormatItem[], refs:
   return `${lines.join("\n")}\n`;
 }
 
-/** `?format=markdown`: title, outline grouped by frame (item keys inline), then the flowchart. */
 /** `Palette: yellow = #aabbcc, ...` for the tokens a theme sets, in token order; null when none. */
 function paletteLine(theme: PlanningCanvasTheme | null | undefined): string | null {
   const parts = CANVAS_NODE_COLORS.flatMap((token) => {
@@ -488,6 +487,7 @@ function paletteLine(theme: PlanningCanvasTheme | null | undefined): string | nu
   return parts.length > 0 ? `Palette: ${parts.join(", ")}` : null;
 }
 
+/** `?format=markdown`: title, outline grouped by frame (item keys inline), then the flowchart. */
 export function planningCanvasToMarkdown(
   board: { title: string; description?: string | null; theme?: PlanningCanvasTheme | null },
   items: PlanningCanvasFormatItem[],
