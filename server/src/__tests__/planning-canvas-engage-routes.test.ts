@@ -351,6 +351,31 @@ describe("planning canvas engage database support", () => {
       for (const res of settled) expect([201, 409]).toContain(res.status);
       expect(JSON.stringify((await answersOf(sessionId)).map((r) => [r.voterKey, r.answer, r.updatedAt]).sort())).toBe(atClose);
     });
+
+    it("close race, deterministic: an answer or a changed answer sent while a close is uncommitted waits and gets 409 (Q-2)", async () => {
+      const board = await makeBoard();
+      const sessionId = await openSession(board.id);
+      expect((await answer(session(EDITOR), board.id, sessionId, "a")).status).toBe(201);
+      const before = JSON.stringify(await answersOf(sessionId));
+      // A second connection holds the close uncommitted, so the answers read the row while it is still `open`
+      // unless they lock it (`FOR SHARE` waits for the close to commit).
+      const closer = await db.$client.reserve();
+      try {
+        await closer`BEGIN`;
+        await closer`UPDATE planning_canvas_engage_sessions SET status = 'closed', closed_at = now() WHERE id = ${sessionId}`;
+        const fresh = answer(session(SECOND), board.id, sessionId, "b").then((r) => r);
+        const changed = answer(session(EDITOR), board.id, sessionId, "c").then((r) => r);
+        await new Promise((resolve) => setTimeout(resolve, 300));
+        await closer`COMMIT`;
+        for (const res of await Promise.all([fresh, changed])) {
+          expect(res.status, res.text).toBe(409);
+          expect(res.body.code).toBe("canvas_engage_session_closed");
+        }
+      } finally {
+        closer.release();
+      }
+      expect(JSON.stringify(await answersOf(sessionId))).toBe(before);
+    });
   });
 
   describe("snapshot and session lookup (Q-1, Q-7b)", () => {
