@@ -409,6 +409,7 @@ export const pluginUiSlotDeclarationSchema = z.object({
     search: z.boolean(),
     related: z.boolean(),
   }).strict().optional(),
+  boardActions: z.array(z.string().regex(/^[a-z0-9][a-z0-9-]{0,99}$/)).min(1).max(10).optional(),
   routePath: z.string().regex(/^[a-z0-9][a-z0-9-]*$/, {
     message: "routePath must be a lowercase single-segment slug (letters, numbers, hyphens)",
   }).optional(),
@@ -425,6 +426,9 @@ export const pluginUiSlotDeclarationSchema = z.object({
   }
   if (value.type === "taskSidePanelTab" && value.entityTypes && (value.entityTypes.length !== 1 || value.entityTypes[0] !== "issue")) {
     ctx.addIssue({ code: z.ZodIssueCode.custom, message: "taskSidePanelTab slots only support entityType \"issue\"", path: ["entityTypes"] });
+  }
+  if (value.boardActions && value.type !== "canvasPanel") {
+    ctx.addIssue({ code: z.ZodIssueCode.custom, message: "boardActions is only supported on canvasPanel slots", path: ["boardActions"] });
   }
   if (value.entityCard && value.type !== "canvasNode") {
     ctx.addIssue({ code: z.ZodIssueCode.custom, message: "entityCard is only supported on canvasNode slots", path: ["entityCard"] });

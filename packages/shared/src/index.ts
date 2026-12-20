@@ -2986,5 +2986,6 @@ export * from "./planning-canvas-templates.js";
 export * from "./planning-canvas-sidekicks.js";
 export * from "./planning-canvas-import.js";
 export * from "./canvas-cards.js";
+export * from "./canvas-board-actions.js";
 export * from "./planning-canvas-weblink.js";
 export * from "./planning-canvas-doc-templates.js";

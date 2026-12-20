@@ -707,6 +707,8 @@ export function createTestHarness(options: TestHarnessOptions): TestHarness {
         ? { onBehalfOfUserId: stringOrNull(actorInput.onBehalfOfUserId), onBehalfOfRestricted: actorInput.onBehalfOfRestricted === true,
             ...harnessCallerClass(actorInput) }
         : {}),
+      // The board core resolved for a `boardActions` key (PAR-21341), as the host passes it.
+      ...(actorInput?.canvasBoard ? { canvasBoard: Object.freeze({ ...actorInput.canvasBoard }) } : {}),
     });
     return Object.freeze({ actor, companyId });
   }
