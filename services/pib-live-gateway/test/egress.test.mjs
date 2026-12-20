@@ -17,6 +17,9 @@ test("no module imports an outbound client other than node:http request and node
     // T2: spawning the preview child is not network; ports.mjs only binds to probe a free port.
     "lifecycle/spawn.mjs": ['import { spawn } from "node:child_process";'],
     "lifecycle/ports.mjs": ['import { createServer } from "node:net";'],
+    // T5: the snapshot relay forwards only to the job's preview on 127.0.0.1; Chromium is spawned.
+    "snapshot/relay.mjs": ['import { createServer, request } from "node:http";', 'import { connect } from "node:net";'],
+    "snapshot/index.mjs": ['import { spawn } from "node:child_process";'],
   };
   for (const [file, text] of Object.entries(source)) {
     for (const line of text.split("\n").filter((l) => /from\s+"node:(http|https|http2|net|tls|dgram|dns|child_process|worker_threads)"/.test(l))) {
@@ -40,4 +43,14 @@ test("ports.mjs only listens on 127.0.0.1, never connects", () => {
   const text = source["lifecycle/ports.mjs"];
   assert.ok(!/\bconnect\s*\(/.test(text));
   assert.match(text, /host:\s*"127\.0\.0\.1"/);
+});
+
+test("every outbound call in snapshot/relay.mjs targets 127.0.0.1", () => {
+  const text = source["snapshot/relay.mjs"];
+  const httpCalls = [...text.matchAll(/\brequest\(\{([^}]*)\}/g)];
+  const netCalls = [...text.matchAll(/\bconnect\(([^)]*)\)/g)];
+  assert.equal(httpCalls.length, 1);
+  assert.equal(netCalls.length, 1);
+  assert.match(httpCalls[0][1], /host:\s*"127\.0\.0\.1"/);
+  assert.match(netCalls[0][1], /this\.job\.upstreamPort,\s*"127\.0\.0\.1"/);
 });

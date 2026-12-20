@@ -9,6 +9,7 @@ export const DEFAULTS = Object.freeze({
   frameAncestor: "https://paperclip.partnersinbiz.online",
   stateDir: "/var/lib/pib-live-gateway",
   cgroupRoot: "auto",
+  chromiumPath: null,
 });
 
 export const MIN_KEY_LENGTH = 32;
@@ -42,6 +43,13 @@ function cgroupRoot(value) {
   return value;
 }
 
+// Snapshot Chromium binary (T5). Unset: snapshots are off (the admin API answers 501).
+function chromiumPath(value) {
+  if (value === undefined || value === "") return DEFAULTS.chromiumPath;
+  if (!value.startsWith("/") || value.split("/").includes("..")) throw new ConfigError("LIVE_CHROMIUM_PATH must be an absolute path");
+  return value;
+}
+
 /** Reads config from an env object. Throws ConfigError when the signing key is missing or weak. */
 export function loadConfig(env = process.env) {
   const signingKey = key(env.LIVE_SIGNING_KEY, "LIVE_SIGNING_KEY");
@@ -65,5 +73,6 @@ export function loadConfig(env = process.env) {
     frameAncestor,
     stateDir: env.LIVE_STATE_DIR || DEFAULTS.stateDir,
     cgroupRoot: cgroupRoot(env.LIVE_CGROUP_ROOT),
+    chromiumPath: chromiumPath(env.LIVE_CHROMIUM_PATH),
   };
 }

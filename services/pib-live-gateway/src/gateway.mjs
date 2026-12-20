@@ -11,11 +11,15 @@ import { createLogger } from "./log.mjs";
 import { Lifecycle } from "./lifecycle/index.mjs";
 import { CgroupManager, detectCgroupRoot } from "./lifecycle/cgroup.mjs";
 import { join } from "node:path";
+import { FrameStore } from "./snapshot/frames.mjs";
+import { Snapshotter } from "./snapshot/index.mjs";
+
+export const FRAME_SWEEP_INTERVAL_MS = 60 * 60 * 1000;
 
 /**
  * Starts the gateway. Throws ConfigError (before opening any port) when the signing key is
  * missing. Options: env, log, readMem, now, injectHtml, publicPort/adminPort overrides (0 in tests),
- * alert (leaked-process hook), cgroupFs/procRoot (tests), lifecycle overrides.
+ * alert (leaked-process hook), cgroupFs/procRoot (tests), lifecycle overrides, snapshot overrides.
  */
 export async function startGateway(opts = {}) {
   const config = loadConfig(opts.env ?? process.env);
@@ -51,11 +55,33 @@ export async function startGateway(opts = {}) {
   lifecycle.reconcile();
   lifecycle.startTimer();
 
+  // Snapshotter (T5): frames on disk, purge on close (admin API) and a 7-day sweep.
+  const frames = new FrameStore({ dir: join(config.stateDir, "frames"), now, log });
+  const snapshotter = new Snapshotter({
+    chromiumPath: config.chromiumPath,
+    registry,
+    frames,
+    cgroup,
+    workDir: join(config.stateDir, "snapshot"),
+    log,
+    ...(opts.snapshot ?? {}),
+  });
+  const sweepFrames = () => {
+    try {
+      frames.sweep();
+    } catch (err) {
+      log({ event: "frames_sweep_failed", error: err.message });
+    }
+  };
+  sweepFrames();
+  const frameTimer = setInterval(sweepFrames, FRAME_SWEEP_INTERVAL_MS);
+  frameTimer.unref();
+
   const pub = createPublicHandlers({ config, registry, keyring, bootTime, jtiStore, log, injectHtml: opts.injectHtml, now });
   const publicServer = createServer(pub.onRequest);
   publicServer.on("upgrade", pub.onUpgrade);
   const adminServer = createServer(
-    createAdminHandler({ config, registry, keyring, log, lifecycle, readMem: opts.readMem, bootTime, now }),
+    createAdminHandler({ config, registry, keyring, log, lifecycle, snapshotter, readMem: opts.readMem, bootTime, now }),
   );
 
   publicServer.listen(opts.publicPort ?? config.publicPort, config.bindHost);
@@ -70,10 +96,14 @@ export async function startGateway(opts = {}) {
     bootTime,
     lifecycle,
     cgroup,
+    frames,
+    snapshotter,
     publicPort: publicServer.address().port,
     adminPort: adminServer.address().port,
     async close() {
       lifecycle.stopTimer();
+      clearInterval(frameTimer);
+      await snapshotter.close();
       pub.closeTunnels();
       publicServer.closeAllConnections?.();
       adminServer.closeAllConnections?.();

@@ -7,7 +7,7 @@ the live client (T4), Caddy/systemd install (T5), audit (T8) and the plugin side
 No dependencies: Node 22+ standard library only. Not a pnpm workspace member on purpose
 (no lockfile importer); run it from this folder.
 
-    npm test                         # node --test, about 1 s
+    npm test                         # node --test; Chromium tests use LIVE_TEST_CHROMIUM (else skipped)
     node src/main.mjs init-registry  # install step: empty registry, never overwrites
     node src/main.mjs                # the systemd unit's ExecStart
 
@@ -27,6 +27,10 @@ No dependencies: Node 22+ standard library only. Not a pnpm workspace member on 
 | `POST /previews/:id/start` | `{profile: {...}}` -> spawns the child (see Lifecycle); no profile: 400 `no_profile` |
 | `POST /previews/:id/run-ended` | the agent run ended; the preview stops 10 min later |
 | `POST /previews/:id/stop` | verified kill; 409 with `status: leaked` when the process cannot be verified |
+| `POST /previews/:id/snapshot` | `{path?, width?, height?}` -> `{name, at, bytes}`; running previews only (409); 504 on the 15 s timeout; 429 when 4 are waiting; 501 without `LIVE_CHROMIUM_PATH` |
+| `GET /previews/:id/frames` | `{frames: [{name, at, bytes}]}`, oldest first |
+| `GET /previews/:id/frames/:name` | the PNG |
+| `POST /purge` | `{issueId}` -> `{purged}`: deletes that issue's frames (the plugin calls it on `issue.updated` to done or cancelled) |
 
 ## Token -> cookie
 
@@ -136,6 +140,32 @@ Child output goes to `<LIVE_STATE_DIR>/logs/<id>.log` (0600, truncated on each s
 | `LIVE_STATE_DIR` | `/var/lib/pib-live-gateway` |
 | `LIVE_PUBLIC_PORT` / `LIVE_ADMIN_PORT` | `41900` / `41901` |
 | `LIVE_CGROUP_ROOT` | `auto` (own cgroup from `/proc/self/cgroup`); `off` = prlimit+nice; or an absolute path |
+| `LIVE_CHROMIUM_PATH` | unset = snapshots off; absolute path to a Chromium binary |
+
+## Snapshotter (T5, PAR-21272, `src/snapshot/`)
+
+Frames only (no ffmpeg). One shared headless Chromium, started on the first job and closed after
+5 min idle; one job at a time; 15 s per job end to end. On timeout the whole Chromium is killed
+and the next job starts a fresh one. Each job uses its own browser context.
+
+**Resolver lock.** Chromium runs with `--host-resolver-rules="MAP * 127.0.0.1:<relay>"` and the
+relay as its HTTP proxy. That sends every host to the relay, IP literals included
+(`127.0.0.1:<other port>`, `[::1]`, `0.0.0.0`, `localhost`, `2130706433`; checked on
+chromium-1248). The relay forwards only requests for `snapshot.pib-live.invalid` while a job is
+open, to `127.0.0.1:<that preview's port>` with Host rewritten. Everything else gets 403;
+CONNECT is always refused; WebRTC UDP is off (`disable_non_proxied_udp`). DevTools runs over
+`--remote-debugging-pipe`, never a TCP port.
+
+**Containment.** cgroup mode: T2's wrapper writes Chromium's own pid into `snapshot/cgroup.procs`
+before exec (`memory.max` 1 GiB, `pids.max` 256). Before any page loads the gateway checks the
+pid is in the leaf, or kills Chromium and fails closed. Stop writes `cgroup.kill` and SIGKILLs the
+process group. Fallback: `prlimit` + `nice`, never `ulimit -v`. `--no-sandbox`: the Chromium
+sandbox needs user namespaces, which AppArmor blocks here; the page is our own preview, which
+already runs as uid `paperclip` in the same unit.
+
+**Retention.** Frames live in `<LIVE_STATE_DIR>/frames/<id>/` (0700/0600), at most 300 per
+preview. `POST /purge` deletes an issue's frames (a job still running for it discards its
+frame); a sweep at boot and every hour deletes frames older than 7 days.
 
 ## Live client (T4, PAR-21271)
 
