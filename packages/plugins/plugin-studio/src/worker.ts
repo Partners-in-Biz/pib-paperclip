@@ -39,7 +39,7 @@ import { importFromDrive, driveThumbs, listDriveFiles } from "./drive-import.js"
 import { registerBrandKitReplies, registerDriveReadReplies } from "@partnersinbiz/pib-plugin-kit";
 import { registerStudioBridge } from "./bridge-route.js";
 import { brandKitFor } from "./brand-kit.js";
-import { BOARD_BRAND_PALETTE_ACTION, boardBrandPalette, resolvedBoard } from "./board-palette.js";
+import { boardBrandPalette, resolvedBoard } from "./board-palette.js";
 import { deleteTemplate, listSavedTemplates, saveTemplate } from "./prompt-template-store.js";
 import { deleteCanvasTemplate, listCanvasTemplates, saveCanvasTemplate } from "./canvas-template-store.js";
 import { saveLayoutPage, takeTextDraft, textDrafts, writeCardText } from "./canvas-layout.js";
@@ -474,7 +474,7 @@ const plugin = definePlugin({
     });
 
     // The board's client palette (PAR-21341, board-palette.ts): core resolved the board at edit level; params are not read.
-    action(BOARD_BRAND_PALETTE_ACTION, async (_params, context) => {
+    action("board-brand-palette", async (_params, context) => {
       const me = await person(context);
       if (me.restriction !== "unrestricted") throw new StudioError("Restricted members can't read a client's brand colours.", "forbidden");
       return boardBrandPalette(ctx, me.companyId, resolvedBoard(context));
