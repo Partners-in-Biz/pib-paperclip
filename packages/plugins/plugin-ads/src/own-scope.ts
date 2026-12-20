@@ -59,7 +59,7 @@ export type OwnScopeAnswer = { refused: string } | { params: Record<string, unkn
 /** Whether a scope key (`own`, `company:<id>`, `contact:<id>`) is one of his. */
 async function isOwnScope(rt: AdsRuntime, own: ReadonlySet<string>, scopeKey: string | null | undefined): Promise<boolean> {
   if (!scopeKey || scopeKey === OWN_SCOPE) return false;
-  return isOwnClient(rt.ctx, rt.ctx.db.namespace, rt.companyId, own, parseClientParam(scopeKey));
+  return isOwnClient(rt.ctx, rt.ctx.db.namespace, rt.companyId, own, parseClientParam(scopeKey), { ownWork: false });
 }
 
 /** His scopes that have ads here, by client name. */

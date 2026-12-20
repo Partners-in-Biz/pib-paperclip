@@ -82,7 +82,7 @@ function namesClient(params: Record<string, unknown>): boolean {
 /** Whether a campaign is his: his client, and an audience tied to that client. */
 async function isOwnCampaign(ctx: PluginContext, companyId: string, own: ReadonlySet<string>, campaign: CampaignDraft | null): Promise<boolean> {
   if (!campaign || campaign.companyId !== companyId || !campaign.clientRef || campaign.audienceMode === "tags") return false;
-  return isOwnClient(ctx, ctx.db.namespace, companyId, own, { kind: campaign.clientKind === "contact" ? "contact" : "company", id: campaign.clientRef });
+  return isOwnClient(ctx, ctx.db.namespace, companyId, own, { kind: campaign.clientKind === "contact" ? "contact" : "company", id: campaign.clientRef }, { ownWork: false });
 }
 
 /** The contacts a call names that are not his (a contact missing from the CRM copy is not his). */
@@ -112,7 +112,7 @@ export async function ownClientList(ctx: PluginContext, companyId: string, own: 
   );
   const list = companies.map((row) => ({ client: `company:${row.id}`, name: row.name ?? row.id }));
   for (const row of contacts) {
-    if (await isOwnClient(ctx, ctx.db.namespace, companyId, own, { kind: "contact", id: row.client_ref })) list.push({ client: `contact:${row.client_ref}`, name: row.client_name ?? row.client_ref });
+    if (await isOwnClient(ctx, ctx.db.namespace, companyId, own, { kind: "contact", id: row.client_ref }, { ownWork: false })) list.push({ client: `contact:${row.client_ref}`, name: row.client_name ?? row.client_ref });
   }
   return list.sort((a, b) => a.name.localeCompare(b.name) || a.client.localeCompare(b.client));
 }
@@ -132,7 +132,7 @@ function limitLoad(result: unknown, client: string, clients: Array<{ client: str
 /** A person's export, only his clients' lists and senders. The addresses shown are the asked-for one and his rows'. */
 async function limitExport(ctx: PluginContext, companyId: string, own: ReadonlySet<string>, params: Record<string, unknown>, result: unknown): Promise<unknown> {
   const out = result as SubjectExport & Record<string, unknown>;
-  const mine = (scope: ClientScope) => (scope ? isOwnClient(ctx, ctx.db.namespace, companyId, own, scope) : Promise.resolve(false));
+  const mine = (scope: ClientScope) => (scope ? isOwnClient(ctx, ctx.db.namespace, companyId, own, scope, { ownWork: false }) : Promise.resolve(false));
   const listMemberships = [];
   for (const row of out.listMemberships) if (await mine(row.client)) listMemberships.push(row);
   const consents = [];
@@ -160,7 +160,7 @@ export async function limitToOwnClients(ctx: PluginContext, companyId: string, o
   if (!rule) return refuse(NOT_AMONG_YOUR_COMPANIES);
   const scope = clientScopeFromInput(params);
   const named = namesClient(params);
-  const ownScope = async () => Boolean(scope) && (await isOwnClient(ctx, ctx.db.namespace, companyId, own, scope!));
+  const ownScope = async () => Boolean(scope) && (await isOwnClient(ctx, ctx.db.namespace, companyId, own, scope!, { ownWork: false }));
   // Checks every rule shares: the client and the contacts a call names, a tag audience, every campaign at once.
   if (params.audienceMode === "tags") return refuse(TAG_AUDIENCE_CLOSED);
   if (params.everyCampaign === true) return refuse(ONE_CAMPAIGN_ONLY);
@@ -191,7 +191,7 @@ export async function limitToOwnClients(ctx: PluginContext, companyId: string, o
         after: async (result) => {
           const rows = (result as { clients?: Array<{ kind: "company" | "contact"; id: string }> }).clients ?? [];
           const clients = [];
-          for (const row of rows) if (await isOwnClient(ctx, ctx.db.namespace, companyId, own, { kind: row.kind, id: row.id })) clients.push(row);
+          for (const row of rows) if (await isOwnClient(ctx, ctx.db.namespace, companyId, own, { kind: row.kind, id: row.id }, { ownWork: false })) clients.push(row);
           return { ...(result as object), clients };
         },
       };
