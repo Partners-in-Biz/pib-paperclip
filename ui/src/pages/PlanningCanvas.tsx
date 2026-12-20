@@ -5,6 +5,7 @@ import { useCanvasCulling } from "@/components/planning-canvas/canvas/useCanvasC
 import { CanvasRefsContext, useCanvasRefs } from "@/components/planning-canvas/nodes/canvas-refs";
 import { CanvasRefContext } from "@/components/planning-canvas/nodes/canvas-context";
 import { EngageOverlay } from "@/components/planning-canvas/panels/engage/EngageOverlay";
+import { VariantBar } from "@/components/planning-canvas/panels/wireframe/VariantBar";
 import { NodesLayer } from "@/components/planning-canvas/nodes/NodeView";
 import { CursorChatInput } from "@/components/planning-canvas/realtime/CursorChatInput";
 import { RealtimeOverlay } from "@/components/planning-canvas/realtime/RealtimeOverlay";
@@ -139,6 +140,7 @@ export function PlanningCanvas() {
                 allNodes={c.nodes}
               />
               <EngageOverlay c={c} />
+              <VariantBar c={c} />
               <RealtimeOverlay c={c} />
             </div>
             <CursorChatInput c={c} />
