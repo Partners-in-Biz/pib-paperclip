@@ -2,7 +2,7 @@ import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { AGENT, CO, CONFIG, ISSUE, KEY, PLAIN_ISSUE, PROFILE, RUN, USER, runCtx, startLive, startRun, userActor, type Live } from "./helpers.js";
 import { AMBER_MS, COALESCE_MS, flatText, pageDataBlock, pinCommentBody } from "../src/worker/pins.js";
-import { previewCwd } from "../src/worker/lifecycle.js";
+import { previewCwd, WORKSPACE_RETRY_MS } from "../src/worker/lifecycle.js";
 import { safeWorkdir } from "../src/worker/config.js";
 import { checkPersonForIssue } from "../src/worker/authz.js";
 
@@ -17,6 +17,16 @@ const comments = async (live: Live, issueId = ISSUE) => live.posted.filter((c) =
 const state = (live: Live, issueId = ISSUE) => live.harness.getState({ scopeKind: "issue", scopeId: issueId, namespace: "live", stateKey: "live" }) as Record<string, any> | undefined;
 const PNG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13]).toString("base64");
 
+/** Makes the live issue look as if its isolated workspace is not attached yet, while `hidden()` holds. */
+function hideWorkspace(live: Live, hidden: () => boolean) {
+  const issues = live.harness.ctx.issues as unknown as { get: (id: string, co: string) => Promise<Record<string, unknown> | null> };
+  const realGet = issues.get.bind(issues);
+  issues.get = async (id, co) => {
+    const found = await realGet(id, co);
+    return found && id === ISSUE && hidden() ? { ...found, executionWorkspaceId: null } : found;
+  };
+}
+
 describe("run events", () => {
   it("agent.run.started on a live project registers and starts the preview in the task's workspace", async () => {
     const live = await startLive();
@@ -26,6 +36,66 @@ describe("run events", () => {
     expect(posts[0]!.body).toEqual({ issueId: ISSUE, companyId: CO, profile: "storybook" });
     expect(posts[1]!.body).toEqual({ profile: { name: "storybook", command: PROFILE.command, cwd: "/srv/wt/PAR-1/ui", env: PROFILE.env } });
     expect(state(live)!.preview).toMatchObject({ status: "running", runId: RUN, profile: "storybook", error: null });
+  });
+
+  it("a fresh isolated task whose workspace is attached after run.started still gets its preview", async () => {
+    const live = await startLive();
+    let attached = false;
+    hideWorkspace(live, () => !attached);
+    await startRun(live);
+    expect(live.gateway.calls).toEqual([]);
+    expect(state(live)?.preview ?? null).toBeNull();
+    await live.advance(WORKSPACE_RETRY_MS[0]!);
+    expect(live.gateway.calls).toEqual([]);
+    attached = true; // "Workspace Ready" lands about 40 s into the run
+    await live.advance(WORKSPACE_RETRY_MS[1]!);
+    const posts = live.gateway.calls.filter((c) => c.method === "POST");
+    expect(posts.map((c) => c.path.replace(/pv\d+/, ":id"))).toEqual(["/previews", "/previews/:id/start"]);
+    expect(posts[1]!.body).toMatchObject({ profile: { cwd: "/srv/wt/PAR-1/ui" } });
+    expect(state(live)!.preview).toMatchObject({ status: "running", runId: RUN, error: null });
+    // No retry is left behind, so there is never a second start.
+    expect(live.timers).toHaveLength(0);
+    await live.advance(5 * 60_000);
+    expect(live.gateway.calls.filter((c) => c.path.endsWith("/start"))).toHaveLength(1);
+  });
+
+  it("no workspace after the whole backoff is refused once; a run end, a close or a newer run stops the retries", async () => {
+    expect(WORKSPACE_RETRY_MS.reduce((a, b) => a + b, 0)).toBe(120_000);
+    const noWs = async () => {
+      const live = await startLive();
+      hideWorkspace(live, () => true);
+      return live;
+    };
+
+    const never = await noWs();
+    await startRun(never);
+    for (const ms of WORKSPACE_RETRY_MS) await never.advance(ms);
+    expect(never.gateway.calls).toEqual([]);
+    expect(state(never)!.preview).toMatchObject({ status: "refused", runId: RUN, error: expect.stringMatching(/no workspace/) });
+    expect(never.timers).toHaveLength(0);
+
+    const ended = await noWs();
+    await startRun(ended);
+    await ended.harness.emit("agent.run.finished", { runId: RUN }, { companyId: CO, entityId: RUN });
+    for (const ms of WORKSPACE_RETRY_MS) await ended.advance(ms);
+    expect(state(ended)?.preview ?? null).toBeNull();
+    expect(ended.timers).toHaveLength(0);
+
+    const closed = await noWs();
+    await startRun(closed);
+    await closed.harness.emit("issue.updated", { issueId: ISSUE, details: { status: "cancelled" } }, { companyId: CO, entityId: ISSUE, entityType: "issue" });
+    for (const ms of WORKSPACE_RETRY_MS) await closed.advance(ms);
+    expect(state(closed)?.preview ?? null).toBeNull();
+    expect(closed.gateway.calls.filter((c) => c.method === "POST")).toEqual([]);
+
+    // A newer run takes over: only its retries count, so the task is refused once, for the newer run.
+    const newer = await noWs();
+    await startRun(newer);
+    await newer.advance(WORKSPACE_RETRY_MS[0]!);
+    await startRun(newer, "run-2");
+    for (let i = 0; i < 12; i++) await newer.advance(40_000);
+    expect(state(newer)!.preview).toMatchObject({ status: "refused", runId: "run-2" });
+    expect(newer.timers).toHaveLength(0);
   });
 
   it("ignores runs on a project without live, and refuses a profile that declares egress without calling the gateway", async () => {

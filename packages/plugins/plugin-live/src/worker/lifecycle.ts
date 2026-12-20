@@ -1,7 +1,9 @@
 /**
  * Preview lifecycle from core events (plan rev 5, Approach 4 and 6):
  * - `agent.run.started` on a task in a live-enabled project: register the preview with the gateway and start it
- *   with the project's profile, in the task's execution workspace;
+ *   with the project's profile, in the task's execution workspace. A fresh isolated task gets its worktree a few
+ *   seconds after the run starts, so when there is no workspace yet the lookup is retried with a backoff (about
+ *   2 min in all) while that run is still the task's live run, and only then refused;
  * - `agent.run.finished|failed|cancelled`: tell the gateway the run ended (it stops the preview 10 min later);
  * - `issue.updated` to done or cancelled: stop the preview, purge its frames and drop Live's state for the issue.
  */
@@ -19,7 +21,14 @@ export interface LifecycleDeps {
   gateway: GatewayClient;
   now: () => number;
   emit: (issueId: string, companyId: string, event: Record<string, unknown>) => void;
+  schedule: (fn: () => void, ms: number) => void;
 }
+
+/** Waits between workspace lookups when a run starts before its task's workspace is attached (120 s in all). */
+export const WORKSPACE_RETRY_MS = [5_000, 10_000, 15_000, 20_000, 30_000, 40_000];
+const NO_WORKSPACE = "This task has no workspace on this server yet, so the preview cannot start.";
+
+type LiveIssue = NonNullable<Awaited<ReturnType<PluginContext["issues"]["get"]>>>;
 
 const payloadOf = (event: PluginEvent): Record<string, unknown> =>
   event.payload && typeof event.payload === "object" ? (event.payload as Record<string, unknown>) : {};
@@ -33,7 +42,14 @@ export function previewCwd(workspacePath: string, workdir: string): string | nul
   return cwd === root || cwd.startsWith(`${root}/`) ? cwd : null;
 }
 
-export function createLifecycle({ ctx, store, gateway, now, emit }: LifecycleDeps) {
+export function createLifecycle({ ctx, store, gateway, now, emit, schedule }: LifecycleDeps) {
+  /**
+   * Issue -> the run whose preview waits for the workspace. Race checked: a retry, a newer run on the same task, a
+   * run end and a close can all land while a lookup is in flight. Only the run named here may start the preview, the
+   * entry is checked again after the lookup and cleared before the gateway call (no await in between), so a task
+   * never gets a second start from a stale retry.
+   */
+  const waiting = new Map<string, string>();
   async function record(issueId: string, companyId: string, preview: PreviewRecord) {
     await store.withIssue(issueId, async (state) => ({ next: { ...state, preview }, result: undefined }));
     emit(issueId, companyId, { type: "preview", status: preview.status, error: preview.error, at: preview.updatedAt });
@@ -57,13 +73,33 @@ export function createLifecycle({ ctx, store, gateway, now, emit }: LifecycleDep
     }
     if (!entry) return;
     await store.linkRun(runId, { issueId, companyId });
+    // A newer run supersedes any retry left by an earlier one.
+    waiting.delete(issueId);
+    await startPreview(issue, companyId, runId, entry, 0);
+  }
+
+  async function startPreview(issue: LiveIssue, companyId: string, runId: string, entry: NonNullable<ReturnType<typeof projectConfig>>, attempt: number) {
+    const issueId = issue.id;
+    const base = { id: "", host: "", profile: "", runId, updatedAt: now() };
     const refused = (error: string, extra: Partial<PreviewRecord> = {}) =>
       record(issueId, companyId, { ...base, profile: entry.profile.name, status: "refused", error, ...extra });
 
     const workspace = issue.executionWorkspaceId ? await ctx.executionWorkspaces.get(issue.executionWorkspaceId, companyId) : null;
     const root = workspace?.path ?? workspace?.cwd ?? null;
     const cwd = root ? previewCwd(root, entry.profile.workdir) : null;
-    if (!cwd) return refused("This task has no workspace on this server yet, so the preview cannot start.");
+    // A retry stands down when a newer run took over, the run ended or the task closed while it looked.
+    if (attempt > 0 && waiting.get(issueId) !== runId) return;
+    if (!cwd) {
+      const delay = WORKSPACE_RETRY_MS[attempt];
+      if (delay === undefined) {
+        waiting.delete(issueId);
+        return refused(NO_WORKSPACE);
+      }
+      waiting.set(issueId, runId);
+      schedule(() => void retry(issueId, companyId, runId, entry, attempt + 1), delay);
+      return;
+    }
+    waiting.delete(issueId);
 
     const reg = await gateway.register({ issueId, companyId, profile: entry.profile.name });
     if (!reg.ok || !str(reg.body.id) || !str(reg.body.host)) return refused(reg.body.message ?? `The preview gateway refused (${reg.body.error ?? reg.status}).`);
@@ -74,11 +110,27 @@ export function createLifecycle({ ctx, store, gateway, now, emit }: LifecycleDep
     await record(issueId, companyId, { ...base, ...ids, profile: name, status: "running", error: null });
   }
 
+  async function retry(issueId: string, companyId: string, runId: string, entry: NonNullable<ReturnType<typeof projectConfig>>, attempt: number) {
+    try {
+      if (waiting.get(issueId) !== runId) return;
+      const issue = await ctx.issues.get(issueId, companyId);
+      if (!issue || CLOSED_STATUSES.has(String(issue.status))) {
+        if (waiting.get(issueId) === runId) waiting.delete(issueId);
+        return;
+      }
+      await startPreview(issue, companyId, runId, entry, attempt);
+    } catch (err) {
+      if (waiting.get(issueId) === runId) waiting.delete(issueId);
+      ctx.logger.warn("live: preview start retry failed", { issueId, error: err instanceof Error ? err.message : String(err) });
+    }
+  }
+
   async function onRunEnded(event: PluginEvent) {
     const runId = str(payloadOf(event).runId) ?? str(event.entityId);
     if (!runId) return;
     const link = await store.runLink(runId);
     if (!link || link.companyId !== event.companyId) return;
+    if (waiting.get(link.issueId) === runId) waiting.delete(link.issueId);
     const preview = (await store.read(link.issueId)).preview;
     // Another run on the same task may have started since; only the run that owns the preview ends it.
     if (!preview?.id || preview.runId !== runId || preview.status !== "running") return;
@@ -89,6 +141,7 @@ export function createLifecycle({ ctx, store, gateway, now, emit }: LifecycleDep
 
   /** Stops and purges every preview of the issue (from state and from the gateway's registry), then drops the state. */
   async function purge(issueId: string, companyId: string) {
+    waiting.delete(issueId);
     const state: LiveIssueState = await store.read(issueId);
     const ids = new Set<string>(state.preview?.id ? [state.preview.id] : []);
     const listed = await gateway.list();
