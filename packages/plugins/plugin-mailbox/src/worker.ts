@@ -1,4 +1,4 @@
-import { jobCompanyIds, normalizeToolResult } from "@partnersinbiz/pib-plugin-kit";
+import { jobCompanyIds, normalizeToolResult, registerDecisionsRollupJob } from "@partnersinbiz/pib-plugin-kit";
 import { DAILY_DAYS, shapeDaily } from "./daily.js";
 import { randomUUID } from "node:crypto";
 import {
@@ -427,6 +427,7 @@ const plugin = definePlugin({
       return recordHandoff(handoffDeps(ctx, companyId), { messageId, scope: handoffScope(params.scope), issueId: requiredString(params, "issueId") });
     });
 
+    registerDecisionsRollupJob(ctx, PLUGIN_ID);
     ctx.jobs.register(SYNC_JOB_KEY, async () => {
       await trackJob(ctx, SYNC_JOB_KEY, async () => {
         const result = await runSyncJob(requireEnv());

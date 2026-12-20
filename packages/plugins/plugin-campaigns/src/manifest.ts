@@ -1,5 +1,5 @@
 import type { JsonSchema, PaperclipPluginManifestV1 } from "@paperclipai/plugin-sdk";
-import { COCKPIT_ROUTE, jevConfigSchema, secretField, SETUP_STATUS_ROUTE } from "@partnersinbiz/pib-plugin-kit";
+import { COCKPIT_ROUTE, DECISIONS_ROLLUP_JOB, decisionsRollupSettingSchema, jevConfigSchema, secretField, SETUP_STATUS_ROUTE } from "@partnersinbiz/pib-plugin-kit";
 import { CAMPAIGNS_PROJECT_KEY, PLUGIN_ID, PLUGIN_VERSION } from "./namespace.js";
 import { SKILLS } from "./skills.js";
 import { CAMPAIGN_TOOLS } from "./tools.js";
@@ -48,6 +48,7 @@ const instanceConfigSchema: JsonSchema = {
       },
     },
     jev: jevConfigSchema() as unknown as JsonSchema,
+    decisionsRollupEnabled: decisionsRollupSettingSchema(),
   },
 };
 
@@ -69,6 +70,8 @@ const manifest: PaperclipPluginManifestV1 = {
     "agent.tools.register",
     "skills.managed",
     "jobs.schedule",
+    // The nightly Gemini Decisions spend rollup (PAR-21483 T3a). Stop-first.
+    "finance.events.create",
     "events.subscribe",
     "events.emit",
     "secrets.read-ref",
@@ -113,6 +116,7 @@ const manifest: PaperclipPluginManifestV1 = {
     },
   ],
   jobs: [
+    { ...DECISIONS_ROLLUP_JOB },
     {
       jobKey: "open-due-steps",
       displayName: "Open due campaign steps",

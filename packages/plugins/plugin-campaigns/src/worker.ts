@@ -200,6 +200,7 @@ import { abSuggestionFor, campaignAssignee, handSentEmail, onMailReceived, onSen
 import { customKeysOf, gapSentences, hasBlockingGap, mergeGaps } from "./merge.js";
 import { listMergeValuesTool, setMergeValuesTool } from "./merge-values.js";
 import { PLUGIN_ID } from "./namespace.js";
+import { registerDecisionsRollupJob } from "@partnersinbiz/pib-plugin-kit";
 import { campaignsGrowthStore, campaignsGrowthToolsHost } from "./growth-host.js";
 import { linkCampaignToExperiment, measureExperimentsJob } from "./growth-measure.js";
 import { weeklyReviewJob } from "./weekly-review.js";
@@ -368,6 +369,7 @@ const plugin = definePlugin({
       const person = context.actor.agentId || context.actor.type !== "user" ? null : context.actor.userId ?? null;
       return promoteTranche(ctx, companyId, await requireCampaign(ctx, companyId, requiredString(params, "campaignId")), person);
     });
+    registerDecisionsRollupJob(ctx, PLUGIN_ID);
     ctx.jobs.register("open-due-steps", () => trackJob(ctx, "open-due-steps", async () => {
       // Catch up on approvals and step issues whose events were missed (delivery is at-most-once).
       await catchUpApprovals(ctx);

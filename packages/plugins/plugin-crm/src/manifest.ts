@@ -1,5 +1,5 @@
 import type { JsonSchema, PaperclipPluginManifestV1 } from "@paperclipai/plugin-sdk";
-import { COCKPIT_ROUTE, jevConfigSchema, secretField, SETUP_STATUS_ROUTE } from "@partnersinbiz/pib-plugin-kit";
+import { COCKPIT_ROUTE, DECISIONS_ROLLUP_JOB, decisionsRollupSettingSchema, jevConfigSchema, secretField, SETUP_STATUS_ROUTE } from "@partnersinbiz/pib-plugin-kit";
 import { LEAD_ENDPOINT_KEY } from "./lead-form.js";
 import { EVENTS_ENDPOINT_KEY, SIGN_ENDPOINT_KEY } from "./endpoints.js";
 import { CARD_COMPANY, CARD_CONTACT } from "./card-types.js";
@@ -42,6 +42,7 @@ const instanceConfigSchema: JsonSchema = {
         "Optional. The address visitors and WordPress sites reach this Paperclip on, e.g. https://paperclip.partnersinbiz.online (the default). It is used to download the PiB Connector when an agent runs wp-connector update (it must be a host the Connector accepts for self-updates) and to build the lead form snippet and endpoint addresses clients put on their sites.",
     },
     jev: jevConfigSchema() as unknown as JsonSchema,
+    decisionsRollupEnabled: decisionsRollupSettingSchema(),
     canary: {
       type: "object",
       title: "Canary client",
@@ -130,6 +131,8 @@ const manifest: PaperclipPluginManifestV1 = {
     "agent.tools.register",
     "skills.managed",
     "jobs.schedule",
+    // The nightly Gemini Decisions spend rollup (PAR-21483 T3a). Stop-first.
+    "finance.events.create",
     "events.subscribe",
     "events.emit",
     "plugin.state.read",
@@ -185,6 +188,7 @@ const manifest: PaperclipPluginManifestV1 = {
     },
   ],
   jobs: [
+    { ...DECISIONS_ROLLUP_JOB },
     {
       jobKey: "open-due-steps",
       displayName: "Open due sequence steps",

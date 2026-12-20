@@ -1,5 +1,5 @@
 import type { PaperclipPluginManifestV1 } from "@paperclipai/plugin-sdk";
-import { COCKPIT_ROUTE, SETUP_STATUS_ROUTE } from "@partnersinbiz/pib-plugin-kit";
+import { COCKPIT_ROUTE, DECISIONS_ROLLUP_JOB, SETUP_STATUS_ROUTE } from "@partnersinbiz/pib-plugin-kit";
 import { instanceConfigSchema } from "./config.js";
 import { DOMAIN_JOB_KEY, ESP_ENDPOINT, MAIL_CARD, SES_ENDPOINT, SETUP_STATUS_JOB_KEY, SYNC_JOB_KEY, UNSUBSCRIBE_ENDPOINT } from "./constants.js";
 import { PLUGIN_ID, PLUGIN_VERSION } from "./namespace.js";
@@ -39,6 +39,8 @@ const manifest: PaperclipPluginManifestV1 = {
     "agent.tools.register",
     "skills.managed",
     "jobs.schedule",
+    // The nightly Gemini Decisions spend rollup (PAR-21483 T3a). Stop-first.
+    "finance.events.create",
     "events.subscribe",
     "events.emit",
     "api.routes.register",
@@ -58,6 +60,7 @@ const manifest: PaperclipPluginManifestV1 = {
   tools: MAILBOX_TOOLS,
   skills: SKILLS,
   jobs: [
+    { ...DECISIONS_ROLLUP_JOB },
     {
       jobKey: SYNC_JOB_KEY,
       displayName: "Sync Gmail",

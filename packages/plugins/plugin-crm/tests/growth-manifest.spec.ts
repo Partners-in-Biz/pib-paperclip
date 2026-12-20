@@ -12,16 +12,17 @@ const NEW_TOOLS = [...ESIGN_TOOLS, ...GROWTH_TOOLS];
 
 describe("what 0.14.0 declares", () => {
   it("is the next version, in the package and the manifest", async () => {
-    expect(PLUGIN_VERSION).toBe("0.67.5");
+    expect(PLUGIN_VERSION).toBe("0.68.0");
     const pkg = JSON.parse((await import("node:fs")).readFileSync(new URL("../package.json", import.meta.url), "utf8")) as { version: string };
-    expect(pkg.version).toBe("0.67.5");
+    expect(pkg.version).toBe("0.68.0");
   });
 
   it("adds no capability and no core table: the host already lets this plugin do all of it", () => {
     // These are the capabilities and read tables of 0.13.0; a new one would force an approval, so a change here is deliberate.
+    // 0.68.0 adds finance.events.create for the Decisions spend rollup (PAR-21590, stop-first).
     expect(manifest.capabilities).toEqual([
       "companies.read", "access.members.read", "agents.read", "authorization.grants.read", "authorization.grants.write", "database.namespace.migrate", "database.namespace.read",
-      "database.namespace.write", "agent.tools.register", "skills.managed", "jobs.schedule", "events.subscribe", "events.emit", "plugin.state.read", "plugin.state.write", "secrets.read-ref",
+      "database.namespace.write", "agent.tools.register", "skills.managed", "jobs.schedule", "finance.events.create", "events.subscribe", "events.emit", "plugin.state.read", "plugin.state.write", "secrets.read-ref",
       "projects.read", "http.outbound", "issues.read", "issues.create", "issues.update", "issues.wakeup", "issue.comments.create", "issue.interactions.create", "issue.interactions.read", "issue.documents.write", "api.routes.register",
       "webhooks.receive", "ui.page.register", "ui.sidebar.register", "activity.log.write",
     ]);
@@ -30,7 +31,7 @@ describe("what 0.14.0 declares", () => {
 
   it("declares three public endpoints, each its own key, and the same jobs as before (the new work rides in the care job)", () => {
     expect((manifest.webhooks ?? []).map((hook) => hook.endpointKey)).toEqual(["lead", "sign", "ev"]);
-    expect((manifest.jobs ?? []).map((job) => job.jobKey)).toEqual(["open-due-steps", "redeliver-mail", "held-leads", "emit-recent", "emit-all", "setup-status", "sales-daily", "services-check", "site-monitor", "client-care", "client-health", "client-report-monthly", "sales-weekly", "own-metrics"]);
+    expect((manifest.jobs ?? []).map((job) => job.jobKey)).toEqual(["decisions-spend-rollup", "open-due-steps", "redeliver-mail", "held-leads", "emit-recent", "emit-all", "setup-status", "sales-daily", "services-check", "site-monitor", "client-care", "client-health", "client-report-monthly", "sales-weekly", "own-metrics"]);
   });
 
   it("declares every new tool once, with every parameter described and no extra parameters accepted", () => {
@@ -96,5 +97,14 @@ describe("what 0.14.0 declares", () => {
     expect((await esignSetupItem(booted.harness.ctx, CO)).steps!.join("\n")).toContain("docs/esign-legal-review.md");
     // The owner is told, before turning it on for a real client, that the sent email holds the link and who must not read it.
     expect((await esignSetupItem(booted.harness.ctx, CO)).steps!.join("\n")).toMatch(/no agent should be able to read the mailbox the signing emails are sent from/);
+  });
+});
+
+describe("Decisions spend rollup (PAR-21590)", () => {
+  it("declares finance.events.create, the nightly job and the kill switch setting", () => {
+    expect(manifest.capabilities).toContain("finance.events.create");
+    expect(manifest.jobs).toContainEqual(expect.objectContaining({ jobKey: "decisions-spend-rollup", schedule: "15 1 * * *" }));
+    const props = (manifest.instanceConfigSchema as { properties: Record<string, { type?: string; default?: unknown }> }).properties;
+    expect(props.decisionsRollupEnabled).toMatchObject({ type: "boolean", default: true });
   });
 });

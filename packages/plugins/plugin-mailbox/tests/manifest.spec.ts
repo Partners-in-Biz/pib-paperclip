@@ -29,11 +29,12 @@ describe("manifest", () => {
   });
 
   it("declares the Gmail job, the OAuth route and the capabilities it uses", () => {
-    expect(manifest.version).toBe("0.18.1");
+    expect(manifest.version).toBe("0.19.0");
     for (const cap of ["jobs.schedule", "http.outbound", "secrets.read-ref", "events.emit", "events.subscribe", "api.routes.register", "plugin.state.read", "plugin.state.write", "issues.create", "issues.wakeup", "issues.read", "issues.update", "issue.comments.create", "issue.attachments.read", "issue.attachments.write", "ui.page.register", "agents.read", "webhooks.receive", "access.members.read"]) {
       expect(manifest.capabilities).toContain(cap);
     }
     expect(manifest.jobs).toEqual([
+      expect.objectContaining({ jobKey: "decisions-spend-rollup", schedule: "15 1 * * *" }),
       expect.objectContaining({ jobKey: "sync-mailbox", schedule: "*/2 * * * *" }),
       expect.objectContaining({ jobKey: "setup-status", schedule: "29 * * * *" }),
       expect.objectContaining({ jobKey: "check-domain-health", schedule: "17 5 * * *" }),
@@ -78,5 +79,14 @@ describe("config", () => {
     expect(parseTriageAssignee("xyz")).toEqual({ agentId: "xyz" });
     expect(validateMailboxConfig({ publicBaseUrl: "http://example.com", sendRatePerMinute: 0 }).errors).toHaveLength(2);
     expect(validateMailboxConfig({ encryptionKey: "typed-in" }).warnings).toHaveLength(1);
+  });
+});
+
+describe("Decisions spend rollup (PAR-21590)", () => {
+  it("declares finance.events.create, the nightly job and the kill switch setting", () => {
+    expect(manifest.capabilities).toContain("finance.events.create");
+    expect(manifest.jobs).toContainEqual(expect.objectContaining({ jobKey: "decisions-spend-rollup", schedule: "15 1 * * *" }));
+    const props = (manifest.instanceConfigSchema as { properties: Record<string, { type?: string; default?: unknown }> }).properties;
+    expect(props.decisionsRollupEnabled).toMatchObject({ type: "boolean", default: true });
   });
 });
