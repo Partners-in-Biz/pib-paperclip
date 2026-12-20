@@ -63,6 +63,8 @@ export interface CardSettings {
   resolution?: string;
   background?: string;
   task?: string;
+  /** The Sticker preset (PAR-21344): image models only; the result is cut out of its background. */
+  sticker?: boolean;
 }
 
 /** The card's settings from its props. Unknown or malformed values fall back; never throws. */
@@ -94,6 +96,7 @@ export function settingsFromProps(props: Record<string, string | number | boolea
     ...(resolution ? { resolution } : {}),
     ...(background ? { background } : {}),
     ...(task ? { task } : {}),
+    ...(p.sticker === "1" && kind === "image" && !task ? { sticker: true } : {}),
   };
 }
 
@@ -108,6 +111,7 @@ export function propsFromSettings(s: CardSettings): Record<string, string> {
   if (s.resolution) out.resolution = s.resolution;
   if (s.background && s.background !== "auto") out.background = s.background;
   if (s.task) out.task = s.task;
+  if (s.sticker && s.kind === "image" && !s.task) out.sticker = "1";
   // Escapes and multi-byte text can grow a prompt; cut it until the whole set fits.
   while (bytes(out) > PROPS_MAX_BYTES && out.prompt) out.prompt = out.prompt.slice(0, Math.max(0, out.prompt.length - Math.max(1, Math.ceil((bytes(out) - PROPS_MAX_BYTES) / 2))));
   return out;
@@ -234,6 +238,8 @@ export function estimateFromReply(out: unknown): Estimate {
 export type GenerateStep =
   | { step: "idle" }
   | { step: "estimating" }
+  /** The photo path is running (upload, cut-out, save); nothing to price. */
+  | { step: "cutting" }
   | { step: "confirm"; estimate: Estimate; notice?: string }
   | { step: "sending"; estimate: Estimate }
   | { step: "message"; text: string; tone: "info" | "error" };

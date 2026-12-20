@@ -9,6 +9,7 @@ import { usePluginData, type PluginCanvasNodeProps } from "@paperclipai/plugin-s
 import { tokens } from "@partnersinbiz/pib-plugin-ui";
 import { useStudioAction } from "./action.js";
 import { boardScopeOf } from "./board-client.js";
+import { photoProblem, stickerCardFromPhoto } from "./board-sticker.js";
 import {
   boardModels, estimateFromReply, geminiReadyFrom, inputCandidates, isClientChanged, isOpen, MAX_INPUTS, outputNodeOp, outputPlace, POLL_MS, queueLabel, queueStateFromReply,
   refusalText, resolveInputs, saveSettingsOp, settingsFromProps, type BoardModel, type BoardNode, type CardSettings, type GenerateStep, type InputCandidate, type QueueState,
@@ -38,6 +39,8 @@ export interface GenerateCardViewProps {
   onGenerate: () => void;
   onConfirm: () => void;
   onCancel: () => void;
+  /** A picture chosen for the photo path (a sticker, no provider, no credits). */
+  onPhoto?: (file: File) => void;
   /** Removes this card from the board. */
   onClose?: () => void;
   /** The models to offer; default: every model but Gemini's (offered once its key is set). */
@@ -47,14 +50,14 @@ export interface GenerateCardViewProps {
 /** The card for one state. Exported for the render harness and tests. */
 export function GenerateCardView(v: GenerateCardViewProps) {
   const { settings: s, canEdit, step } = v;
-  const busy = step.step === "estimating" || step.step === "sending";
+  const busy = step.step === "estimating" || step.step === "sending" || step.step === "cutting";
   const offered = v.models ?? boardModels(false);
   const models = offered.filter((m) => m.kind === s.kind);
   const activeModel = models.find((m) => m.id === s.model);
   const taskVal = activeModel?.tasks?.length && s.task && activeModel.tasks.includes(s.task) ? s.task : undefined;
   const promptOptional = taskVal === "upscale" || taskVal === "decompose";
   const canGo = canEdit && !busy && Boolean(s.model) && (promptOptional ? s.inputKeys.length > 0 : Boolean(s.prompt.trim()));
-  const setKind = (kind: "image" | "video") => v.onChange({ ...s, kind, model: offered.find((m) => m.kind === kind)?.id ?? "", resolution: undefined, background: undefined, task: undefined }, true);
+  const setKind = (kind: "image" | "video") => v.onChange({ ...s, kind, model: offered.find((m) => m.kind === kind)?.id ?? "", resolution: undefined, background: undefined, task: undefined, sticker: undefined }, true);
   const allowedRes = (activeModel?.resolutions ?? []).filter((r) => !(taskVal === "upscale" && r === "1K") && !((taskVal === "svg_layering" || taskVal === "decompose") && r === "8K"));
   const resVal = s.resolution && allowedRes.includes(s.resolution) ? s.resolution : (taskVal && allowedRes.includes("2K") ? "2K" : allowedRes[0] ?? "");
   const bgVal = activeModel?.backgrounds?.length && s.background && activeModel.backgrounds.includes(s.background) ? s.background : "auto";
@@ -80,7 +83,7 @@ export function GenerateCardView(v: GenerateCardViewProps) {
       </div>
       <label style={{ display: "grid", gap: 4, minWidth: 0 }}>
         <span style={label}>Model</span>
-        <select value={s.model} disabled={!canEdit || busy} onChange={(e) => v.onChange({ ...s, model: e.target.value, resolution: undefined, background: undefined, task: undefined }, true)} style={control}>
+        <select value={s.model} disabled={!canEdit || busy} onChange={(e) => v.onChange({ ...s, model: e.target.value, resolution: undefined, background: undefined, task: undefined, sticker: undefined }, true)} style={control}>
           {models.map((m) => <option key={m.id} value={m.id}>{m.label}</option>)}
         </select>
       </label>
@@ -97,7 +100,7 @@ export function GenerateCardView(v: GenerateCardViewProps) {
           {activeModel.tasks?.length ? (
             <label style={{ display: "grid", gap: 2, minWidth: 0 }}>
               <span style={label}>Mode</span>
-              <select aria-label="Mode" value={taskVal ?? ""} disabled={!canEdit || busy} onChange={(e) => v.onChange({ ...s, task: e.target.value || undefined }, true)} style={control}>
+              <select aria-label="Mode" value={taskVal ?? ""} disabled={!canEdit || busy} onChange={(e) => v.onChange({ ...s, task: e.target.value || undefined, sticker: undefined }, true)} style={control}>
                 <option value="">Image</option>
                 <option value="svg_layering">Editable SVG</option>
                 <option value="upscale">Upscale</option>
@@ -116,6 +119,12 @@ export function GenerateCardView(v: GenerateCardViewProps) {
             </label>
           ) : null}
         </div>
+      ) : null}
+      {s.kind === "image" && !taskVal ? (
+        <label style={{ display: "flex", gap: 6, alignItems: "center", minWidth: 0, fontSize: 12 }}>
+          <input type="checkbox" checked={Boolean(s.sticker)} disabled={!canEdit || busy} onChange={(e) => v.onChange({ ...s, sticker: e.target.checked || undefined }, true)} />
+          <span style={{ minWidth: 0, overflowWrap: "anywhere" }}>Sticker: die-cut, background removed (no extra cost)</span>
+        </label>
       ) : null}
       <label style={{ display: "grid", gap: 4, minWidth: 0 }}>
         <span style={label}>Prompt</span>
@@ -154,14 +163,30 @@ export function GenerateCardView(v: GenerateCardViewProps) {
         </div>
       ) : (
         <button type="button" disabled={!canGo} onClick={v.onGenerate} style={button(true, !canGo, false)}>
-          {step.step === "estimating" ? "Pricing…" : "Generate…"}
+          {step.step === "estimating" ? "Pricing…" : step.step === "cutting" ? "Making the sticker…" : "Generate…"}
         </button>
       )}
+      {canEdit && v.onPhoto ? (
+        <label style={{ display: "grid", gap: 4, minWidth: 0 }}>
+          <span style={label}>Or make a sticker from a photo (free)</span>
+          <input type="file" aria-label="Photo for a sticker" accept="image/png,image/jpeg,image/webp" disabled={busy} style={control} onChange={(e) => { const f = e.target.files?.[0]; e.target.value = ""; if (f) v.onPhoto?.(f); }} />
+        </label>
+      ) : null}
       {!canEdit ? <p style={line}>You can view this board but not generate on it.</p> : null}
       {step.step === "message" ? <p role="status" style={{ ...line, color: step.tone === "error" ? tokens.destructive : tokens.muted }}>{step.text}</p> : null}
       {v.queue ? <p role="status" aria-label="Last generation" style={line}>Last: {queueLabel(v.queue)}</p> : null}
     </section>
   );
+}
+
+/** The file's bytes as base64 (no data: prefix). */
+export function readBase64(file: Blob): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const r = new FileReader();
+    r.onload = () => resolve(String(r.result).replace(/^data:[^,]*,/, ""));
+    r.onerror = () => reject(new Error("The picture couldn't be read."));
+    r.readAsDataURL(file);
+  });
 }
 
 export async function readBoard(companyId: string, boardId: string): Promise<BoardNode[]> {
@@ -178,6 +203,9 @@ export function StudioGenerateCard(props: PluginCanvasNodeProps) {
   const estimate = useStudioAction("estimate");
   const generate = useStudioAction("generate");
   const status = useStudioAction("board-generation");
+  const boardClient = useStudioAction("board-client");
+  const uploadImage = useStudioAction("upload-image");
+  const makeSticker = useStudioAction("make-sticker");
   // Studio's page data already lists a Gemini model only when its key is set; the card follows that list.
   const overview = usePluginData<{ models?: Array<{ id: string }> }>("overview", companyId ? { companyId } : undefined);
   const models = boardModels(geminiReadyFrom(overview.data?.models));
@@ -210,6 +238,7 @@ export function StudioGenerateCard(props: PluginCanvasNodeProps) {
     ...(settings.resolution ? { resolution: settings.resolution } : {}),
     ...(settings.background && settings.background !== "auto" && settings.task !== "upscale" ? { background: settings.background } : {}),
     ...(settings.task ? { task: settings.task } : {}),
+    ...(settings.sticker && settings.kind === "image" && !settings.task ? { sticker: true } : {}),
     ...(assetIds.length ? { referenceAssetIds: assetIds } : {}),
   });
 
@@ -263,6 +292,26 @@ export function StudioGenerateCard(props: PluginCanvasNodeProps) {
     }
   };
 
+  // The photo path: no provider and no credits, so no estimate step. The sticker lands as its own Studio asset card.
+  const onPhoto = async (file: File) => {
+    if (!companyId) return;
+    const problem = photoProblem(file);
+    if (problem) return setStep({ step: "message", text: problem, tone: "error" });
+    setStep({ step: "cutting" });
+    try {
+      const items = await readBoard(companyId, props.boardId);
+      const op = await stickerCardFromPhoto(
+        { boardClient, uploadImage, makeSticker, readBase64 },
+        { file, companyId, boardScope, at: outputPlace(items, props.nodeKey, outputs) },
+      );
+      await props.applyOps([op]);
+      setOutputs((n) => n + 1);
+      setStep({ step: "message", text: "Sticker made. It is in its own card next to this one.", tone: "info" });
+    } catch (error) {
+      setStep({ step: "message", text: refusalText(error), tone: "error" });
+    }
+  };
+
   // The last generation's queue state, until it is done or failed.
   const last = settings.lastGenerationId;
   useEffect(() => {
@@ -289,6 +338,6 @@ export function StudioGenerateCard(props: PluginCanvasNodeProps) {
   }, [last, companyId, props.boardProjectId, props.boardId, status]);
 
   return (
-    <GenerateCardView models={models} settings={settings} canEdit={canEdit} step={step} queue={queue} inputs={inputs} pickingInputs={picking} onChange={onChange} onPickInputs={onPickInputs} onGenerate={() => void onGenerate()} onConfirm={() => void onConfirm()} onCancel={() => setStep({ step: "idle" })} onClose={() => void props.applyOps([{ op: "delete", key: props.nodeKey }]).catch(() => setStep({ step: "message", text: "The card couldn't be closed.", tone: "error" }))} />
+    <GenerateCardView models={models} settings={settings} canEdit={canEdit} step={step} queue={queue} inputs={inputs} pickingInputs={picking} onChange={onChange} onPickInputs={onPickInputs} onGenerate={() => void onGenerate()} onConfirm={() => void onConfirm()} onPhoto={(f) => void onPhoto(f)} onCancel={() => setStep({ step: "idle" })} onClose={() => void props.applyOps([{ op: "delete", key: props.nodeKey }]).catch(() => setStep({ step: "message", text: "The card couldn't be closed.", tone: "error" }))} />
   );
 }

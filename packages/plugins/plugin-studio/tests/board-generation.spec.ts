@@ -59,9 +59,9 @@ describe("board generation through the worker's actions", () => {
     const out = await harness.performAction("generate", card, as(MEMBER));
     expect(out).toMatchObject({ status: "queued", client: null });
     const insert = writes.find((w) => /INSERT INTO \S+\.generations/.test(w.sql))!;
-    // $20-$22 origin, acting person, inputs; $23-$25 are the Books bridge columns (PAR-20679), unset on the page path.
+    // $20-$22 origin, acting person, inputs; $23-$25 are the Books bridge columns (PAR-20679), $26 the sticker flag; all unset on the page path.
     expect(insert.params.slice(19, 22)).toEqual(["board", MEMBER, JSON.stringify(["node-a"])]);
-    expect(insert.params.slice(22)).toEqual([null, null, null]);
+    expect(insert.params.slice(22)).toEqual([null, null, null, false]);
   });
 
   it("a viewer cannot estimate or generate", async () => {
