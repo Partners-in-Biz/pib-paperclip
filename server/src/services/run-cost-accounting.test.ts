@@ -201,6 +201,24 @@ const support = await getEmbeddedPostgresTestSupport();
     expect(events[0].costStatus).not.toBe("unpriced");
   });
 
+  it("books late growth from an untyped subscription receipt as subscription_included", async () => {
+    const sourceId = randomUUID();
+    const owner = await seed({ usageJson: { accountingReceiptSourceId: sourceId, accountingReceiptSequence: 0 } });
+    const untyped = (sequence: number, inputTokens: number) => {
+      const item = hermesReceiptWithoutBillingType(owner, sourceId, "claude-subscription-directsdk-experimental");
+      return { ...item, sequence, receipt: { ...item.receipt, usageBasis: "per_run" as const, usage: { inputTokens, cachedInputTokens: 0, outputTokens: 2 } } };
+    };
+    await persistUsageReceipt(db, untyped(1, 100));
+    await accountRunCost(db, owner.runId);
+    await persistUsageReceipt(db, untyped(2, 120));
+    for (let attempt = 0; attempt < 2; attempt++) await accountRunCost(db, owner.runId);
+    const charges = await db.select().from(costEvents).where(eq(costEvents.heartbeatRunId, owner.runId));
+    expect(charges.reduce((sum, charge) => sum + charge.inputTokens, 0)).toBe(120);
+    expect(charges.every(charge => charge.billingType === "subscription_included" && Number(charge.costCents) === 0)).toBe(true);
+    const [run] = await db.select().from(heartbeatRuns).where(eq(heartbeatRuns.id, owner.runId));
+    expect(run.accountingLastError).toBeNull();
+  });
+
   it("keeps billing unknown for a receipt with no billingType and no provider", async () => {
     const sourceId = randomUUID();
     const owner = await seed({ status: "failed", usageJson: { accountingReceiptSourceId: sourceId, accountingReceiptSequence: 0 } });
