@@ -29,6 +29,7 @@ export function fakeGateway() {
   const calls: GatewayCall[] = [];
   const previews = new Map<string, { id: string; issueId: string; companyId: string; status: string }>();
   const answers: Record<string, { status: number; body: unknown }> = {};
+  const frames: Array<{ name: string; at: number; png: Buffer }> = [];
   let n = 0;
   const reply = (status: number, body: unknown) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
   async function fetchGateway(path: string, init?: RequestInit): Promise<Response> {
@@ -44,6 +45,12 @@ export function fakeGateway() {
       previews.set(id, { id, issueId: String(body!.issueId), companyId: String(body!.companyId), status: "registered" });
       return reply(existing ? 200 : 201, { id, host: `${id}.live.example`, newHost: !existing });
     }
+    const fm = /^\/previews\/([^/]+)\/frames(?:\/([^/]+))?$/.exec(path);
+    if (method === "GET" && fm && previews.has(fm[1]!)) {
+      if (!fm[2]) return reply(200, { frames: frames.map((f) => ({ name: f.name, at: f.at, bytes: f.png.length })) });
+      const hit = frames.find((f) => f.name === decodeURIComponent(fm[2]!));
+      return hit ? new Response(new Uint8Array(hit.png), { status: 200, headers: { "content-type": "image/png" } }) : reply(404, { error: "not_found" });
+    }
     const m = /^\/previews\/([^/]+)\/([a-z-]+)$/.exec(path);
     const p = m ? previews.get(m[1]!) : undefined;
     if (!p) return reply(404, { error: "not_found" });
@@ -52,7 +59,7 @@ export function fakeGateway() {
     if (m![2] === "purge") return reply(404, { error: "not_found" }); // no T5 snapshotter yet
     return reply(200, { id: p.id, status: p.status });
   }
-  return { fetchGateway, calls, previews, answers };
+  return { fetchGateway, calls, previews, answers, frames };
 }
 
 export function userActor(userId = USER, extra: Record<string, unknown> = {}) {

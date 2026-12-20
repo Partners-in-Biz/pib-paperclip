@@ -14,6 +14,8 @@ export const ACCESS_TABLE: AccessTable = Object.freeze({
   "live.token": PERSON,
   "live.pin": PERSON,
   "live.pins": PERSON,
+  "live.frames": PERSON,
+  "live.frame": PERSON,
   "tool:live_note": AGENT_TOOL,
   "tool:live_pending_pins": AGENT_TOOL,
   "tool:live_ack_pin": AGENT_TOOL,

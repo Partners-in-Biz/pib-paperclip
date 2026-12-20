@@ -1,6 +1,6 @@
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
-import { CO, CONFIG, ISSUE, KEY, PLAIN_ISSUE, PROFILE, RUN, USER, runCtx, startLive, startRun, userActor, type Live } from "./helpers.js";
+import { AGENT, CO, CONFIG, ISSUE, KEY, PLAIN_ISSUE, PROFILE, RUN, USER, runCtx, startLive, startRun, userActor, type Live } from "./helpers.js";
 import { AMBER_MS, COALESCE_MS, flatText, pageDataBlock, pinCommentBody } from "../src/worker/pins.js";
 import { previewCwd } from "../src/worker/lifecycle.js";
 import { safeWorkdir } from "../src/worker/config.js";
@@ -287,5 +287,39 @@ describe("helpers", () => {
     expect(previewCwd("relative/path", "ui")).toBeNull();
     for (const bad of ["../x", "/etc", "a/../../b", "a\\b"]) expect(() => safeWorkdir(bad), bad).toThrow();
     expect(safeWorkdir("./ui/")).toBe("ui");
+  });
+});
+
+describe("live.frames and live.frame (the frame timeline)", () => {
+  const PNG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3]);
+  const NAME = "1766224800000-abcdef01.png";
+
+  it("lists the saved frames and returns one as a data URL", async () => {
+    const live = await startLive();
+    await startRun(live);
+    live.gateway.frames.push({ name: NAME, at: 1766224800000, png: PNG });
+    expect(await live.act("live.frames", { issueId: ISSUE })).toEqual({ ok: true, frames: [{ name: NAME, at: 1766224800000 }] });
+    const one = await live.act<{ ok: boolean; dataUrl: string }>("live.frame", { issueId: ISSUE, name: NAME });
+    expect(one.dataUrl).toBe(`data:image/png;base64,${PNG.toString("base64")}`);
+  });
+
+  it("answers nothing before a preview exists, and refuses a name that is not a frame name", async () => {
+    const live = await startLive();
+    expect(await live.act("live.frames", { issueId: ISSUE })).toEqual({ ok: true, frames: [] });
+    await startRun(live);
+    for (const name of ["../../etc/passwd", "x.png", `${NAME}/../..`, ""]) {
+      expect(await live.act("live.frame", { issueId: ISSUE, name }), name).toMatchObject({ ok: false, code: "LIVE_NO_FRAME" });
+    }
+    expect(live.gateway.calls.filter((c) => c.path.includes("/frames/"))).toEqual([]);
+  });
+
+  it("refuses an agent, a restricted member and a task the person cannot read", async () => {
+    const live = await startLive();
+    await startRun(live);
+    for (const actor of [{ type: "agent", userId: null, agentId: AGENT, companyId: CO, onBehalfOfUserId: USER, onBehalfOfRestricted: false }, userActor(USER, { onBehalfOfRestricted: true })]) {
+      expect(await live.act("live.frames", { issueId: ISSUE }, actor)).toMatchObject({ ok: false });
+      expect(await live.act("live.frame", { issueId: ISSUE, name: NAME }, actor)).toMatchObject({ ok: false });
+    }
+    expect(await live.act("live.frames", { issueId: "issue-elsewhere" })).toMatchObject({ ok: false });
   });
 });
