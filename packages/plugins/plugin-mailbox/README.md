@@ -64,6 +64,14 @@ Listens to `plugin.<sender>.mail.send.requested` for every kit `MAIL_SENDERS` pl
 - A retry first looks the message up by its Message-ID, so an attempt Gmail accepted is not sent twice.
 - Over the rate, Gmail down or the account needs reconnecting: nothing is stored and the sender's outbox retries. No connected account, a bad address, an expired attachment link or a message Gmail refuses: `failed` with `permanent: true`. The Sent tab retries by hand.
 
+## 0.18.0: a Google OAuth client per mailbox (PAR-21281, PAR-20329 T1)
+
+- Migration 015: `accounts.oauth_client` (`internal`, `agent`, or NULL = the legacy shared client), `accounts.last_good_sync_at`, `oauth_sessions.oauth_client`, and `handed_to_gmail` added to the message status list. Additive only.
+- Settings: `google.internal` and `google.agent` (client id plus client secret ref each) and `google.internalDomains`. While neither new client id is saved, every connect stays on the legacy client as before.
+- Once one is saved, connecting asks for the address first: a domain in `internalDomains` uses the internal client, any other address the agent client (a class whose client is not saved yet keeps the legacy client). Fail closed: an empty, missing or unreadable `internalDomains` refuses every connect, and nothing ever defaults to the agent client.
+- The callback refuses a Google account whose verified `email` claim is in the other class, or differs from the Gmail profile. Token refresh uses the row's own client.
+- Rollback: revert the plugin. Old code ignores the new columns and refreshes every row on the legacy client, so a mailbox already reconnected on a new client must reconnect again (only works before 1 Feb 2027).
+
 ## 0.17.0: mail text is removed after 30 days (PAR-20329 T2)
 
 - A daily step in the hourly housekeeping blanks Google-derived text of mail older than 30 days (body, snippet, triage, category, scores, attachment list; the stored draft of settled sends) and deletes old message decisions. Ids, addresses, subject, labels, dates, client refs and send records stay.

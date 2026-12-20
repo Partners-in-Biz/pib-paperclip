@@ -77,6 +77,8 @@ interface Settings {
   encryptionKey: boolean;
   googleClientId: boolean;
   googleClientSecret: boolean;
+  /** Connecting asks for the address first: its domain picks the Google sign-in (worker 0.14.0+). */
+  googleRouting?: boolean;
   jev: boolean;
   labelPrefix: string;
   sendRatePerMinute: number;
@@ -410,16 +412,35 @@ function MoreMenu({ label, items }: { label: string; items: Array<{ label: strin
 }
 
 /** "Connect Gmail", disabled with the reason until the one-time technical setup is done. */
-function ConnectGmail({ ready, reason, onConnect, onDetails, busy, label = "Connect Gmail", center = false }: {
+function ConnectGmail({ ready, reason, onConnect, onDetails, busy, label = "Connect Gmail", center = false, askAddress = false, variant }: {
   ready: boolean;
   reason: string | null;
-  onConnect: () => void;
+  onConnect: (address?: string) => void;
   onDetails: () => void;
   busy?: boolean;
   label?: string;
   center?: boolean;
+  /** Ask for the address before the Google sign-in (its domain picks the sign-in). */
+  askAddress?: boolean;
+  variant?: "secondary";
 }) {
-  if (ready) return <Button type="button" disabled={busy} onClick={onConnect}>{label}</Button>;
+  const [address, setAddress] = useState("");
+  if (ready && askAddress) {
+    const valid = /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(address.trim());
+    return (
+      <form
+        style={{ display: "flex", flexWrap: "wrap", gap: 8, alignItems: "center", justifyContent: center ? "center" : "flex-start" }}
+        onSubmit={(event) => {
+          event.preventDefault();
+          if (valid) onConnect(address.trim());
+        }}
+      >
+        <Input type="email" aria-label="Gmail address to connect" value={address} onChange={(event) => setAddress(event.target.value)} placeholder="name@example.com" required />
+        <Button type="submit" variant={variant} disabled={busy || !valid}>{label}</Button>
+      </form>
+    );
+  }
+  if (ready) return <Button type="button" variant={variant} disabled={busy} onClick={() => onConnect()}>{label}</Button>;
   return (
     <div style={{ display: "grid", gap: 6, justifyItems: center ? "center" : "start", minWidth: 0 }}>
       <Button type="button" disabled title={reason ?? undefined}>{label}</Button>
@@ -803,6 +824,12 @@ function MailboxPageBody({ context }: PluginPageProps) {
       showTechnical();
       return;
     }
+    if (settings?.googleRouting && !loginHint) {
+      // The address picks the Google sign-in: the Mailboxes tab asks for it.
+      setTab("mailboxes");
+      setMessage("Type the Gmail address you want to connect, then click Connect.");
+      return;
+    }
     setMessage("");
     try {
       const params = new URLSearchParams(window.location.search);
@@ -914,7 +941,7 @@ function MailboxPageBody({ context }: PluginPageProps) {
   const categories = categorySegments(snapshot?.categoryCounts).map((c) => ({ ...c, ...(c.key === "rest" ? {} : categoryFill(c.key ?? "")) }));
 
   const connectButton = (center = false, label?: string) => (
-    <ConnectGmail ready={readiness.ready} reason={readiness.reason} busy={busy} onConnect={() => void connect()} onDetails={showTechnical} center={center} label={label} />
+    <ConnectGmail ready={readiness.ready} reason={readiness.reason} busy={busy} onConnect={(address) => void connect(address)} onDetails={showTechnical} center={center} label={label} askAddress={Boolean(settings?.googleRouting)} />
   );
 
   const gmailSection = (
@@ -1023,7 +1050,7 @@ function MailboxPageBody({ context }: PluginPageProps) {
           })}
           {connectedCount > 0 ? (
             <div>
-              <Button type="button" variant="secondary" disabled={busy || !readiness.ready} onClick={() => void connect()}>Connect another Gmail account</Button>
+              <ConnectGmail ready={readiness.ready} reason={readiness.reason} busy={busy} onConnect={(address) => void connect(address)} onDetails={showTechnical} label="Connect another Gmail account" askAddress={Boolean(settings?.googleRouting)} variant="secondary" />
             </div>
           ) : null}
         </div>

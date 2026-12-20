@@ -4,7 +4,7 @@
  * issue for the person who connected it.
  */
 import { buildKeyring, companyRoles, createWorkIssue, openJson, sealJson, sealedVersion, TokenKeyError, type TokenKeyring } from "@partnersinbiz/pib-plugin-kit";
-import type { LoadedConfig } from "../config.js";
+import { oauthClientId, type LoadedConfig, type OAuthClientKind } from "../config.js";
 import { GmailUnavailable, MailboxError } from "../domain.js";
 import { PLUGIN_ID } from "../namespace.js";
 import { GmailApiError, refreshGoogleToken, tokenNeedsRefresh } from "./api.js";
@@ -26,10 +26,22 @@ export async function keyringFor(loaded: LoadedConfig): Promise<TokenKeyring> {
   return buildKeyring({ purpose: "mailbox-gmail", companyId: loaded.companyId, secret });
 }
 
-export async function googleClient(loaded: LoadedConfig): Promise<{ clientId: string; clientSecret: string }> {
-  const clientSecret = await loaded.secrets.get("google.clientSecret");
-  if (!clientSecret) throw new MailboxError("The Google client secret is not set in the Mailbox settings.");
-  return { clientId: loaded.config.googleClientId, clientSecret };
+/**
+ * The OAuth client of one mailbox: `oauth_client` null is the legacy shared client, else the internal or agent client from
+ * the settings. Never swaps one client for another: a mailbox's refresh token only works with the client that issued it.
+ */
+export async function googleClient(loaded: LoadedConfig, kind: OAuthClientKind | null = null): Promise<{ clientId: string; clientSecret: string }> {
+  if (kind === null) {
+    const clientSecret = await loaded.secrets.get("google.clientSecret");
+    if (!clientSecret) throw new MailboxError("The Google client secret is not set in the Mailbox settings.");
+    return { clientId: loaded.config.googleClientId, clientSecret };
+  }
+  const label = kind === "internal" ? "internal" : "agent";
+  const clientId = oauthClientId(loaded.raw, kind);
+  if (!clientId) throw new MailboxError(`The Google ${label} client ID is not set in the Mailbox settings.`);
+  const clientSecret = await loaded.secrets.get(`google.${kind}.clientSecret`);
+  if (!clientSecret) throw new MailboxError(`The Google ${label} client secret is not set in the Mailbox settings.`);
+  return { clientId, clientSecret };
 }
 
 export function sealTokens(tokens: StoredTokens, keyring: TokenKeyring): { sealed: string; version: number | null } {
@@ -63,7 +75,7 @@ export async function accessToken(env: Env, loaded: LoadedConfig, account: Accou
     }
     let refreshed;
     try {
-      refreshed = await refreshGoogleToken(env.fetch, { ...(await googleClient(loaded)), refreshToken: tokens.refreshToken }, env.now());
+      refreshed = await refreshGoogleToken(env.fetch, { ...(await googleClient(loaded, account.oauth_client ?? null)), refreshToken: tokens.refreshToken }, env.now());
     } catch (error) {
       if (error instanceof GmailApiError && error.reconnect) {
         await markNeedsReconnect(env, loaded, account, error.message);

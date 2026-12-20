@@ -145,11 +145,28 @@ function tokensFrom(body: Record<string, unknown>, fallbackRefresh: string | nul
   };
 }
 
+/**
+ * The verified `email` claim of the ID token Google returned with the code, or null. The token comes straight from Google's
+ * token endpoint over TLS, so its signature need not be checked (OpenID Connect Core 3.1.3.7); an unverified email is ignored.
+ */
+export function idTokenEmail(idToken: unknown): string | null {
+  if (typeof idToken !== "string") return null;
+  const payload = idToken.split(".")[1];
+  if (!payload) return null;
+  try {
+    const claims = JSON.parse(Buffer.from(payload, "base64url").toString("utf8")) as Record<string, unknown>;
+    const verified = claims.email_verified === true || claims.email_verified === "true";
+    return typeof claims.email === "string" && claims.email.includes("@") && verified ? claims.email.trim().toLowerCase() : null;
+  } catch {
+    return null;
+  }
+}
+
 export async function exchangeGoogleCode(
   fetchImpl: FetchLike,
   input: { clientId: string; clientSecret: string; redirectUri: string; code: string },
   now = Date.now(),
-): Promise<GoogleTokens> {
+): Promise<GoogleTokens & { email: string | null }> {
   const body = await tokenRequest(fetchImpl, {
     code: input.code,
     client_id: input.clientId,
@@ -157,7 +174,7 @@ export async function exchangeGoogleCode(
     redirect_uri: input.redirectUri,
     grant_type: "authorization_code",
   });
-  return tokensFrom(body, null, now);
+  return { ...tokensFrom(body, null, now), email: idTokenEmail(body.id_token) };
 }
 
 export async function refreshGoogleToken(

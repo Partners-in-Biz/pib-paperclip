@@ -57,7 +57,7 @@ import {
 } from "@partnersinbiz/pib-plugin-kit";
 import { ACCESS_TABLE } from "./access-table.js";
 import { canManageAccount, canSeeAccount, visibleAccountIds, type MailboxViewer } from "./mailbox-scope.js";
-import { espReadiness, espWebhookUrl, gmailRedirectUri, loadMailboxConfig, parseSelectors, r2Configured, validateMailboxConfig, type LoadedConfig } from "./config.js";
+import { espReadiness, espWebhookUrl, gmailRedirectUri, loadMailboxConfig, oauthRoutingEnabled, parseSelectors, r2Configured, validateMailboxConfig, type LoadedConfig } from "./config.js";
 import { attachToIssue, getAttachment, listMailboxes } from "./agent-mail.js";
 import { clientProjectIds, resolveClientProjectId } from "@partnersinbiz/pib-plugin-kit";
 import type { ClientScope } from "@partnersinbiz/pib-plugin-kit/client-ref";
@@ -870,6 +870,8 @@ async function load(ctx: PluginContext, companyId: string, params: Record<string
       encryptionKey: configured(raw, "encryptionKey"),
       googleClientId: Boolean(loaded.config.googleClientId),
       googleClientSecret: configured(raw, "google.clientSecret"),
+      // Routing by domain (PAR-20329): connecting then asks for the address first.
+      googleRouting: oauthRoutingEnabled(raw),
       jev: configured(raw, "jev.apiKey") && (raw.jev as { enabled?: boolean } | undefined)?.enabled !== false,
       labelPrefix: loaded.config.labelPrefix,
       sendRatePerMinute: loaded.config.sendRatePerMinute,

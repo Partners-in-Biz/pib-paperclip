@@ -41,6 +41,30 @@ export const instanceConfigSchema: JsonSchema = {
       properties: {
         clientId: { type: "string", title: "Client ID", default: DEFAULT_GOOGLE_CLIENT_ID },
         clientSecret: secretField("Client secret"),
+        internal: {
+          type: "object",
+          title: "Internal client (the company's own Workspace domains)",
+          description: "The internal-use Google Cloud project. Mailboxes on a domain in Internal domains connect with it. Leave empty to keep every mailbox on the client above.",
+          properties: {
+            clientId: { type: "string", title: "Client ID" },
+            clientSecret: secretField("Client secret"),
+          },
+        },
+        agent: {
+          type: "object",
+          title: "Agent client (every other address)",
+          description: "The agent-marked Google Cloud client. Mailboxes outside Internal domains connect with it.",
+          properties: {
+            clientId: { type: "string", title: "Client ID" },
+            clientSecret: secretField("Client secret"),
+          },
+        },
+        internalDomains: {
+          type: "array",
+          title: "Internal domains",
+          description: "The company's own Workspace domains, e.g. partnersinbiz.online. Needed once an internal or agent client is set: without it no Gmail can connect.",
+          items: { type: "string" },
+        },
       },
     },
     jev: jevConfigSchema() as unknown as JsonSchema,
@@ -402,6 +426,80 @@ export async function loadMailboxConfig(ctx: PluginContext, companyId: string): 
   return { companyId, raw, config, secrets: new SecretResolver(ctx, companyId, raw) };
 }
 
+/** The Google OAuth client a Gmail mailbox uses: null is the legacy shared client. */
+export type OAuthClientKind = "internal" | "agent";
+
+function googleBlock(raw: Record<string, unknown>): Record<string, unknown> {
+  const google = raw.google;
+  return google && typeof google === "object" && !Array.isArray(google) ? (google as Record<string, unknown>) : {};
+}
+
+/** The client id of one of the new clients, or null when it is not set. */
+export function oauthClientId(raw: Record<string, unknown>, kind: OAuthClientKind): string | null {
+  const block = googleBlock(raw)[kind];
+  if (!block || typeof block !== "object" || Array.isArray(block)) return null;
+  return text((block as Record<string, unknown>).clientId);
+}
+
+/** Routing by domain is on once either new client has a client id. Off: every mailbox connects on the legacy client, as before. */
+export function oauthRoutingEnabled(raw: Record<string, unknown>): boolean {
+  try {
+    return Boolean(oauthClientId(raw, "internal") || oauthClientId(raw, "agent"));
+  } catch {
+    // A config that cannot be read is treated as routing on, so the domain check below refuses the connect.
+    return true;
+  }
+}
+
+export class OAuthRoutingError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "OAuthRoutingError";
+  }
+}
+
+const DOMAIN = /^(?=.{1,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/;
+
+/**
+ * `google.internalDomains`, cleaned. Fails closed: empty, missing, not a list of domains, or throwing on read all throw
+ * an OAuthRoutingError, so no address is ever classed (and none falls to the agent client) without the list.
+ */
+export function readInternalDomains(raw: Record<string, unknown>): string[] {
+  let value: unknown;
+  try {
+    value = googleBlock(raw).internalDomains;
+  } catch {
+    throw new OAuthRoutingError("The internal domains in the Mailbox settings cannot be read, so no Gmail can connect. An admin fixes Google OAuth client → Internal domains.");
+  }
+  const list = typeof value === "string" ? value.split(/[\s,;]+/) : Array.isArray(value) ? value : null;
+  if (!list) throw new OAuthRoutingError("The internal domains are not set in the Mailbox settings, so no Gmail can connect. An admin adds them under Google OAuth client → Internal domains.");
+  const domains: string[] = [];
+  for (const item of list) {
+    if (typeof item !== "string") throw new OAuthRoutingError("The internal domains in the Mailbox settings are not a list of domains, so no Gmail can connect.");
+    const domain = item.trim().toLowerCase().replace(/^@/, "");
+    if (!domain) continue;
+    if (!DOMAIN.test(domain)) throw new OAuthRoutingError(`The internal domain ${domain.slice(0, 80)} in the Mailbox settings is not a domain, so no Gmail can connect.`);
+    domains.push(domain);
+  }
+  if (domains.length === 0) throw new OAuthRoutingError("The internal domains are empty in the Mailbox settings, so no Gmail can connect. An admin adds them under Google OAuth client → Internal domains.");
+  return [...new Set(domains)];
+}
+
+export function emailDomain(address: string): string | null {
+  const at = address.trim().toLowerCase().lastIndexOf("@");
+  if (at < 1) return null;
+  const domain = address.trim().toLowerCase().slice(at + 1);
+  return DOMAIN.test(domain) ? domain : null;
+}
+
+/** The client class an address belongs to. Throws (fails closed) when the internal domains cannot be read or the address has no domain. */
+export function classifyAddress(raw: Record<string, unknown>, address: string): OAuthClientKind {
+  const domains = readInternalDomains(raw);
+  const domain = emailDomain(address);
+  if (!domain) throw new OAuthRoutingError("Type the full Gmail address you will connect, e.g. name@example.com.");
+  return domains.includes(domain) ? "internal" : "agent";
+}
+
 /** `<publicBaseUrl>/_plugins/<installation uuid>/ui/oauth-callback.html`. */
 export function gmailRedirectUri(publicBaseUrl: string, uiBase: string | null): string {
   if (!uiBase) throw new Error("The Mailbox callback address is not known yet. Open the Mailbox page once, then try again.");
@@ -427,6 +525,13 @@ export function validateMailboxConfig(raw: Record<string, unknown>): { ok: boole
   }
   if (typeof raw.encryptionKey === "string" && raw.encryptionKey.trim()) {
     warnings.push("The token encryption key was typed as plain text. Pick a Paperclip secret instead.");
+  }
+  if (oauthRoutingEnabled(raw)) {
+    try {
+      readInternalDomains(raw);
+    } catch (error) {
+      errors.push(error instanceof Error ? error.message : String(error));
+    }
   }
   const esp = raw.esp;
   if (esp != null && (typeof esp !== "object" || Array.isArray(esp))) {
