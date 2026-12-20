@@ -17,6 +17,7 @@ import { CAMPAIGNS_ACCESS_TABLE as campaigns } from "../../plugin-campaigns/src/
 import { COCKPIT_ACCESS_TABLE as cockpit } from "../../plugin-cockpit/src/access-table.js";
 import { ACCESS_TABLE as crm } from "../../plugin-crm/src/access-table.js";
 import { ACCESS_TABLE as crmTelephony } from "../../plugin-crm-telephony/src/access-table.js";
+import { ACCESS_TABLE as live } from "../../plugin-live/src/access-table.js";
 import { ACCESS_TABLE as mailbox } from "../../plugin-mailbox/src/access-table.js";
 import { ACCESS_TABLE as partners } from "../../plugin-partners/src/access-table.js";
 import { ACCESS_TABLE as seo } from "../../plugin-seo/src/access-table.js";
@@ -41,6 +42,7 @@ const TABLES: Readonly<Record<string, AccessTable>> = {
   "partnersinbiz.cockpit": cockpit,
   "partnersinbiz.crm": crm,
   "partnersinbiz.crm-telephony": crmTelephony,
+  "partnersinbiz.live": live,
   "partnersinbiz.mailbox": mailbox,
   "partnersinbiz.partners": partners,
   "partnersinbiz.payroll": payroll,
@@ -62,6 +64,7 @@ const FLAGGED: Readonly<Record<string, readonly string[]>> = {
   "partnersinbiz.cockpit": ["tool:access-grant"],
   "partnersinbiz.crm": ["api:record-grant", "crm.set-managers", "crm.share-record", "tool:share-record"],
   "partnersinbiz.crm-telephony": [],
+  "partnersinbiz.live": [],
   "partnersinbiz.mailbox": ["mailbox.copy-delegations", "mailbox.create-delegation", "mailbox.remove-delegation", "mailbox.set-account-sharing"],
   "partnersinbiz.partners": [
     "partners.accept-grant", "partners.accept-invite", "partners.accept-link", "partners.create-invite", "partners.revoke-grant",

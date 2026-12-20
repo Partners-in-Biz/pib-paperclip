@@ -184,11 +184,11 @@ describe("catalog additions (plan 4.7)", () => {
 });
 
 describe("GUARDED_PLUGINS", () => {
-  it("is the 13 PIB_PLUGINS plus Studio, CRM telephony, Voice and Books", () => {
-    expect(GUARDED_PLUGINS).toHaveLength(17);
-    expect(new Set(GUARDED_PLUGINS).size).toBe(17);
+  it("is the 13 PIB_PLUGINS plus Studio, CRM telephony, Voice, Books and Live", () => {
+    expect(GUARDED_PLUGINS).toHaveLength(18);
+    expect(new Set(GUARDED_PLUGINS).size).toBe(18);
     expect([...GUARDED_PLUGINS].sort()).toEqual(
-      [...Object.values(PIB_PLUGINS), "partnersinbiz.studio", "partnersinbiz.crm-telephony", "partnersinbiz.voice", "partnersinbiz.books"].sort(),
+      [...Object.values(PIB_PLUGINS), "partnersinbiz.studio", "partnersinbiz.crm-telephony", "partnersinbiz.voice", "partnersinbiz.books", "partnersinbiz.live"].sort(),
     );
     expect(Object.keys(PIB_PLUGINS)).toHaveLength(13);
     expect(Object.isFrozen(GUARDED_PLUGINS)).toBe(true);

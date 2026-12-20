@@ -15,7 +15,7 @@ Wave 1 pilot is the Paperclip UI Storybook; no Honk contact.
 ## Capabilities
 
 Planned set: `events.subscribe`, `issue.comments.create`, `issue.attachments.write`, `issues.read`, `secrets.read-ref`, `agent.tools.register` (tools), `ui.detailTab.register` (the `taskDetailView` slot), `ui.page.register` (the `page` slot).
-Streams and actions need no capability of their own.
+Streams and actions need no capability of their own: `server/src/services/plugin-capability-validator.ts` has no capability entry for `ctx.streams` or `ctx.actions` (checked 20 Dec 2026).
 Added for the access guard, not part of the plan list: `access.members.read`, `plugin.state.read`, `plugin.state.write`, `events.emit` (the guard keeps grants in plugin state and confirms Setup's grant events).
 Tests pin the exact list.
 
@@ -34,6 +34,8 @@ Decision from T0 (PAR-21268). Stop-first because it depends on how the worker is
 ## Release
 
 Stop-first (new plugin, new capabilities). Nothing deploys from this ticket; Stage B (T9b) deploys it. Not enabled for any company until then.
+
+**Order matters at release:** `partnersinbiz.live` is in the kit's `GUARDED_PLUGINS`, so Setup refuses the `enforce` access switch for a company until live has confirmed that company's access revision. Live must be deployed and enabled (T9b) before anyone flips a company to `enforce`, or the flip is refused. Merging to `development` is safe; only the release order matters.
 
 ## Checks
 

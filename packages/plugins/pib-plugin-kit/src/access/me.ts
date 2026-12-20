@@ -38,6 +38,8 @@ export const PLUGIN_AREAS: Readonly<Record<GuardedPluginKey, readonly string[]>>
   "partnersinbiz.crm-telephony": ["telephony"],
   "partnersinbiz.voice": ["voice"],
   "partnersinbiz.books": ["books"],
+  // Live declares no permission area yet: every row is ANY_MEMBER (T6a), so access.me opens for any member.
+  "partnersinbiz.live": [],
   "partnersinbiz.prospecting": ["prospecting"],
 });
 

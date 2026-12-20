@@ -17,6 +17,7 @@ export const GUARDED_PLUGINS = Object.freeze([
   "partnersinbiz.crm-telephony",
   "partnersinbiz.voice",
   "partnersinbiz.books",
+  "partnersinbiz.live",
 ] as const);
 
 export type GuardedPluginKey = (typeof GUARDED_PLUGINS)[number];
