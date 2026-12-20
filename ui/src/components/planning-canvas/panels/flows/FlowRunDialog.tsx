@@ -47,7 +47,8 @@ export function FlowRunDialog({ open, onOpenChange, companyId, boardId, itemKey,
       await flushRef.current();
       const board = await planningCanvasesApi.get(companyId, boardId);
       const item = board.items.find((i) => i.key === itemKey && !i.deletedAt);
-      const data = item?.data as unknown as PlanningCanvasFlowData | undefined;
+      // The board API returns the node's own fields under `item.data.data` (`item.data` is the item's jsonb row).
+      const data = (item?.data as unknown as { data?: PlanningCanvasFlowData } | undefined)?.data;
       if (!item || !Array.isArray(data?.steps)) throw new Error("not a flow");
       setLoaded({ version: item.version, data });
       requestId.current = null;

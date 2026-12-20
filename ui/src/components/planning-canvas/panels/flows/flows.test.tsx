@@ -27,16 +27,16 @@ vi.mock("@/components/AgentPicker", () => ({
 
 const flush = () => act(async () => { await new Promise((r) => setTimeout(r, 0)); });
 const AGENTS = [{ id: "a1", name: "Ada", status: "idle" }];
-const boardWith = (steps: string[], version: number, agentId?: string) => ({ items: [{ key: "f1", version, deletedAt: null, data: { steps, ...(agentId ? { agentId } : {}) } }] });
+const boardWith = (steps: string[], version: number, agentId?: string) => ({ items: [{ key: "f1", version, deletedAt: null, data: { itemType: "node", key: "f1", kind: "flow", data: { steps, ...(agentId ? { agentId } : {}) } } }] });
 
-function mount(access: "edit" | "comment" | "view", data: { steps: string[]; agentId?: string } = { steps: ["Draft", "Send"] }) {
+function mount(access: "edit" | "comment" | "view", data: { steps: string[]; agentId?: string } = { steps: ["Draft", "Send"] }, viewer?: "view" | "comment" | "edit" | "admin") {
   const host = document.createElement("div");
   document.body.append(host);
   const root = createRoot(host);
   const setNodeData = vi.fn();
   const ctx = {
     current: {
-      activeBoard: { id: "b1", scope: "company", memberAccess: access },
+      activeBoard: { id: "b1", scope: "company", memberAccess: access, ...(viewer ? { access: viewer } : {}) },
       selectedCompanyId: "c1",
       agents: AGENTS,
       opStore: { setNodeData, flush: vi.fn(async () => undefined) },
@@ -57,6 +57,16 @@ beforeEach(() => {
 afterEach(() => { document.body.innerHTML = ""; });
 
 describe("FlowNode (wave 3 / 6)", () => {
+  it("shows Run to an admin viewer on a board shared at comment, and none to a comment viewer", () => {
+    const admin = mount("comment", undefined, "admin");
+    expect(button("Run flow")).toBeTruthy();
+    admin.done();
+    document.body.innerHTML = "";
+    const commenter = mount("comment", undefined, "comment");
+    expect(button("Run flow")).toBeUndefined();
+    commenter.done();
+  });
+
   it("shows no Run to a viewer or a commenter, and no step inputs", () => {
     for (const access of ["view", "comment"] as const) {
       const m = mount(access);
@@ -156,8 +166,7 @@ describe("FlowNode (wave 3 / 6)", () => {
     getCost.mockResolvedValue({ costCents: 125 });
     const m = mount("view");
     act(() => button("Run history")!.click());
-    await flush();
-    await flush();
+    for (let i = 0; i < 6 && !document.querySelector("[data-testid=flow-run-cost]"); i++) await flush();
     const hist = document.querySelector("[data-testid=flow-history]")!;
     expect(hist.textContent).toContain("in progress");
     expect(hist.textContent).toContain("Run by you");
