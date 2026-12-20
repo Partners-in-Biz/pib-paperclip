@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { gzipSync, brotliCompressSync } from "node:zlib";
-import { rewriteRequestHeaders, rewriteResponseHeaders, stripFrameAncestors } from "../src/headers.mjs";
+import { rewriteLocation, rewriteRequestHeaders, rewriteResponseHeaders, stripFrameAncestors } from "../src/headers.mjs";
 import { CLIENT_TAG, decodeBody, injectClient } from "../src/inject.mjs";
 
 const ORIGIN = "https://paperclip.partnersinbiz.online";
@@ -72,4 +72,32 @@ test("compressed bodies are decoded; unknown encodings pass through", () => {
   assert.equal(decodeBody(brotliCompressSync(html), "br").toString(), "<head></head>");
   assert.equal(decodeBody(html, undefined).toString(), "<head></head>");
   assert.equal(decodeBody(html, "zstd"), null);
+});
+
+test("rewriteLocation: child addresses map to the public host, everything else is unchanged", () => {
+  const o = { publicHost: "abc.live.test", upstreamPort: 41005 };
+  const cases = [
+    ["http://127.0.0.1:41005/a?b=1#c", "https://abc.live.test/a?b=1#c"],
+    ["http://localhost:41005/", "https://abc.live.test/"],
+    ["http://[::1]:41005/x", "https://abc.live.test/x"],
+    ["//127.0.0.1:41005/p", "https://abc.live.test/p"],
+    ["ws://127.0.0.1:41005/hmr", "wss://abc.live.test/hmr"],
+    ["http://127.0.0.1:41006/a", "http://127.0.0.1:41006/a"],
+    ["http://127.0.0.1/a", "http://127.0.0.1/a"],
+    ["https://example.com/a", "https://example.com/a"],
+    ["/relative", "/relative"],
+    ["relative/x", "relative/x"],
+    ["javascript:alert(1)", "javascript:alert(1)"],
+  ];
+  for (const [input, want] of cases) assert.equal(rewriteLocation(input, o), want, input);
+  const out = rewriteResponseHeaders({ location: "http://127.0.0.1:41005/z" }, ORIGIN, o);
+  assert.equal(out.location, "https://abc.live.test/z");
+});
+
+test("request Origin: the public preview origin becomes the child origin; others pass", () => {
+  const base = { host: "abc.live.test", upstreamPort: 41005 };
+  assert.equal(rewriteRequestHeaders({ origin: "https://abc.live.test" }, base).origin, "http://127.0.0.1:41005");
+  assert.equal(rewriteRequestHeaders({ origin: "https://abc.live.test" }, { ...base, keepUpgrade: true }).origin, "http://127.0.0.1:41005");
+  assert.equal(rewriteRequestHeaders({ origin: "https://evil.example" }, base).origin, "https://evil.example");
+  assert.equal(rewriteRequestHeaders({}, base).origin, undefined);
 });

@@ -38,12 +38,36 @@ function isOurCookie(setCookie) {
   return String(setCookie).trimStart().split("=")[0].trim() === COOKIE_NAME;
 }
 
+const LOOPBACK_HOSTS = new Set(["127.0.0.1", "localhost", "[::1]"]);
+
+/**
+ * Maps an upstream Location that points at the child (127.0.0.1 / localhost / [::1] on the
+ * child port, absolute or protocol-relative) back to the public preview host. Relative values
+ * and other hosts or ports are returned unchanged.
+ */
+export function rewriteLocation(location, { publicHost, upstreamPort }) {
+  const value = String(location);
+  if (!publicHost || !upstreamPort || !/^([a-z][a-z0-9+.-]*:)?\/\//i.test(value.trim())) return value;
+  let url;
+  try {
+    url = new URL(value.trim(), `http://127.0.0.1:${upstreamPort}/`);
+  } catch {
+    return value;
+  }
+  if (!/^(https?|wss?):$/.test(url.protocol) || !LOOPBACK_HOSTS.has(url.hostname)) return value;
+  const defaultPort = url.protocol === "https:" || url.protocol === "wss:" ? "443" : "80";
+  if ((url.port || defaultPort) !== String(upstreamPort)) return value;
+  const scheme = url.protocol.startsWith("ws") ? "wss" : "https";
+  return `${scheme}://${publicHost}${url.pathname}${url.search}${url.hash}`;
+}
+
 /**
  * Upstream response headers -> headers we send. Strips hop-by-hop headers, X-Frame-Options,
  * any frame-ancestors directive, upstream attempts to set our cookie, and the headers we own;
- * then adds our frame-ancestors, X-Robots-Tag and Referrer-Policy.
+ * maps a child Location back to the public host; then adds our frame-ancestors,
+ * X-Robots-Tag and Referrer-Policy.
  */
-export function rewriteResponseHeaders(upstream, frameAncestor) {
+export function rewriteResponseHeaders(upstream, frameAncestor, { publicHost, upstreamPort } = {}) {
   const out = {};
   const csp = [];
   for (const [rawName, value] of Object.entries(upstream)) {
@@ -64,6 +88,10 @@ export function rewriteResponseHeaders(upstream, frameAncestor) {
       if (kept.length) out[name] = kept;
       continue;
     }
+    if (name === "location" || name === "content-location") {
+      out[name] = rewriteLocation(value, { publicHost, upstreamPort });
+      continue;
+    }
     out[name] = value;
   }
   const sec = securityHeaders(frameAncestor);
@@ -74,8 +102,12 @@ export function rewriteResponseHeaders(upstream, frameAncestor) {
 }
 
 /**
- * Browser request headers -> upstream request headers. Our cookie never reaches the
- * upstream, and we ask for an uncompressed body so HTML can be injected.
+ * Browser request headers -> upstream request headers, for a request that is already
+ * authenticated (never call this before the session check). Our cookie never reaches the
+ * upstream; Host becomes 127.0.0.1:<child port> (Storybook/Vite answer 403 "Invalid host"
+ * otherwise); an Origin equal to the public preview origin becomes http://127.0.0.1:<child port>
+ * (other Origins pass unchanged; upgrades are refused before this unless the Origin is exact);
+ * and we ask for an uncompressed body so HTML can be injected.
  */
 export function rewriteRequestHeaders(incoming, { host, upstreamPort, remoteAddress, keepUpgrade = false }) {
   const out = {};
@@ -90,6 +122,10 @@ export function rewriteRequestHeaders(incoming, { host, upstreamPort, remoteAddr
   if (cookie) out.cookie = cookie;
   else delete out.cookie;
   if (!keepUpgrade) out["accept-encoding"] = "identity";
+  const childOrigin = `http://127.0.0.1:${upstreamPort}`;
+  if (typeof out.origin === "string" && out.origin.toLowerCase() === `https://${String(host).toLowerCase()}`) {
+    out.origin = childOrigin;
+  }
   out.host = `127.0.0.1:${upstreamPort}`;
   out["x-forwarded-host"] = host;
   out["x-forwarded-proto"] = "https";

@@ -127,7 +127,7 @@ export function createPublicHandlers({ config, registry, keyring, bootTime, jtiS
       else res.destroy();
     });
     upstream.on("response", (up) => {
-      const headers = rewriteResponseHeaders(up.headers, config.frameAncestor);
+      const headers = rewriteResponseHeaders(up.headers, config.frameAncestor, { publicHost: host, upstreamPort: preview.upstreamPort });
       const injectable = isHtml(up.headers["content-type"]) && req.method !== "HEAD" && up.statusCode !== 204 && up.statusCode !== 304;
       if (!injectable) {
         finish(up.statusCode, { preview: preview.id });

@@ -19,11 +19,38 @@ let gw;
 let upstream;
 let upstreamPort;
 let lastUpstreamReq;
+let lastUpgradeReq;
+// Every TCP connection and every HTTP request the upstream sees, reset per test where needed.
+const seen = { connections: 0, requests: 0, upgrades: 0 };
 const logs = [];
+
+function resetSeen() {
+  seen.connections = 0;
+  seen.requests = 0;
+  seen.upgrades = 0;
+}
 
 before(async () => {
   upstream = createServer((req, res) => {
+    seen.requests++;
     lastUpstreamReq = { url: req.url, headers: req.headers };
+    // Like Storybook/Vite: refuse any Host other than the loopback child address.
+    if (req.headers.host !== `127.0.0.1:${upstreamPort}`) {
+      res.writeHead(403, { "content-type": "text/plain" });
+      return res.end("Invalid host");
+    }
+    if (req.url.startsWith("/redirect-abs")) {
+      res.writeHead(302, { location: `http://127.0.0.1:${upstreamPort}/x?y=1#h` });
+      return res.end();
+    }
+    if (req.url.startsWith("/redirect-rel")) {
+      res.writeHead(302, { location: "/relative/path" });
+      return res.end();
+    }
+    if (req.url.startsWith("/redirect-other")) {
+      res.writeHead(302, { location: "https://example.com/elsewhere" });
+      return res.end();
+    }
     if (req.url.startsWith("/gz")) {
       res.writeHead(200, { "content-type": "text/html", "content-encoding": "gzip", "x-frame-options": "DENY" });
       return res.end(gzipSync("<html><head></head><body>gz</body></html>"));
@@ -39,7 +66,13 @@ before(async () => {
     });
     res.end("<html><head><title>x</title></head><body>hello</body></html>");
   });
+  upstream.on("connection", () => seen.connections++);
   upstream.on("upgrade", (req, socket) => {
+    seen.upgrades++;
+    lastUpgradeReq = { url: req.url, headers: req.headers };
+    if (req.headers.host !== `127.0.0.1:${upstreamPort}` || req.headers.origin !== `http://127.0.0.1:${upstreamPort}`) {
+      return socket.end("HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n");
+    }
     socket.write("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n");
     socket.on("data", (d) => socket.write(d));
   });
@@ -336,4 +369,73 @@ test("key rotation end to end: a restart with a new key refuses tokens minted be
   } finally {
     await g2.close();
   }
+});
+
+// Rev 6 tests reuse earlier issue ids: the shared gateway enforces 10 new hosts per week.
+test("rev 6: an upstream that accepts only Host 127.0.0.1:<port> answers 200 through the gateway", async () => {
+  const p = await register("issue-ex");
+  const { token } = await tokenFor(p.id);
+  const cookie = (await exchange(p.host, token)).headers["set-cookie"][0].split(";")[0];
+  // Direct call with the public Host proves the fake upstream really refuses it.
+  const direct = await http({ port: upstreamPort, path: "/", headers: { host: p.host } });
+  assert.equal(direct.status, 403);
+  assert.equal(direct.body, "Invalid host");
+  const page = await pub(p.host, "/", { cookie, origin: `https://${p.host}` });
+  assert.equal(page.status, 200);
+  assert.equal(lastUpstreamReq.headers.host, `127.0.0.1:${upstreamPort}`);
+  assert.equal(lastUpstreamReq.headers.origin, `http://127.0.0.1:${upstreamPort}`, "same-origin Origin rewritten");
+  assert.equal(lastUpstreamReq.headers["x-forwarded-host"], p.host);
+});
+
+test("rev 6: an unauthenticated HTTP request never reaches the upstream", async () => {
+  const p = await register("issue-a");
+  resetSeen();
+  for (const headers of [{}, { cookie: "__Host-live=v1.forged.sig" }, { cookie: "app=1" }]) {
+    assert.equal((await pub(p.host, "/", headers)).status, 401);
+  }
+  assert.equal((await pub(p.host, "/?__live_token=v1.bad.token")).status, 401);
+  assert.deepEqual(seen, { connections: 0, requests: 0, upgrades: 0 });
+});
+
+test("rev 6: WS upgrade with a wrong or missing Origin is refused before any rewrite", async () => {
+  const p = await register("issue-ws");
+  const { token } = await tokenFor(p.id);
+  const cookie = (await exchange(p.host, token)).headers["set-cookie"][0].split(";")[0];
+  resetSeen();
+  for (const origin of ["https://evil.example", null, `http://${p.host}`, `http://127.0.0.1:${upstreamPort}`, ORIGIN]) {
+    assert.equal((await rawUpgrade(p.host, origin, cookie)).status, 403, String(origin));
+  }
+  assert.deepEqual(seen, { connections: 0, requests: 0, upgrades: 0 }, "upstream saw nothing");
+});
+
+test("rev 6: WS upgrade with a good Origin and no session is refused; upstream sees nothing", async () => {
+  const p = await register("issue-b");
+  resetSeen();
+  assert.equal((await rawUpgrade(p.host, `https://${p.host}`, null)).status, 401);
+  assert.equal((await rawUpgrade(p.host, `https://${p.host}`, "__Host-live=v1.forged.sig")).status, 401);
+  assert.deepEqual(seen, { connections: 0, requests: 0, upgrades: 0 });
+});
+
+test("rev 6: WS upgrade with good Origin and session reaches upstream with the child Origin and Host", async () => {
+  const p = await register("issue-ws");
+  const { token } = await tokenFor(p.id);
+  const cookie = (await exchange(p.host, token)).headers["set-cookie"][0].split(";")[0];
+  resetSeen();
+  const ok = await rawUpgrade(p.host, `https://${p.host}`, cookie);
+  assert.equal(ok.status, 101);
+  assert.equal(seen.upgrades, 1);
+  assert.equal(lastUpgradeReq.headers.origin, `http://127.0.0.1:${upstreamPort}`);
+  assert.equal(lastUpgradeReq.headers.host, `127.0.0.1:${upstreamPort}`);
+  assert.ok(!String(lastUpgradeReq.headers.cookie ?? "").includes("__Host-live"), "our cookie stays with us");
+});
+
+test("rev 6: Location to the child is mapped back to the public host; others pass", async () => {
+  const p = await register("issue-log");
+  const { token } = await tokenFor(p.id);
+  const cookie = (await exchange(p.host, token)).headers["set-cookie"][0].split(";")[0];
+  const abs = await pub(p.host, "/redirect-abs", { cookie });
+  assert.equal(abs.status, 302);
+  assert.equal(abs.headers.location, `https://${p.host}/x?y=1#h`);
+  assert.equal((await pub(p.host, "/redirect-rel", { cookie })).headers.location, "/relative/path");
+  assert.equal((await pub(p.host, "/redirect-other", { cookie })).headers.location, "https://example.com/elsewhere");
 });

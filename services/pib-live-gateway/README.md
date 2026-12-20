@@ -43,6 +43,27 @@ the client tag (`/__live/client.js`, placeholder until T4) after `<head>`. Our c
 stripped before the upstream and an upstream cannot set it. WebSocket upgrades need
 `Origin: https://<that preview host>` and a valid session.
 
+## Upstream rewrites (plan rev 6)
+
+These run only after the request passed the session check (and, for upgrades, the exact
+Origin check). An unauthenticated or refused request never opens an upstream connection.
+
+- `Host: 127.0.0.1:<child port>` on every proxied request. Storybook and Vite answer
+  `403 Invalid host` to `*.live...`. The public host goes in `X-Forwarded-Host`.
+- `Origin`: on upgrades the gateway first requires `Origin: https://<that preview host>`,
+  then sends `Origin: http://127.0.0.1:<child port>` upstream (Vite/Storybook HMR check it).
+  HTTP requests with the same public Origin get the same rewrite; other Origins pass unchanged.
+- `Location` / `Content-Location` that point at `127.0.0.1`, `localhost` or `[::1]` on the
+  child port (absolute or `//`-relative) become `https://<preview host>/...`. Relative values
+  and other hosts or ports pass unchanged.
+
+## Egress: loopback only
+
+The gateway makes no outbound calls except to `127.0.0.1:<child port>` (one HTTP call site,
+one WebSocket call site, both in `src/proxy.mjs`). `test/egress.test.mjs` fails on any other
+network import, `fetch`, or a call site that does not name `127.0.0.1`. The systemd unit (T5)
+also denies all other egress.
+
 ## Guards (no queue)
 
 MemAvailable < 3 GB (or unreadable): refused. 3 active previews: the 4th is refused with a
