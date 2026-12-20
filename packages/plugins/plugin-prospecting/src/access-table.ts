@@ -38,4 +38,6 @@ export const PROSPECTING_ACCESS_TABLE: AccessTable = Object.freeze({
   "prospecting.leads-list": leads("view"),
   "prospecting.leads-reject": leads("edit"),
   "prospecting.leads-accept": leads("approve"),
+  // The migration 003 rollback executor (W2-05): it hands rows out, then deletes them; the worker also refuses every agent.
+  "prospecting.prepare-rollback": leads("delete"),
 });

@@ -4,6 +4,14 @@ Lead sourcing for Campaigns: ideal customer profiles (ICPs), source runs and the
 
 It can be uninstalled alone: no other plugin reads its tables or waits on it. Campaigns will call it only from the Leads tab (W1-20), which must show an "ask the owner" state when the plugin is missing or the person has no grant (W1-02 finding).
 
+## 0.12.0 (W2-05, PAR-21556): STOP-FIRST, migration 003 (native pool schema)
+
+- **Migration 003** (additive for 0.11.1 writes): a candidate may have no email (native rows only, with a person name and an org domain; `promoting`/`promoted` need an email), a partial unique index for those rows, the finder columns (`email_attempts`, `email_checked_at`, `email_outcome`) and `notice_due_by`, `person` tombstones, `native:<key>` runs with `progress` and `lease_until`, and the tables `source_policies`, `fetch_hosts`, `org_prospects`, `company_settings`. Nothing writes the new tables yet (W2-06 onwards).
+- **Readers** (filter, Leads, tranche, promote, purge, erasure, `export-person-data`) take a row with no email: it is judged on its org domain and person hash, left out of the tranche and its hash, never bound to a promotion, and leaves a `person` tombstone.
+- **Action** `prospecting.prepare-rollback` (`prospecting.leads` delete; a signed-in person only, every agent refused): export the null-email rows and `native:*` runs, then confirm with the returned `confirmKey` to delete exactly those rows. Repeat until `more` is false, per company.
+- **Rollback:** the steps in the header of `migrations/003_prospecting.sql` (nativeDiscovery off, `prepare-rollback`, then reinstall 0.11.1). Proof: `tests/prepare-rollback.pg.spec.ts` runs the real 0.11.1 code from git against the seeded database before and after.
+- **Proof:** `tests/native-pool.pg.spec.ts`, `tests/prepare-rollback.pg.spec.ts`, `server/src/__tests__/prospecting-prepare-rollback-real-route.test.ts`.
+
 ## 0.11.0 (W1-24, PAR-20841): retention, privacy and the wave 1 proof
 
 - **No migration.** The `tombstones` reason `purged` was already allowed by 001.

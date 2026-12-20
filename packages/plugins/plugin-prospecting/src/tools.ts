@@ -112,7 +112,7 @@ export const PROSPECTING_TOOLS: PluginToolDeclaration[] = [
     name: "export-person-data",
     displayName: "Export one person's lead data",
     description: "Everything the candidate pool holds about one email address, for a data subject access request: their candidate rows (with where they were found), whether only a tombstone hash is left, and whether the address is on the do-not-contact list. The CRM and Campaigns have their own export-person-data.",
-    parametersSchema: schema(["email"], { email: str("The person's email address.") }),
+    parametersSchema: schema(["email"], { email: str("The person's email address."), name: str("Optional: the person's full name, to include pool rows with no email at the address's domain (only rows with this name are handed out).") }),
   },
 ];
 

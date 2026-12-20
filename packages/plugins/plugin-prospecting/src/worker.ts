@@ -17,6 +17,7 @@ import { registerTrancheRoute } from "./tranche.js";
 import { registerPromoteRoute } from "./promote.js";
 import { purgeCandidates } from "./retention.js";
 import { PURGE_JOB_KEY } from "./jobs.js";
+import { prepareRollback, RollbackError, ROLLBACK_PERSON_ONLY } from "./rollback.js";
 
 function requiredCompany(context: PluginPerformActionContext): string {
   const companyId = context.companyId;
@@ -91,6 +92,18 @@ const plugin = definePlugin({
     leadsAction("prospecting.leads-list", (companyId, params) => listLeads(ctx, companyId, params));
     leadsAction("prospecting.leads-reject", (companyId, params) => rejectLeads(ctx, companyId, params));
     leadsAction("prospecting.leads-accept", (companyId, params) => acceptTranche(ctx, companyId, params));
+    // The migration 003 rollback executor (W2-05): a signed-in person only, export first, then delete that batch.
+    guard.action("prospecting.prepare-rollback", async (params, context) => {
+      const actor = context.actor;
+      const userId = actor && actor.type === "user" && !actor.agentId && typeof actor.userId === "string" && actor.userId.trim() ? actor.userId.trim() : null;
+      if (!userId) return { ok: false, error: ROLLBACK_PERSON_ONLY };
+      try {
+        return { ok: true, ...(await prepareRollback(ctx, requiredCompany(context), userId, params && typeof params === "object" ? (params as Record<string, unknown>) : {})) };
+      } catch (error) {
+        if (error instanceof RollbackError) return { ok: false, error: error.message };
+        throw error;
+      }
+    });
   },
   async onHealth() {
     return { status: "ok", message: `Prospecting ${PLUGIN_VERSION}` };

@@ -13,7 +13,7 @@
  */
 import type { PluginContext } from "@paperclipai/plugin-sdk";
 import { textArrayParam } from "@partnersinbiz/pib-plugin-kit";
-import { tombstoneHash } from "./erase.js";
+import { rowTombstone } from "./erase.js";
 import { judgeCandidate, readFilterFacts, type FilterCandidate, type FilterReason } from "./filter.js";
 import { getIcp } from "./icps.js";
 import { NAMESPACE } from "./namespace.js";
@@ -30,7 +30,8 @@ export interface LeadView {
   id: string;
   personName: string | null;
   title: string | null;
-  email: string;
+  /** Null for a native row whose email is not found yet (migration 003). */
+  email: string | null;
   emailStatus: string;
   orgName: string | null;
   orgDomain: string | null;
@@ -47,17 +48,18 @@ export interface LeadView {
 }
 
 interface Row {
-  id: string; person_name: string | null; title: string | null; email: string; email_status: string; org_name: string | null; org_domain: string | null;
+  id: string; person_name: string | null; title: string | null; email: string | null; email_status: string; org_name: string | null; org_domain: string | null;
   org_size: string | null; industry: string | null; country: string | null; entity_type: string; basis_proposed: string; fit: number | null; status: string;
   scores: unknown; provenance: unknown;
 }
 const COLUMNS = "id, person_name, title, email, email_status, org_name, org_domain, org_size, industry, country, entity_type, basis_proposed, fit, status, scores, provenance";
 
 /** Plain-words flags a person should see before accepting. Pure. */
-export function leadFlags(r: Pick<Row, "email_status" | "country" | "entity_type" | "basis_proposed" | "fit" | "scores">): string[] {
+export function leadFlags(r: Pick<Row, "email_status" | "country" | "entity_type" | "basis_proposed" | "fit" | "scores"> & { email?: string | null }): string[] {
   const flags: string[] = [];
-  if (r.email_status === "catch_all") flags.push("Email: catch-all domain, may not reach a person");
-  if (r.email_status === "unknown") flags.push("Email: not verified");
+  if (r.email === null) flags.push("No email yet: it stays out of the tranche until one is found");
+  else if (r.email_status === "catch_all") flags.push("Email: catch-all domain, may not reach a person");
+  else if (r.email_status === "unknown") flags.push("Email: not verified");
   if (!r.country) flags.push("Country unknown");
   if (r.entity_type === "unknown") flags.push("Not known whether a company or a sole trader");
   else if (r.entity_type === "sole_trader") flags.push("Sole trader");
@@ -119,8 +121,8 @@ export async function rejectLeads(ctx: PluginContext, companyId: string, input: 
   const icp = await getIcp(ctx, companyId, String(input.icpId ?? ""));
   if (!icp) throw new LeadsError("ICP not found");
   const list = ids(input.candidateIds);
-  const picked = await ctx.db.query<{ id: string; email: string }>(
-    `SELECT id, email FROM ${NAMESPACE}.candidates WHERE company_id = $1 AND icp_id = $2 AND id = ANY(${textArrayParam(3)}) AND status IN ('scored', 'accepted')`,
+  const picked = await ctx.db.query<{ id: string; email: string | null; person_name: string | null; org_domain: string | null }>(
+    `SELECT id, email, person_name, org_domain FROM ${NAMESPACE}.candidates WHERE company_id = $1 AND icp_id = $2 AND id = ANY(${textArrayParam(3)}) AND status IN ('scored', 'accepted')`,
     [companyId, icp.id, JSON.stringify(list)],
   );
   if (picked.length === 0) return { rejected: 0 };
@@ -128,11 +130,14 @@ export async function rejectLeads(ctx: PluginContext, companyId: string, input: 
     `UPDATE ${NAMESPACE}.candidates SET status = 'rejected', updated_at = now() WHERE company_id = $1 AND id = ANY(${textArrayParam(2)}) AND status IN ('scored', 'accepted')`,
     [companyId, JSON.stringify(picked.map((r) => r.id))],
   );
-  // Tombstone every picked address (hash only): a row that moved on between the read and the write is still kept out.
+  // Tombstone every picked person (hash only): the address, or with no email the name and domain (migration 003).
+  // A row that moved on between the read and the write is still kept out.
   for (const r of picked) {
+    const tomb = rowTombstone(r);
+    if (!tomb) continue;
     await ctx.db.execute(
-      `INSERT INTO ${NAMESPACE}.tombstones (company_id, kind, hash, reason) VALUES ($1, 'email', $2, 'rejected') ON CONFLICT (company_id, kind, hash) DO NOTHING`,
-      [companyId, tombstoneHash(r.email)],
+      `INSERT INTO ${NAMESPACE}.tombstones (company_id, kind, hash, reason) VALUES ($1, $2, $3, 'rejected') ON CONFLICT (company_id, kind, hash) DO NOTHING`,
+      [companyId, tomb.kind, tomb.hash],
     );
   }
   const moved = { length: done.rowCount ?? picked.length };
@@ -149,13 +154,13 @@ export async function acceptTranche(ctx: PluginContext, companyId: string, input
   const icp = await getIcp(ctx, companyId, String(input.icpId ?? ""));
   if (!icp) throw new LeadsError("ICP not found");
   const list = ids(input.candidateIds);
-  const rows = await ctx.db.query<{ id: string; icp_id: string; email: string; org_domain: string | null; country: string | null; entity_type: string | null; created_at: string }>(
-    `SELECT id, icp_id, email, org_domain, country, entity_type, created_at FROM ${NAMESPACE}.candidates
+  const rows = await ctx.db.query<{ id: string; icp_id: string; email: string | null; person_name: string | null; org_domain: string | null; country: string | null; entity_type: string | null; created_at: string }>(
+    `SELECT id, icp_id, email, person_name, org_domain, country, entity_type, created_at FROM ${NAMESPACE}.candidates
       WHERE company_id = $1 AND icp_id = $2 AND id = ANY(${textArrayParam(3)}) AND status = 'scored'`,
     [companyId, icp.id, JSON.stringify(list)],
   );
   const held: AcceptResult["held"] = list.filter((id) => !rows.some((r) => r.id === id)).map((id) => ({ id, reason: "not_scored" as const }));
-  const candidates: FilterCandidate[] = rows.map((r) => ({ id: r.id, icpId: r.icp_id, email: r.email, orgDomain: r.org_domain, country: r.country, entityType: r.entity_type, createdAt: r.created_at }));
+  const candidates: FilterCandidate[] = rows.map((r) => ({ id: r.id, icpId: r.icp_id, email: r.email, personName: r.person_name, orgDomain: r.org_domain, country: r.country, entityType: r.entity_type, createdAt: r.created_at }));
   if (candidates.length === 0) return { accepted: 0, held };
   const facts = await readFilterFacts(ctx, companyId, icp.id, candidates);
   const pass: string[] = [];
