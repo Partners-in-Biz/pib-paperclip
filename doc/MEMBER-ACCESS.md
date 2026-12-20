@@ -9,7 +9,7 @@ PAR-15270.
 | Layer | Where | What it limits |
 |---|---|---|
 | Core restriction | Paperclip host (`server/src/services/member-restriction/`) | Which host routes, plugins and agents a member reaches. |
-| Plugin access grant | Setup plugin, enforced by the kit guard in every guarded plugin (`pib-plugin-kit/src/access/guard.ts`) | What he may do inside a plugin, and on which CRM companies. |
+| Plugin access grant | Setup plugin, enforced by the kit guard in every guarded plugin (`packages/plugins/pib-plugin-kit/src/access/guard.ts`) | What he may do inside a plugin, and on which CRM companies. |
 
 A member is **restricted** when the core flag is set on his membership
 (`PUT /api/companies/:companyId/members/:memberId/restriction`, owner or admin
@@ -66,7 +66,7 @@ grant applies only as Setup's switch says.
 
 ## Presets
 
-A grant is a preset plus `allow`/`deny` keys (`pib-plugin-kit/src/permissions.ts`).
+A grant is a preset plus `allow`/`deny` keys (`packages/plugins/pib-plugin-kit/src/permissions.ts`).
 
 | Preset | Scope | Use |
 |---|---|---|
@@ -85,7 +85,7 @@ companies". Setup refuses to save such a linked grant (422).
 ## His companies
 
 His companies are the CRM companies where he is `owner_user_id` or in
-`manager_user_ids` (`plugin-crm/src/managers.ts`, `managedAccountIds`). The
+`manager_user_ids` (`packages/plugins/plugin-crm/src/managers.ts`, `managedAccountIds`). The
 other plugins read the same list from their CRM copy. A read that fails
 refuses the call.
 
@@ -122,11 +122,12 @@ resolving, a child completing, a timer or a recovery.
 - When the person changes between runs in one agent session, the next run
   starts a fresh session.
 - Under core `off`/`report` or the kill switch, nothing changes.
-- If the resolver fails, no run starts (`member_restriction_unavailable`).
+- If the resolver fails: 503 `MEMBER_RESTRICTION_UNAVAILABLE`; no run starts
+  (`server/src/services/heartbeat/task-person.ts`).
 
 ## Hard stops and cards
 
-Hard stops stay with the owner (`plugin-cockpit/src/decision-rights-model.ts`:
+Hard stops stay with the owner (`packages/plugins/plugin-cockpit/src/decision-rights-model.ts`:
 client production, money, logins, legal or client commitment, store release,
 data delete; CRM `HARD_STOP_APPROVAL_KINDS`).
 
@@ -148,12 +149,13 @@ data delete; CRM `HARD_STOP_APPROVAL_KINDS`).
 ## Server secrets
 
 Agent child processes get an environment built from an allowlist
-(`buildAgentChildEnv`, PAR-15260). Server secrets
+(`buildAgentChildEnv`, PAR-15260). Server secrets, for example
 (`PAPERCLIP_AGENT_JWT_SECRET`, `PAPERCLIP_TOOL_ACTION_SIGNING_SECRET`,
 `PAPERCLIP_SECRETS_*`, `PAPERCLIP_CONFIG`, `PAPERCLIP_QA_USER*`,
-`DATABASE_URL`, `BETTER_AUTH_SECRET`) never reach a run, and an agent config
+`DATABASE_URL`, `BETTER_AUTH_SECRET`; full list: `SERVER_SECRET_ENV_KEYS` in
+`packages/adapter-utils/src/agent-child-env.ts`) never reach a run, and an agent config
 that sets one is refused (422). Rollback: `PAPERCLIP_AGENT_ENV_ALLOWLIST=off`
-(Marcus only, with Peet told; it reopens the gap).
+(only an operator with the owner told turns it off; it reopens the gap).
 
 ## Limits that are still open
 
@@ -177,8 +179,9 @@ that sets one is refused (422). Rollback: `PAPERCLIP_AGENT_ENV_ALLOWLIST=off`
 
 - Core mode: `GET /api/companies/:companyId/member-restriction-mode` (owner
   session).
-- A member's view: `GET /api/cli-auth/me` as him shows `restricted` and
-  `restrictionMode` per company.
+- A member's view: as him, `GET /api/cli-auth/me` gives `memberships[]` with
+  `restricted` and `restrictionMode` per company; `GET /api/auth/get-session`
+  gives `memberRestrictions[]` with `companyId`, `restricted` and `mode`.
 - Refusals: `GET /api/companies/:companyId/activity?entityType=company&entityId=<companyId>`,
   filtered on `member_restriction.denied`.
 - A run's person: `responsibleUserId` on `GET /api/issues/:id/runs`. Runs on
