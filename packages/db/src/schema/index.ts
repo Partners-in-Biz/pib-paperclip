@@ -291,6 +291,7 @@ export { planningCanvasPartnerShares } from "./planning_canvas_partner_shares.js
 export { planningCanvasTemplates } from "./planning_canvas_templates.js";
 export { planningCanvasSidekicks } from "./planning_canvas_sidekicks.js";
 export { planningCanvasCompanyPalettes } from "./planning_canvas_company_palettes.js";
+export { planningCanvasEngageSessions, planningCanvasEngageAnswers, planningCanvasReactions } from "./planning_canvas_engage.js";
 export {
   planningCanvasInviteLinks,
   planningCanvasSessions,
