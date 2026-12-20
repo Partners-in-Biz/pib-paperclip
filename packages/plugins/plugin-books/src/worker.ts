@@ -972,7 +972,7 @@ const plugin = definePlugin({
     act("build-launch-kit", (companyId, p) => runLaunchPlaybook(ctx, companyId, p));
     act("attach-media", (companyId, p) => runAttachMedia(ctx, companyId, p));
     act("compile-print-pdf", (companyId, p) => runCompilePrintPdf(ctx, companyId, p));
-    act("books.sync-skills", (companyId) => syncManagedSkills(ctx, companyId, SKILLS, { force: true }));
+    act("books.sync-skills", async (companyId) => ({ results: await syncManagedSkills(ctx, companyId, SKILLS, { force: true }) }));
 
     // --- Guarded Agent Tools ---
     const toolDecls = new Map(BOOKS_TOOLS.map((t) => [t.name, t]));
