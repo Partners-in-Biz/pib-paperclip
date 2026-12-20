@@ -1,5 +1,5 @@
 export const PLUGIN_ID = "partnersinbiz.live";
-export const PLUGIN_VERSION = "0.2.1";
+export const PLUGIN_VERSION = "0.2.2";
 
 /**
  * The gateway's admin API (plan PAR-21208 rev 5, Approach 1; T0 answer 2, PAR-21268). Loopback only.

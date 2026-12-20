@@ -19,7 +19,10 @@ declares `egress` is refused (wave 1 has no outbound network); the gateway valid
 Events:
 - `agent.run.started` on a task in an enabled project: `POST /previews`, then `POST /previews/:id/start` with the
   profile and `cwd` = the task's execution workspace path + `workdir`. A refusal (cap, memory, no workspace) is kept
-  in plugin state for the task card, never thrown. The run is linked to the issue for the tools.
+  in plugin state for the task card, never thrown. The run is linked to the issue for the tools. A fresh isolated
+  task gets its worktree after the run starts, so with no workspace yet the lookup is retried (5, 10, 15, 20, 30,
+  40 s: 2 min in all) while that run is still the task's latest run and the task is open; only then is it refused.
+  A run end, a close or a newer run stops the retries, so a task never gets a second start.
 - `agent.run.finished|failed|cancelled`: `POST /previews/:id/run-ended`, only for the run that owns the preview.
 - `issue.updated` to done or cancelled: `POST /previews/:id/stop`, then `POST /previews/:id/purge` (frames; the T5
   snapshotter adds this route, a 404 is read as nothing to purge), then Live's state for the issue is deleted.

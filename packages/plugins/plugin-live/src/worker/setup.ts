@@ -45,7 +45,7 @@ export function setupLive(ctx: PluginContext, deps: LiveDeps = {}) {
     ctx.streams.emit(channel, event);
   };
   const pins = createPins({ ctx, store, now, schedule });
-  const lifecycle = createLifecycle({ ctx, store, gateway, now, emit });
+  const lifecycle = createLifecycle({ ctx, store, gateway, now, emit, schedule });
   const guard = createAccessGuard(ctx, { pluginKey: PLUGIN_ID, table: ACCESS_TABLE });
 
   ctx.events.on("agent.run.started", (e) => lifecycle.onRunStarted(e));
