@@ -55,7 +55,7 @@ function bootClient(parentOrigin = PARENT, shared) {
   const w = fakeWindow();
   if (shared) { w.win.sessionStorage = shared; }
   const exp = { noAutoInit: true };
-  const ctx = { __PIB_LIVE_EXPORT__: exp };
+  const ctx = { __PIB_LIVE_EXPORT__: exp, Date: { now: () => Date.now() } }; // host clock, so tests can fake time
   ctx.globalThis = ctx;
   vm.runInNewContext(SRC, ctx);
   exp.init(w.win, { parentOrigin }, exp);
