@@ -1,5 +1,9 @@
 # Studio changelog
 
+## 0.1.119
+
+- Brand colours on a board (PAR-21341, plan PAR-14257 D 8a). New `canvasPanel` slot `studio-brand-palette` and action `board-brand-palette`, declared in the slot's `boardActions`, so core answers signed-in, unrestricted people only and resolves the board as the caller at edit level (unknown, unreadable and another company's board: one 404). The worker reads only that board (`actorContext.canvasBoard`), never params: a project board gives its project's client, a company or personal board gives "no client". It returns `primaryColor`, `secondaryColor` and `accentColor` only, each through the shared theme hex rule (anything else is dropped); no fonts. The panel maps primary -> blue, secondary -> violet, accent -> amber, shows a preview, and "Apply to board" calls the host's `setBoardTheme`. Hidden below edit and without `setBoardTheme`. The manifest declares `canvas.theme.write`. Rollback: deploy 0.1.118; applied themes stay as ordinary board themes and are cleared with "Reset to default theme".
+
 ## 0.1.118
 
 - Stickers (PAR-21344 part 2). Migration 012 adds `assets.tags` and `generations.sticker`. A board generate card has a Sticker preset (image models only, adds "die-cut sticker, plain background"): the estimate, payer and daily limit show first, and after the provider's file is stored the worker cuts it out (runner `matte-still`, shared two slots, input at most 10 MB) and saves a PNG with alpha tagged `sticker` as the generation's asset; the provider's picture is kept archived. Cutting out adds no cost. Photo path: new action `make-sticker` on an uploaded asset (after `upload-image`): no provider call, no credits. Viewers can do neither.

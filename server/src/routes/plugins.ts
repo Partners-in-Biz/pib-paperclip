@@ -53,6 +53,7 @@ import {
 } from "@paperclipai/shared";
 import { pluginRegistryService } from "../services/plugin-registry.js";
 import { canvasCardsGuard } from "../services/plugin-canvas-cards-guard.js";
+import { canvasBoardActionGuard } from "../services/planning-canvas-plugin-board-actions.js";
 import { agentKeyRunNamingError, toolRouteCallerError } from "../services/member-restriction/rule-group-h.js";
 import { memberRestrictionUnavailable } from "../services/member-restriction/resolver.js";
 import { buildMcpPluginToolNameMap } from "../services/plugin-mcp-tool-names.js";
@@ -1983,8 +1984,10 @@ export function pluginRoutes(
 
     const companyId = assertPluginBridgeScope(req, body.companyId);
     await assertPluginOpenForPerson(req, companyId, plugin, "bridge/action");
-    const actorContext = await performActionActorContext(req, companyId);
-    if (answeredByCanvasCardsGuard(res, body.key, plugin, actorContext, body.params)) return;
+    const baseActorContext = await performActionActorContext(req, companyId);
+    if (answeredByCanvasCardsGuard(res, body.key, plugin, baseActorContext, body.params)) return;
+    const { params, actorContext } = await canvasBoardActionGuard(db, req,
+      { key: body.key, manifest: plugin.manifestJson, companyId, actorContext: baseActorContext, params: body.params });
 
     try {
       const result = await bridgeDeps.workerManager.call(
@@ -1992,7 +1995,7 @@ export function pluginRoutes(
         "performAction",
         {
           key: body.key,
-          params: actionParamsWithAuthorizedCompanyScope(body.params, companyId),
+          params: actionParamsWithAuthorizedCompanyScope(params, companyId),
           actorContext,
           renderEnvironment: body.renderEnvironment ?? null,
         },
@@ -2174,8 +2177,10 @@ export function pluginRoutes(
 
     const companyId = assertPluginBridgeScope(req, body?.companyId);
     await assertPluginOpenForPerson(req, companyId, plugin, "actions");
-    const actorContext = await performActionActorContext(req, companyId);
-    if (answeredByCanvasCardsGuard(res, key, plugin, actorContext, body?.params)) return;
+    const baseActorContext = await performActionActorContext(req, companyId);
+    if (answeredByCanvasCardsGuard(res, key, plugin, baseActorContext, body?.params)) return;
+    const { params, actorContext } = await canvasBoardActionGuard(db, req,
+      { key, manifest: plugin.manifestJson, companyId, actorContext: baseActorContext, params: body?.params });
 
     try {
       const result = await bridgeDeps.workerManager.call(
@@ -2183,7 +2188,7 @@ export function pluginRoutes(
         "performAction",
         {
           key,
-          params: actionParamsWithAuthorizedCompanyScope(body?.params, companyId),
+          params: actionParamsWithAuthorizedCompanyScope(params, companyId),
           actorContext,
           renderEnvironment: body?.renderEnvironment ?? null,
         },

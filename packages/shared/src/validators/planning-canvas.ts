@@ -25,6 +25,7 @@ import {
   type PlanningCanvasTheme,
 } from "../types/planning-canvas.js";
 import { planningCanvasWebLinkUrlProblem } from "../planning-canvas-weblink.js";
+import { PLANNING_CANVAS_THEME_HEX_PATTERN } from "../canvas-board-actions.js";
 import { planningCanvasSidekickIdSchema } from "../planning-canvas-sidekicks.js";
 import { issueAssigneeAdapterOverridesSchema } from "./issue.js";
 
@@ -141,7 +142,7 @@ export const planningCanvasLinksSchema = z
     }
   });
 
-const hexColorSchema = z.string().regex(/^#[0-9a-f]{6}$/);
+const hexColorSchema = z.string().regex(PLANNING_CANVAS_THEME_HEX_PATTERN);
 
 /** Board theme (`planning_canvases.theme`) and company palette (PAR-21336). */
 export const planningCanvasThemeSchema = z.strictObject({

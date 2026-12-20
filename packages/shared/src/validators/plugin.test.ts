@@ -618,3 +618,13 @@ describe("plugin WebSocket route capabilities (PAR-14532)", () => {
     }));
   });
 });
+
+describe("canvasPanel boardActions (PAR-21341)", () => {
+  const panel = { type: "canvasPanel", id: "palette", displayName: "Palette", exportName: "Palette" };
+  it("takes action keys on a canvasPanel slot only", () => {
+    expect(pluginUiSlotDeclarationSchema.parse({ ...panel, boardActions: ["board-brand-palette"] }).boardActions).toEqual(["board-brand-palette"]);
+    expect(pluginUiSlotDeclarationSchema.safeParse({ ...panel, type: "canvasNode", boardActions: ["board-brand-palette"] }).success).toBe(false);
+    expect(pluginUiSlotDeclarationSchema.safeParse({ ...panel, boardActions: [] }).success).toBe(false);
+    expect(pluginUiSlotDeclarationSchema.safeParse({ ...panel, boardActions: ["canvas.cards.resolve"] }).success).toBe(false);
+  });
+});

@@ -2144,6 +2144,18 @@ export function startWorkerRpcHost(options: WorkerRpcHostOptions): WorkerRpcHost
     return { onBehalfOfPeople: Object.freeze([...new Set(people)]) as string[] };
   }
 
+  /** The host-resolved board of a board action (PAR-21341); anything malformed is dropped, never guessed. */
+  function canvasBoardFrom(value: unknown): Pick<PluginPerformActionActorContext, "canvasBoard"> {
+    if (!value || typeof value !== "object" || Array.isArray(value)) return {};
+    const raw = value as Record<string, unknown>;
+    const id = stringOrNull(raw.id);
+    const scope = raw.scope === "personal" || raw.scope === "company" || raw.scope === "project" ? raw.scope : null;
+    const access = raw.access === "edit" || raw.access === "admin" ? raw.access : null;
+    if (!id || !scope || !access) return {};
+    const projectId = scope === "project" ? stringOrNull(raw.projectId) : null;
+    return { canvasBoard: Object.freeze({ id, scope, projectId, access }) };
+  }
+
   function actionContextFromParams(params: PerformActionParams): PluginPerformActionContext {
     const rawActor = params.actorContext && typeof params.actorContext === "object"
       ? params.actorContext
@@ -2155,6 +2167,7 @@ export function startWorkerRpcHost(options: WorkerRpcHostOptions): WorkerRpcHost
       runId: stringOrNull(rawActor?.runId),
       companyId: stringOrNull(rawActor?.companyId),
       ...actingPersonFrom(rawActor),
+      ...canvasBoardFrom(rawActor?.canvasBoard),
     });
     return Object.freeze({
       actor,

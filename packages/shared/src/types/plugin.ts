@@ -540,6 +540,12 @@ export interface PluginUiSlotDeclaration {
     search: boolean;
     related: boolean;
   };
+  /**
+   * Board-bound action keys (PAR-21341); `canvasPanel` slots only. Core answers
+   * them for signed-in people only, resolves `params.boardScope.boardId` as the
+   * caller at `edit`, and passes the board in `actorContext.canvasBoard`.
+   */
+  boardActions?: string[];
 
   /**
    * Optional company-scoped route segment for page, routeSidebar, and

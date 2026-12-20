@@ -3,6 +3,7 @@ import type { PluginEnvironmentTaskParams, PluginEnvironmentTaskResult } from ".
 import type { PluginAgentRuntimeState, PluginAgentRuntimeIdentity } from "./types.js";
 import type { AgentLifecycleRequest, AgentLifecycleResult } from "@paperclipai/shared";
 import type { AiConnectionRouterRequest, AiConnectionRouterResult } from "@paperclipai/shared";
+import type { CanvasBoardActionBoard } from "@paperclipai/shared";
 /**
  * JSON-RPC 2.0 message types and protocol helpers for the host ↔ worker IPC
  * channel.
@@ -493,6 +494,12 @@ export interface PluginPerformActionActorContext extends PluginActingPersonConte
   runId: string | null;
   /** Company id authorized by the host bridge for this action, when applicable. */
   companyId: string | null;
+  /**
+   * The board core resolved as the caller, at `edit` or above, for a key listed in a
+   * `canvasPanel` slot's `boardActions` (PAR-21341). Absent for every other key, and
+   * on a host older than this SDK: a board action must refuse without it.
+   */
+  canvasBoard?: CanvasBoardActionBoard | null;
 }
 
 export interface PluginPerformActionContext {
