@@ -1,11 +1,13 @@
 import { useState } from "react";
-import { BookText, ArrowRight, Frame, Globe, Hand, Keyboard, Link2, ListTree, MessageSquare, MousePointer2, FileText, Table2, Columns3, CalendarRange, NotebookPen, Pen, Presentation, Shapes, StickyNote, Type, Workflow, X } from "lucide-react";
+import { BookText, ArrowRight, Frame, Globe, Hand, Keyboard, Link2, ListTree, MessageSquare, MousePointer2, FileText, Table2, Columns3, CalendarRange, NotebookPen, Pen, Presentation, Shapes, StickyNote, Timer, Type, Vote, Workflow, X } from "lucide-react";
 import { type CanvasController } from "@/components/planning-canvas/state/useCanvasController";
 import { ShapePicker } from "@/components/planning-canvas/toolbar/ShapePicker";
 import { DocTemplateMenu } from "@/components/planning-canvas/panels/DocTemplateMenu";
 import { FileUploadButton } from "@/components/planning-canvas/files/FileUploadButton";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
+import { useEngageBoard } from "@/components/planning-canvas/panels/engage/engage-hooks";
+import { canEditBoard } from "@/components/planning-canvas/panels/related/related-source";
 
 /** The tool-rail URL field: an `https://` link becomes a web link card (PAR-14389 C.5). */
 function WebLinkField({ insertWebLinkNode, onClose }: { insertWebLinkNode: CanvasController["insertWebLinkNode"]; onClose: () => void }) {
@@ -89,6 +91,9 @@ export function ToolRail({ c }: { c: CanvasController }) {
     addNodeAt,
     getViewportCenterWorld,
   } = c;
+  // Poll and timer tools: editors only, and hidden once the server says engage is switched off.
+  const engage = useEngageBoard(c.selectedCompanyId, c.activeBoard?.id);
+  const showEngage = !engage.off && canEditBoard(c.activeBoard);
   const [webLinkOpen, setWebLinkOpen] = useState(false);
   const [docsOpen, setDocsOpen] = useState(false);
   const [shapesOpen, setShapesOpen] = useState(false);
@@ -170,6 +175,7 @@ export function ToolRail({ c }: { c: CanvasController }) {
           { kind: "kanban", icon: Columns3, label: "Add kanban from issues" },
           { kind: "timeline", icon: CalendarRange, label: "Add timeline from issues" },
           { kind: "flow", icon: Workflow, label: "Add flow" },
+          ...(showEngage ? ([{ kind: "poll", icon: Vote, label: "Add poll" }, { kind: "timer", icon: Timer, label: "Add timer" }] as const) : []),
         ] as const
       ).map(({ kind, icon: Icon, label }) => (
         <button

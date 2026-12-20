@@ -764,6 +764,9 @@ export function GuestBoardView({ session, onLeave }: GuestBoardViewProps) {
                       </div>
                     ) : (
                       <>
+                        {node.kind === "poll" || node.kind === "timer" ? (
+                          <div data-testid="guest-engage-card" className="text-muted-foreground">{node.kind === "poll" ? "Sign in to answer" : "Timer"}</div>
+                        ) : null}
                         {node.title ? <div className="truncate font-semibold">{node.title}</div> : null}
                         {node.content ? <div className="mt-0.5 whitespace-pre-wrap break-words">{node.content}</div> : null}
                       </>

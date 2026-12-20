@@ -1,4 +1,4 @@
-import type { PlanningCanvasEmbedData, PlanningCanvasKanbanData, PlanningCanvasMarkdownData, PlanningCanvasTableData, PlanningCanvasTimelineData, PlanningCanvasWebLinkData, PlanningCanvasFileData, PlanningCanvasChartData, PlanningCanvasFlowData } from "@paperclipai/shared";
+import type { PlanningCanvasEmbedData, PlanningCanvasKanbanData, PlanningCanvasMarkdownData, PlanningCanvasTableData, PlanningCanvasTimelineData, PlanningCanvasWebLinkData, PlanningCanvasFileData, PlanningCanvasChartData, PlanningCanvasFlowData, PlanningCanvasPollData, PlanningCanvasTimerData } from "@paperclipai/shared";
 import type { StoreItem } from "@/components/planning-canvas/store/canvas-op-store";
 import { isKanbanData, isTimelineData } from "@/components/planning-canvas/nodes/issue-board";
 import { isTableData } from "@/components/planning-canvas/store/table-ops";
@@ -17,7 +17,9 @@ export type TypedNodeMeta =
   | { kind: "weblink"; data: PlanningCanvasWebLinkData }
   | { kind: "file"; data: PlanningCanvasFileData }
   | { kind: "chart"; data: PlanningCanvasChartData }
-  | { kind: "flow"; data: PlanningCanvasFlowData };
+  | { kind: "flow"; data: PlanningCanvasFlowData }
+  | { kind: "poll"; data: PlanningCanvasPollData }
+  | { kind: "timer"; data: PlanningCanvasTimerData };
 
 function isEmbedData(data: unknown): data is PlanningCanvasEmbedData {
   const d = data as Partial<PlanningCanvasEmbedData> | null | undefined;
@@ -42,6 +44,15 @@ function isFlowData(data: unknown): data is PlanningCanvasFlowData {
   return Array.isArray((data as Partial<PlanningCanvasFlowData> | null | undefined)?.steps);
 }
 
+function isPollData(data: unknown): data is PlanningCanvasPollData {
+  const d = data as Partial<PlanningCanvasPollData> | null | undefined;
+  return !!d && typeof d.mode === "string" && typeof d.question === "string";
+}
+
+function isTimerData(data: unknown): data is PlanningCanvasTimerData {
+  return typeof (data as Partial<PlanningCanvasTimerData> | null | undefined)?.durationSec === "number";
+}
+
 export function typedMetaOf(item: StoreItem | undefined | null): TypedNodeMeta | null {
   if (!item || item.itemType !== "node") return null;
   const { kind, data } = item.fields as { kind?: string; data?: unknown };
@@ -56,6 +67,8 @@ export function typedMetaOf(item: StoreItem | undefined | null): TypedNodeMeta |
   if (kind === "file" && isFileData(data)) return { kind, data };
   if (kind === "chart" && isChartData(data)) return { kind, data };
   if (kind === "flow" && isFlowData(data)) return { kind, data };
+  if (kind === "poll" && isPollData(data)) return { kind, data };
+  if (kind === "timer" && isTimerData(data)) return { kind, data };
   return null;
 }
 
