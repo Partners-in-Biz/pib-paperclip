@@ -570,6 +570,59 @@ test("cgroup stop: a missing leaf means leaked and nothing is killed", async () 
   process.kill(started.pid, "SIGKILL");
 });
 
+test("cgroup stop: a preview that exited by itself (leaf removed, pid gone) is exited, not leaked (PAR-21439)", async () => {
+  const registry = freshRegistry();
+  const proc = tempDir();
+  const root = fakeCgroupRoot();
+  const cgroup = new CgroupManager({ root, fs: recordingFs() });
+  cgroup.init();
+  const { lc, alerts } = lifecycleWith(registry, { cgroup, procRoot: proc });
+  // Stop arrives after a self-exit: running record, pid gone from /proc, no leaf on disk.
+  const gone = registeredWithPid(registry, proc, { pid: 7001, starttime: "9", cmdline: ["node", "x"] }, "cgroup");
+  const after = await lc.stop(gone);
+  assert.equal(after.status, "exited");
+  assert.equal(after.upstreamPort, null);
+  assert.equal(alerts.length, 0);
+  assert.equal(checkStart({ registry, issueId: registry.get(gone).issueId, readMem: () => 8 * GB }).ok, true);
+  // A second stop is a no-op, not a leak.
+  assert.equal((await lc.stop(gone)).status, "exited");
+  assert.equal(alerts.length, 0);
+});
+
+test("cgroup self-exit: a real child that exits with no leaf left is exited, and a later stop keeps it exited (985bc241 path)", async () => {
+  const dir = tempDir();
+  const root = fakeCgroupRoot();
+  const cgroup = new CgroupManager({ root, fs: recordingFs() });
+  cgroup.init();
+  const registry = freshRegistry();
+  const { lc, alerts } = lifecycleWith(registry, { cgroup });
+  const { preview } = registry.upsert({ issueId: "cg-self", companyId: "c", profile: "storybook" });
+  const started = await lc.start(preview.id, profileFor(dir));
+  spawned.add(started.pid);
+  // The leaf vanishes (removed by the gateway/kernel) before the child exits on its own.
+  rmSync(join(root, `preview-${preview.id}`), { recursive: true });
+  process.kill(started.pid, "SIGKILL");
+  assert.ok(await waitGone(started.pid));
+  for (let i = 0; i < 100 && registry.get(preview.id).status === "running"; i++) await new Promise((r) => setTimeout(r, 20));
+  assert.equal(registry.get(preview.id).status, "exited");
+  assert.equal((await lc.stop(preview.id)).status, "exited");
+  assert.equal(alerts.length, 0);
+});
+
+test("clearLeaked: a gone pid clears to exited and stops counting; a live one stays leaked", async () => {
+  const registry = freshRegistry();
+  const proc = tempDir();
+  const { lc } = lifecycleWith(registry, { procRoot: proc });
+  fakeProc(proc, 7101, { starttime: "9", cmdline: ["node", "x"] });
+  const live = registeredWithPid(registry, proc, { pid: 7101, starttime: "9", cmdline: ["node", "x"] });
+  const dead = registeredWithPid(registry, proc, { pid: 7102, starttime: "9", cmdline: ["node", "x"] });
+  for (const id of [live, dead]) registry.update(id, { status: "leaked", leakReason: "leaf_missing" });
+  await assert.rejects(lc.clearLeaked(live), (e) => e.code === "still_unverified");
+  assert.equal(registry.get(live).status, "leaked");
+  assert.equal((await lc.clearLeaked(dead)).status, "exited");
+  assert.equal(registry.get(dead).leakReason, null);
+});
+
 test("cgroup start: if the wrapper cannot join the leaf, the command never runs", async () => {
   const dir = tempDir();
   const root = fakeCgroupRoot();
