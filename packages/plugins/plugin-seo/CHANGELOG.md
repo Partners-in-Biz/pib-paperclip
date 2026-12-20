@@ -1,5 +1,9 @@
 # SEO changelog
 
+## 0.64.0
+
+- AI-visibility probes (`probe-ai-visibility`) write one finance event per Gemini or OpenAI response that reports usage (PAR-21592, plan PAR-21483 T4): biller `google`/`openai`, estimated USD from usage times the probe's rates (OpenAI tokens only, no web-search fee), `projectId` from the client's CRM project link else null, key `seo-probe:<probeRunId>:<engine>`, one fixed `occurredAt` per call. An error with no usage writes nothing; a failed write never fails the probe. New capability `finance.events.create`: stop-first deploy. Rollback: revert the PR; written rows stay and are correct receipts.
+
 ## 0.63.0
 
 - Own work for a person limited to his own companies (PAR-20716 stage 1, kit 0.51.0). A record with no client (Partners in Biz's own sprints and their children) and a call that names own work (`client: "own"` / null, Growth scope `own`) are his only when his grant holds the own-work marker (`own` in his linked companies; `ownCompaniesOf(check, { ownWork: true })`). A sprint that names a client with no CRM link (`client_name` set, `client_ref` null) is never own work: refused by id and left out of `list-sprints` / `today` for him. "Every client" and `company:own` stay refused; the page load still refuses own work (no own-work picker yet). Nobody holds the marker until an owner adds it in Setup, so behaviour is unchanged on deploy. Agent tools now apply the own-scope `after` step, as page actions already did. No migration, no capability change. Rollback: revert the code.

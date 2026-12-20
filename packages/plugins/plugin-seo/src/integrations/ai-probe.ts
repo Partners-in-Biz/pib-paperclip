@@ -5,7 +5,7 @@
  * grounding, OpenAI Responses with web_search_preview, Perplexity Sonar). Unconfigured
  * engines return `{ status: "unconfigured" }` and NEVER fabricate mentions or citations.
  */
-import type { PluginContext } from "@paperclipai/plugin-sdk";
+import type { PluginContext, PluginFinanceEventInput } from "@paperclipai/plugin-sdk";
 import { geminiReserveMicroUsd, geminiUsageMicroUsd, releaseGeminiSpend, reserveGeminiSpend, settleGeminiSpend, type GeminiRates } from "@partnersinbiz/pib-plugin-kit";
 import { mentionsBrand } from "../checks/geo.js";
 import type { AiEngine } from "../engine/geo.js";
@@ -41,6 +41,51 @@ export interface ProbeSpend {
   ctx: Pick<PluginContext, "state">;
   companyId: string;
   refused?: string;
+}
+
+/** gpt-4o-mini rates, OpenAI's published price list: input USD 0.15 and output USD 0.60 per 1M tokens (tokens only; the web-search tool-call fee is not counted). */
+export const OPENAI_MINI_RATES: GeminiRates = { inputMicroUsdPerToken: 0.15, outputMicroUsdPerToken: 0.6 };
+
+/**
+ * Where a probe's cost goes in the finance ledger (PAR-21592, plan PAR-21483 T4). Optional: without it a probe writes
+ * nothing. `probeRunId` and `occurredAt` are fixed by the caller, so a re-send is the same receipt (`created:false`).
+ */
+export interface ProbeFinance {
+  ctx: Pick<PluginContext, "finance" | "logger">;
+  companyId: string;
+  probeRunId: string;
+  /** The client's linked project from `resolveClientProjectId`, or null. */
+  projectId: string | null;
+  occurredAt: string;
+}
+
+/** One finance event for a probe response that reported usage. A failed write never fails the probe. */
+async function recordProbeFinance(
+  finance: ProbeFinance | undefined,
+  engine: "gemini" | "openai",
+  microUsd: number | null,
+  model: string,
+): Promise<void> {
+  if (!finance || microUsd === null || !Number.isFinite(microUsd) || microUsd < 0) return;
+  const event: PluginFinanceEventInput = {
+    companyId: finance.companyId,
+    idempotencyKey: `seo-probe:${finance.probeRunId}:${engine}`,
+    eventKind: "inference_charge",
+    direction: "debit",
+    biller: engine === "gemini" ? "google" : "openai",
+    amountCents: (microUsd / 10_000).toFixed(4),
+    currency: "USD",
+    estimated: true,
+    occurredAt: finance.occurredAt,
+    projectId: finance.projectId,
+    model,
+    metadataJson: { category: "seo_probe", engine, probeRunId: finance.probeRunId },
+  };
+  try {
+    await finance.ctx.finance.recordEvent(event);
+  } catch (error) {
+    finance.ctx.logger?.warn?.("seo probe finance event not recorded", { engine, error: error instanceof Error ? error.message : String(error) });
+  }
 }
 
 export interface ProbeKeys {
@@ -148,7 +193,7 @@ export async function probeGemini(fetchImpl: FetchLike, apiKey: string, query: s
   return { text, urls: [...new Set([...groundedUrls, ...extractUrlsFromText(text)])].slice(0, 15), usage };
 }
 
-export async function probeOpenAi(fetchImpl: FetchLike, apiKey: string, query: string): Promise<{ text: string; urls: string[] }> {
+export async function probeOpenAi(fetchImpl: FetchLike, apiKey: string, query: string): Promise<{ text: string; urls: string[]; usage: GeminiProbeUsage | null }> {
   const res = await timedJson(fetchImpl, "https://api.openai.com/v1/responses", {
     method: "POST",
     headers: { "Content-Type": "application/json", Authorization: `Bearer ${apiKey}`, Accept: "application/json" },
@@ -177,7 +222,12 @@ export async function probeOpenAi(fetchImpl: FetchLike, apiKey: string, query: s
     }
   }
   const text = texts.join(" ").trim();
-  return { text, urls: [...new Set([...urls, ...extractUrlsFromText(text)])].slice(0, 15) };
+  const u = res.json.usage as Record<string, unknown> | undefined;
+  const usage: GeminiProbeUsage | null =
+    u && typeof u.input_tokens === "number" && typeof u.output_tokens === "number"
+      ? { inputTokens: u.input_tokens, outputTokens: u.output_tokens, thoughtTokens: 0 }
+      : null;
+  return { text, urls: [...new Set([...urls, ...extractUrlsFromText(text)])].slice(0, 15), usage };
 }
 
 export async function probePerplexity(fetchImpl: FetchLike, apiKey: string, query: string): Promise<{ text: string; urls: string[] }> {
@@ -207,6 +257,7 @@ export async function runVisibilityProbe(
     knownCompetitors: string[];
     keys: ProbeKeys;
     spend: ProbeSpend;
+    finance?: ProbeFinance;
   },
 ): Promise<ProbeQueryResult> {
   const engine: AiEngine = input.provider === "openai" ? "chatgpt" : input.provider;
@@ -276,6 +327,9 @@ export async function runVisibilityProbe(
       // Tokens x rate plus the grounding fee; no usageMetadata keeps the reservation.
       const tokens = geminiUsageMicroUsd(GEMINI_FLASH_RATES, raw.usage as GeminiProbeUsage | null);
       await settleGeminiSpend(input.spend.ctx, reservation, tokens === null ? null : tokens + GEMINI_GROUNDING_MICRO_USD);
+      await recordProbeFinance(input.finance, "gemini", tokens === null ? null : tokens + GEMINI_GROUNDING_MICRO_USD, "gemini-2.5-flash");
+    } else if (input.provider === "openai" && "usage" in raw) {
+      await recordProbeFinance(input.finance, "openai", geminiUsageMicroUsd(OPENAI_MINI_RATES, raw.usage as GeminiProbeUsage | null), "gpt-4o-mini");
     }
     const mentioned = mentionsBrand(raw.text, input.brandNames);
     const ownUrls = raw.urls.filter((u) => {
