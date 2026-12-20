@@ -148,3 +148,7 @@ Child output goes to `<LIVE_STATE_DIR>/logs/<id>.log` (0600, truncated on each s
 - Out: `pib-live:ready`, `pib-live:changed {changed[], url}` (text hash + box per element, kept in
   sessionStorage so it also diffs across a reload; MutationObserver covers HMR) and
   `pib-live:pin {selector, rect, url, viewport}`. Every string is capped at 200 chars.
+- The reload rate limit persists in `sessionStorage` (a reload destroys the page); the diff runs
+  only after a 1 s quiet period, never at init, so an SPA's first render is not a change.
+- Wave 1 limit: pin mode swallows `click` only; `mousedown`/`pointerdown`/`submit` still reach
+  page handlers. The parent must send `pib-live:file-changed` only after `pib-live:ready`.

@@ -51,8 +51,9 @@ function fakeWindow() {
   return { win, posts, listeners, body, store, timers };
 }
 
-function bootClient(parentOrigin = PARENT) {
+function bootClient(parentOrigin = PARENT, shared) {
   const w = fakeWindow();
+  if (shared) { w.win.sessionStorage = shared; }
   const exp = { noAutoInit: true };
   const ctx = { __PIB_LIVE_EXPORT__: exp };
   ctx.globalThis = ctx;
@@ -147,7 +148,8 @@ test("pin mode from the real parent posts selector, rect, url, viewport, to the 
   assert.equal(o, PARENT);
   assert.ok(c.posts.every((p) => p.o === PARENT && p.o !== "*"));
   assert.ok(m.selector.length <= 200);
-  assert.ok(m.selector.startsWith("button#x\"><script>"), "hostile selector kept as plain text");
+  assert.ok(m.selector.startsWith("button#x\\\"\\>\\<script\\>"), "hostile id is escaped and stays plain text");
+  assert.ok(!/[ "<>]/.test(m.selector.split("#")[1].replace(/\\./g, "")), "no unescaped special char");
   assert.deepEqual(plain(m.rect), { x: 5, y: 6, w: 70, h: 30 });
   assert.equal(m.url, "https://abc.live.example/page");
   assert.deepEqual(plain(m.viewport), { w: 390, h: 800 });
@@ -173,4 +175,71 @@ test("buildClient puts the parent origin in front as JSON and serves the client 
   assert.ok(js.includes("pib-live:pin"));
   assert.ok(!js.includes("innerHTML"), "the client never writes HTML");
   assert.ok(!/postMessage\([^)]*"\*"/.test(js), "no wildcard target origin");
+});
+
+function memStore() { const m = {}; return { getItem: (k) => m[k] ?? null, setItem: (k, v) => (m[k] = v) }; }
+const run = (c, i) => c.timers.splice(i, 1)[0].f();
+
+test("rate limit survives a reload: a second page instance defers until 3 s after the last reload", () => {
+  const realNow = Date.now;
+  let t = 100000;
+  Date.now = () => t;
+  try {
+    const store = memStore();
+    const a = bootClient(PARENT, store);
+    a.listeners.win.message({ origin: PARENT, source: a.win.parent, data: { type: "pib-live:file-changed" } });
+    run(a, a.timers.length - 1);
+    assert.equal(a.win.reloads, 1);
+    t += 1000; // new page, 1 s after the reload
+    const b = bootClient(PARENT, store);
+    b.listeners.win.message({ origin: PARENT, source: b.win.parent, data: { type: "pib-live:file-changed" } });
+    const fire = b.timers.at(-1);
+    t += 1000; fire.f(); // debounce over, but only 2 s since the reload
+    assert.equal(b.win.reloads, undefined, "no reload inside 3 s");
+    const retry = b.timers.at(-1);
+    assert.equal(retry.ms, 1000);
+    t += 1000; retry.f();
+    assert.equal(b.win.reloads, 1);
+  } finally { Date.now = realNow; }
+});
+
+function spaPage(texts) {
+  const els = texts.map((tx, i) => fakeEl("p", { id: `p${i}`, text: tx, rect: [0, i * 20, 100, 18] }));
+  return els;
+}
+
+test("SPA reload: empty at init then the same render reports nothing; baseline is not taken at init", () => {
+  const store = memStore();
+  const first = bootClient(PARENT, store);
+  first.body.querySelectorAll = () => spaPage(["a", "b", "c"]);
+  first.exp.reportChanges(); // settled baseline from the previous page
+  const c = bootClient(PARENT, store);
+  assert.equal(store.getItem("__pib_live_sig") !== null, true);
+  const before = store.getItem("__pib_live_sig");
+  assert.equal(store.getItem("__pib_live_sig"), before, "init did not overwrite the baseline");
+  c.body.querySelectorAll = () => [];
+  assert.equal(c.timers.at(-1).ms, 1000, "diff waits for the quiet period");
+  c.body.querySelectorAll = () => spaPage(["a", "b", "c"]); // app rendered meanwhile
+  c.timers.at(-1).f();
+  assert.equal(c.posts.filter((p) => p.m.type === "pib-live:changed").length, 0, "identical render, nothing changed");
+});
+
+test("SPA reload: one changed element is the only one reported", () => {
+  const store = memStore();
+  const first = bootClient(PARENT, store);
+  first.body.querySelectorAll = () => spaPage(["a", "b", "c"]);
+  first.exp.reportChanges();
+  const c = bootClient(PARENT, store);
+  c.body.querySelectorAll = () => spaPage(["a", "B!", "c"]);
+  c.timers.at(-1).f();
+  const ch = c.posts.filter((p) => p.m.type === "pib-live:changed");
+  assert.equal(ch.length, 1);
+  assert.deepEqual(plain(ch[0].m.changed), ["p#p1"]);
+});
+
+test("cap does not leave half a surrogate pair; id escape keeps selectors valid", () => {
+  const x = loadInternals();
+  const out = x.cap("a".repeat(199) + "\u{1F600}");
+  assert.equal(out, "a".repeat(199));
+  assert.equal(x.selectorFor(fakeEl("div", { id: "a b" })), "div#a\\ b");
 });

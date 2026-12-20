@@ -19,7 +19,24 @@
   function cap(value, max) {
     var s = value === undefined || value === null ? "" : String(value);
     s = s.replace(/[\u0000-\u001f\u007f]/g, " ");
-    return s.length > (max || FIELD_MAX) ? s.slice(0, max || FIELD_MAX) : s;
+    var limit = max || FIELD_MAX;
+    if (s.length > limit) {
+      s = s.slice(0, limit);
+      var last = s.charCodeAt(s.length - 1);
+      if (last >= 0xd800 && last <= 0xdbff) s = s.slice(0, -1); // no half a surrogate pair
+    }
+    return s;
+  }
+
+  /** CSS.escape where it exists, else a small escape: the id stays valid inside querySelector. */
+  function escapeId(id) {
+    var css = root.CSS;
+    if (css && typeof css.escape === "function") return css.escape(String(id));
+    return String(id).replace(/[^a-zA-Z0-9_\u00a0-\uffff-]/g, function (c) {
+      return "\\" + c;
+    }).replace(/^(\d)/, function (d) {
+      return "\\3" + d + " ";
+    });
   }
 
   function hash(str) {
@@ -51,7 +68,7 @@
       }
       var part = tag;
       if (node.id) {
-        parts.unshift(part + "#" + node.id);
+        parts.unshift(part + "#" + escapeId(node.id));
         break;
       }
       var parent = node.parentElement;
@@ -105,15 +122,17 @@
    */
   function createReloadScheduler(env) {
     var timer = null;
-    var lastReload = -Infinity;
+    var mem = -Infinity;
+    var getLast = env.getLast || function () { return mem; };
+    var setLast = env.setLast || function (v) { mem = v; };
     function fire() {
       timer = null;
-      var wait = lastReload + MIN_RELOAD_GAP_MS - env.now();
+      var wait = getLast() + MIN_RELOAD_GAP_MS - env.now();
       if (wait > 0) {
         timer = env.setTimeout(fire, wait);
         return;
       }
-      lastReload = env.now();
+      setLast(env.now());
       env.reload();
     }
     return {
@@ -139,7 +158,22 @@
     var overlay = null;
     var lastHover = null;
 
+    // The last reload time lives in sessionStorage: a reload destroys the page, so a limit held
+    // only in memory would reset every time. Blocked storage falls back to memory.
+    var RELOAD_KEY = "__pib_live_reload";
+    var memLast = -Infinity;
     var scheduler = createReloadScheduler({
+      getLast: function () {
+        try {
+          var v = Number(win.sessionStorage.getItem(RELOAD_KEY));
+          if (isFinite(v) && v > 0) return Math.max(v, memLast);
+        } catch (e) { /* blocked */ }
+        return memLast;
+      },
+      setLast: function (v) {
+        memLast = v;
+        try { win.sessionStorage.setItem(RELOAD_KEY, String(v)); } catch (e) { /* blocked */ }
+      },
       now: function () {
         return Date.now();
       },
@@ -174,13 +208,16 @@
 
     // Vite/Storybook HMR changes the DOM without a reload: diff after a quiet second.
     var obsTimer = null;
+    function scheduleReport() {
+      if (obsTimer !== null) win.clearTimeout(obsTimer);
+      obsTimer = win.setTimeout(function () {
+        obsTimer = null;
+        reportChanges();
+      }, DEBOUNCE_MS);
+    }
     if (typeof win.MutationObserver === "function" && doc.documentElement) {
       new win.MutationObserver(function () {
-        if (obsTimer !== null) win.clearTimeout(obsTimer);
-        obsTimer = win.setTimeout(function () {
-          obsTimer = null;
-          reportChanges();
-        }, DEBOUNCE_MS);
+        scheduleReport();
       }).observe(doc.documentElement, { subtree: true, childList: true, characterData: true, attributes: true });
     }
 
@@ -237,13 +274,14 @@
     }
     win.addEventListener("message", onMessage);
 
-    reportChanges(); // baseline, and the diff across a reload
+    scheduleReport(); // diff once the page has settled (an SPA renders after DOMContentLoaded)
     post({ type: "pib-live:ready", url: cap(win.location.href) });
 
     if (exp) {
       exp.onMessage = onMessage;
       exp.setPin = setPin;
       exp.reportChanges = reportChanges;
+      exp.scheduleReport = scheduleReport;
     }
   }
 
