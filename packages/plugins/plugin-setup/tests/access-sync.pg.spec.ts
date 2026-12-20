@@ -86,10 +86,10 @@ describe.skipIf(!available)("Setup access sync on a real database", () => {
     await pg.reset();
   });
 
-  it("listens to the exact names of the other 14 guarded plugins, never Setup's own or a wildcard", () => {
+  it("listens to the exact names of the other 17 guarded plugins, never Setup's own or a wildcard", () => {
     const { ctx, handlers } = world();
     registerAccessSync(ctx);
-    expect(ACCESS_PEERS).toHaveLength(16);
+    expect(ACCESS_PEERS).toHaveLength(17);
     expect(ACCESS_PEERS).toContain("partnersinbiz.prospecting");
     expect(ACCESS_PEERS).not.toContain(PLUGIN_ID);
     expect(GUARDED_PLUGINS).toContain(PLUGIN_ID);

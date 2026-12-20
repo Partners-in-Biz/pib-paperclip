@@ -83,8 +83,8 @@ describe.skipIf(!available)("Setup access switch on a real database", () => {
     await pg.reset();
   });
 
-  it("checks the 17 guarded plugins: Setup itself and the 16 that confirm by event", () => {
-    expect(GUARDED_PLUGINS).toHaveLength(17);
+  it("checks the 18 guarded plugins: Setup itself and the 17 that confirm by event", () => {
+    expect(GUARDED_PLUGINS).toHaveLength(18);
     expect([...ACCESS_PEERS, PLUGIN_ID].sort()).toEqual([...GUARDED_PLUGINS].sort());
   });
 
