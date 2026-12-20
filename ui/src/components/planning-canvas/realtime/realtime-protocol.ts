@@ -36,6 +36,7 @@ export type ServerMessage =
   | { type: "ops.applied"; revision: number; actor: RealtimeActor; keys: string[]; truncated: true }
   | { type: "resync"; revision: number }
   | { type: "access.revoked"; boardId: string }
+  | { type: "engage.changed"; sessionId?: string; itemKey?: string }
   | { type: "voice.signal"; fromClientId: string; kind: VoiceSignalKind; payload: unknown }
   | { type: "pong" };
 
@@ -75,6 +76,10 @@ export function parseServerMessage(raw: unknown): ServerMessage | null {
       return Array.isArray(value.items) ? (value as ServerMessage) : null;
     case "resync":
       return typeof value.revision === "number" ? (value as ServerMessage) : null;
+    case "engage.changed":
+      return (value.sessionId === undefined || typeof value.sessionId === "string") && (value.itemKey === undefined || typeof value.itemKey === "string")
+        ? (value as ServerMessage)
+        : null;
     case "access.revoked":
     case "pong":
       return value as ServerMessage;

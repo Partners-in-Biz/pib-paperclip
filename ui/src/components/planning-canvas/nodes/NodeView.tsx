@@ -21,6 +21,8 @@ import { TimelineNode } from "@/components/planning-canvas/nodes/TimelineNode";
 import { WebLinkNode } from "@/components/planning-canvas/nodes/WebLinkNode";
 import { FileNode } from "@/components/planning-canvas/nodes/FileNode";
 import { FlowNode } from "@/components/planning-canvas/nodes/FlowNode";
+import { PollNode } from "@/components/planning-canvas/nodes/PollNode";
+import { TimerNode } from "@/components/planning-canvas/nodes/TimerNode";
 import { ChartNode } from "@/components/planning-canvas/nodes/ChartNode";
 import type { PlanningCanvasTableData } from "@paperclipai/shared";
 import { cardTitle, type TypedNodeMeta } from "@/components/planning-canvas/nodes/typed-meta";
@@ -187,6 +189,10 @@ const NodeView = memo(function NodeView({
         <ChartNode nodeKey={node.id} data={typed.data} table={chartTable} />
       ) : typed?.kind === "flow" ? (
         <FlowNode nodeKey={node.id} data={typed.data} title={cardTitle(node.title)} />
+      ) : typed?.kind === "poll" ? (
+        <PollNode nodeKey={node.id} data={typed.data} />
+      ) : typed?.kind === "timer" ? (
+        <TimerNode nodeKey={node.id} data={typed.data} />
       ) : (
         <Render node={node} isEditing={isEditing} theme={theme} linkedNote={linkedNote} c={latest.current} />
       )}

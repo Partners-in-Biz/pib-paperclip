@@ -16,6 +16,7 @@ import { RealtimeView } from "@/components/planning-canvas/realtime/realtime-vie
 import type { CanvasBoard } from "@/components/planning-canvas/state/useCanvasBoard";
 import type { CanvasData } from "@/components/planning-canvas/state/useCanvasData";
 import type { CanvasState } from "@/components/planning-canvas/state/useCanvasState";
+import { applyEngageChanged } from "@/components/planning-canvas/panels/engage/engage-hooks";
 import { SAY_FADE_MS } from "@/components/planning-canvas/realtime/SayBubble";
 
 export function planningCanvasSocketPath(companyId: string, boardId: string) {
@@ -68,6 +69,8 @@ export function useCanvasRealtime(ctx: CanvasData & CanvasState & CanvasBoard) {
           if (opStore.loaded) opStore.applyRemote(message.revision);
         } else if (message.type === "access.revoked") {
           setRevokedBoardId(boardId);
+        } else if (message.type === "engage.changed") {
+          applyEngageChanged(latest.current.queryClient, boardId, message);
         } else if (message.type === "voice.signal") {
           for (const listener of signalListenersRef.current) listener(message);
         } else {

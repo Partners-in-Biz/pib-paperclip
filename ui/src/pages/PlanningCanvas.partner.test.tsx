@@ -19,6 +19,7 @@ vi.mock("@/components/planning-canvas/panels/panel-slots", () => ({ PanelSlot: (
 vi.mock("@/components/planning-canvas/canvas/CanvasOverlays", () => ({ ConnectorsLayer: () => null, MarqueeOverlay: () => null }));
 vi.mock("@/components/planning-canvas/nodes/NodeView", () => ({ NodesLayer: () => null }));
 vi.mock("@/components/planning-canvas/realtime/RealtimeOverlay", () => ({ RealtimeOverlay: () => null }));
+vi.mock("@/components/planning-canvas/panels/engage/EngageOverlay", () => ({ EngageOverlay: () => null }));
 vi.mock("@/components/ScheduleNoteHandoffDialog", () => ({ ScheduleNoteHandoffDialog: () => null }));
 
 import { PlanningCanvas } from "@/pages/PlanningCanvas";
