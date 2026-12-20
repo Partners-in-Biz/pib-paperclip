@@ -487,9 +487,20 @@ test("fallback start: scrubbed env (no PAPERCLIP_*), nice 10, port in range, ver
     assert.deepEqual(Object.keys(env).filter((k) => k.startsWith("PAPERCLIP_") || k.startsWith("LIVE_")), []);
     assert.equal(env.PORT, String(started.upstreamPort));
     assert.equal(env.STORYBOOK_DISABLE_TELEMETRY, "1");
-    // Re-registering a running preview keeps its process record.
-    registry.upsert({ issueId: "fb", companyId: "c", profile: "storybook" });
-    assert.equal(registry.get(preview.id).pid, started.pid);
+    // Re-registering a running preview keeps its process record. Snapshot by value first:
+    // `started` is the live registry object, so comparing against it would always pass.
+    const before = JSON.parse(JSON.stringify({ pid: started.pid, starttime: started.starttime, cmdline: started.cmdline, upstreamPort: started.upstreamPort }));
+    assert.ok(Number.isInteger(before.pid) && before.starttime && before.cmdline.length);
+    const again = registry.upsert({ issueId: "fb", companyId: "c", profile: "storybook" });
+    assert.equal(again.newHost, false);
+    for (const reg of [registry, Registry.load(registry.stateDir)]) {
+      const p = reg.get(preview.id);
+      assert.equal(p.status, "running");
+      assert.equal(p.pid, before.pid);
+      assert.equal(p.starttime, before.starttime);
+      assert.deepEqual(p.cmdline, before.cmdline);
+      assert.equal(p.upstreamPort, before.upstreamPort);
+    }
     const stopped = await lc.stop(preview.id);
     assert.equal(stopped.status, "stopped");
     assert.ok(await waitGone(started.pid));
