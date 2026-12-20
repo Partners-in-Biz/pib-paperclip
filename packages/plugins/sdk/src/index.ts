@@ -264,6 +264,7 @@ export type {
   PluginIssueMutationActor,
   PluginIssueRelationsClient,
   PluginIssueRelationSummary,
+  PluginIssueAccessPeople,
   PluginIssueCheckoutOwnership,
   PluginIssueWakeupResult,
   PluginIssueWakeupBatchResult,

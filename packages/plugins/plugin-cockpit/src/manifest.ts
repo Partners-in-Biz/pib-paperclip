@@ -160,6 +160,12 @@ const instanceConfigSchema: JsonSchema = {
         boardQueueIssue: { type: "string", title: "Board queue issue", description: "The issue the board works through (identifier, e.g. PAR-9356). A yes for a stored secret posts one line there, in a fixed format." },
         neverGrant: { type: "array", title: "Never grant (owner only)", description: "Plain text. A stored secret or a tool whose name contains one of these is never given by an agent, on top of the built-in rule for payment, banking and personal logins.", items: { type: "string" } },
         grantLookupTools: { type: "boolean", title: "Keep access-check and access-request callable by every seat whose tools grant names its tools", default: true },
+        operatorUserId: {
+          type: "string",
+          title: "Operator for agent access grants (user id)",
+          description:
+            "The user id of an owner or admin. While set, the seat that decides access may give one existing tool to one agent seat itself, only on an open access request with nobody but owners and admins behind it and its task. The record names this person, the deciding seat and its run. Leave empty to turn it off: then only a person gives access. Never local-board.",
+        },
       },
     },
     credentialSeed: {

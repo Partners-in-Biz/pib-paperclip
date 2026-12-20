@@ -1484,6 +1484,16 @@ export interface PluginIssueMutationActor {
   actorRunId?: string | null;
 }
 
+/**
+ * `ctx.issues.accessPeople`: who is behind a task, from core's live access-people rows (PAR-17855). `userIds` are the
+ * people on it; `unprovenWrite` is true when an agent write core could not tie to a proven run is on it.
+ */
+export interface PluginIssueAccessPeople {
+  issueId: string;
+  userIds: string[];
+  unprovenWrite: boolean;
+}
+
 export interface PluginIssueRelationSummary {
   blockedBy: IssueRelationIssueSummary[];
   blocks: IssueRelationIssueSummary[];
@@ -1696,6 +1706,11 @@ export interface PluginIssuesClient {
     offset?: number;
   }): Promise<Issue[]>;
   get(issueId: string, companyId: string): Promise<Issue | null>;
+  /**
+   * The people behind a task and whether an unproven agent write is on it (PAR-17855). Same capability and readable
+   * check as `get`: null for a task that does not exist, is in another company or the plugin cannot read.
+   */
+  accessPeople(issueId: string, companyId: string): Promise<PluginIssueAccessPeople | null>;
   create(input: {
     companyId: string;
     projectId?: string;

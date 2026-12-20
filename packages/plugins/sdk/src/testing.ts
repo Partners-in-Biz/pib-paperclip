@@ -152,6 +152,8 @@ export interface TestHarness {
     executionWorkspaces?: PluginExecutionWorkspaceMetadata[];
     accessMembers?: PluginAccessMember[];
     principalGrants?: PrincipalPermissionGrant[];
+    /** What `ctx.issues.accessPeople` answers per issue id; an unseeded readable issue has nobody on it. */
+    issueAccessPeople?: Array<{ issueId: string; userIds: string[]; unprovenWrite?: boolean }>;
     /** What `ctx.costs.byUser` answers per company; an unseeded company gets an empty report. */
     costsByUser?: Array<{ companyId: string; report: PluginCostsByUserReport }>;
     /** What `ctx.costs.byUserProject` answers per company; an unseeded company gets an empty report. */
@@ -587,6 +589,7 @@ export function createTestHarness(options: TestHarnessOptions): TestHarness {
   const agents = new Map<string, Agent>();
   const goals = new Map<string, Goal>();
   const accessMembers = new Map<string, PluginAccessMember>();
+  const issueAccessPeople = new Map<string, { userIds: string[]; unprovenWrite?: boolean }>();
   const restrictedMembers = new Set<string>();
   const projectAccess: TestHarnessProjectAccessRow[] = [];
   const clientProjectBindings = new Map<string, string>();
@@ -1778,6 +1781,13 @@ export function createTestHarness(options: TestHarnessOptions): TestHarness {
         const issue = issues.get(issueId) ?? [...issues.values()].find((row) => row.identifier === issueId);
         return isInCompany(issue, companyId) ? issue : null;
       },
+      async accessPeople(issueId, companyId) {
+        requireCapability(manifest, capabilitySet, "issues.read");
+        const issue = issues.get(issueId) ?? [...issues.values()].find((row) => row.identifier === issueId);
+        if (!isInCompany(issue, companyId)) return null;
+        const seeded = issueAccessPeople.get(issue!.id);
+        return { issueId: issue!.id, userIds: [...(seeded?.userIds ?? [])], unprovenWrite: seeded?.unprovenWrite === true };
+      },
       async create(input) {
         requireCapability(manifest, capabilitySet, "issues.create");
         const now = new Date();
@@ -2854,6 +2864,7 @@ export function createTestHarness(options: TestHarnessOptions): TestHarness {
       }
       for (const row of input.executionWorkspaces ?? []) executionWorkspaces.set(row.id, row);
       for (const row of input.accessMembers ?? []) accessMembers.set(row.id, row);
+      for (const row of input.issueAccessPeople ?? []) issueAccessPeople.set(row.issueId, { userIds: [...row.userIds], unprovenWrite: row.unprovenWrite === true });
       for (const row of input.restrictedMembers ?? []) restrictedMembers.add(`${row.companyId}|${row.userId}`);
       for (const row of input.projectAccessRows ?? []) projectAccess.push({ ...row });
       for (const row of input.principalGrants ?? []) {

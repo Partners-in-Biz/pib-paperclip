@@ -73,7 +73,10 @@ import { SETUP_PLUGIN } from "../setup.js";
 import { onAccessReceived, registerAccessReceiver } from "./receiver.js";
 import { permissionRefusal, refusalOf, type ActionRefusal } from "./refusal.js";
 import { reportAccessRefusal } from "./report.js";
-import { readAccessSwitch, type AccessMode } from "./switch.js";
+import { readAccessSwitch, type AccessMode, type AccessSwitchState } from "./switch.js";
+import { LOCAL_BOARD_USER_ID } from "../cockpit.js";
+
+type SwitchSource = AccessSwitchState["source"];
 
 export const ADMIN_ONLY = "ADMIN_ONLY";
 /** Open to every active member; the reason is written in the table. */
@@ -95,6 +98,8 @@ export interface PermissionEntry {
 export interface AdminOnlyEntry {
   adminOnly: true;
   changesAccess: true;
+  /** PAR-17855: an agent run may pass under the named operator (`AccessGuardOptions.accessOperator`). */
+  operatorApplies?: true;
 }
 export type AccessTableEntry = PermissionEntry | typeof ADMIN_ONLY | AdminOnlyEntry | AnyMemberEntry;
 
@@ -102,17 +107,32 @@ export type AccessTableEntry = PermissionEntry | typeof ADMIN_ONLY | AdminOnlyEn
  * Flags an entry that changes access: grants, members, the mode, keys (PAR-16697 D1). No agent run passes a
  * flagged entry, whoever is on its list and whatever its kind; only a person's own call can. A person's own call is
  * judged as without the flag.
+ *
+ * `{ operatorApplies: true }` (PAR-17855, admin-only form only): the one exception. With the guard option
+ * `accessOperator`, an agent run passes when the run and the operator pass `operatorVerdict`; without it, as above.
  */
-export function CHANGES_ACCESS(entry: typeof ADMIN_ONLY): AdminOnlyEntry;
+export function CHANGES_ACCESS(entry: typeof ADMIN_ONLY, mark?: { operatorApplies: true }): AdminOnlyEntry;
 export function CHANGES_ACCESS(entry: PermissionEntry): PermissionEntry;
-export function CHANGES_ACCESS(entry: typeof ADMIN_ONLY | PermissionEntry): AdminOnlyEntry | PermissionEntry {
-  return Object.freeze(entry === ADMIN_ONLY ? { adminOnly: true as const, changesAccess: true as const } : { ...entry, changesAccess: true as const });
+export function CHANGES_ACCESS(entry: typeof ADMIN_ONLY | PermissionEntry, mark?: { operatorApplies: true }): AdminOnlyEntry | PermissionEntry {
+  if (entry !== ADMIN_ONLY) return Object.freeze({ ...entry, changesAccess: true as const });
+  return Object.freeze({ adminOnly: true as const, changesAccess: true as const, ...(mark?.operatorApplies === true ? { operatorApplies: true as const } : {}) });
 }
 
 /** True for an entry flagged with `CHANGES_ACCESS`. */
 export function isAccessChange(entry: AccessTableEntry | undefined): boolean {
   return typeof entry === "object" && "changesAccess" in entry && entry.changesAccess === true;
 }
+
+/** True for the admin-only access change marked `operatorApplies` (PAR-17855). */
+export function isOperatorApplied(entry: AccessTableEntry | undefined): boolean {
+  return isAccessChange(entry) && typeof entry === "object" && "operatorApplies" in entry && entry.operatorApplies === true && isAdminOnly(entry);
+}
+
+/**
+ * The system origins the operator exception accepts (PAR-17855, the five core classes as `agent_service` today,
+ * `heartbeat/causing-actor.ts`). Written out, not imported: a new core origin is refused here until it is reviewed.
+ */
+export const OPERATOR_ORIGINS: readonly string[] = Object.freeze(["routine_schedule", "blocked_issue_sweeper", "sla_watchdog_timer", "recovery_liveness", "plugin_job"]);
 
 /** `ADMIN_ONLY`, flagged or not. */
 export function isAdminOnly(entry: AccessTableEntry | undefined): entry is typeof ADMIN_ONLY | AdminOnlyEntry {
@@ -138,6 +158,8 @@ export interface AccessCheck {
   mode: AccessMode;
   caller: AccessCaller;
   decision: AccessAllowed;
+  /** PAR-17855: set only under `enforce` when an agent run passed a marked entry; the operator on record. */
+  operatorUserId?: string;
 }
 
 /**
@@ -150,7 +172,7 @@ export function currentAccessCheck(): AccessCheck | undefined {
   return currentCheck.getStore();
 }
 
-type Verdict = { ok: true; decision: AccessAllowed; userId?: string | null } | { ok: false; reason: string; userId: string | null; code?: string };
+type Verdict = { ok: true; decision: AccessAllowed; userId?: string | null; operatorUserId?: string } | { ok: false; reason: string; userId: string | null; code?: string };
 
 export type GuardedAction = (params: Record<string, unknown>, context: PluginPerformActionContext, check: AccessCheck) => Promise<unknown>;
 export type GuardedTool = (params: unknown, run: ToolRunContext, check: AccessCheck) => Promise<ToolResult>;
@@ -193,6 +215,12 @@ export interface AccessGuardOptions {
    * (`listManagedCrmCompanyIds`).
    */
   linkedCompanies?: (companyId: string, userId: string) => Promise<string[]>;
+  /**
+   * PAR-17855: the user id of the operator on record for an agent run on an entry marked `operatorApplies`, or null
+   * when none applies (no setting, or this agent is not the seat the plugin lets apply it). Read on every such call;
+   * a read that throws refuses. Without this option a marked entry refuses every agent run.
+   */
+  accessOperator?: (companyId: string, caller: AccessCaller) => Promise<string | null>;
 }
 
 const NO_PERSON = "The run of this call names no person";
@@ -206,6 +234,11 @@ const PERSON_RUN_NO_PEOPLE = "This run works for a person, but names nobody";
 const PEOPLE_NOT_SENT = "Cannot verify the people this run works for";
 const TWO_LIMITS = "This run works for more than one person whose access to this is limited";
 const OWN_COMPANIES = "Your access is limited to your own companies, and this is not yet limited that way";
+const OPERATOR_ORIGIN = "An agent run may change access only as a person's work or as system work from this origin list; this run is system work from this origin, which is not on it";
+const OPERATOR_UNSET = "No operator is set for agent access changes in this company, so only a person can do this";
+const OPERATOR_LOCAL_BOARD = "The local board cannot be the operator for agent access changes";
+const OPERATOR_NOT_ADMIN = "The operator for agent access changes is not an active owner or admin of this company";
+const OPERATOR_NO_ROW = "Access changes by an agent run need this company's access settings to be read, and they were not";
 
 /**
  * Set on every handler the guard registers, so the registration check (4.5,
@@ -335,8 +368,11 @@ export function createAccessGuard(ctx: PluginContext, options: AccessGuardOption
    * on its tasks, never by one person alone. A flagged entry is refused whatever the list (D1). Every person must pass;
    * two people limited to their own companies on this key are refused; one carries his scope, as for his own call.
    */
-  async function agentVerdict(companyId: string, key: string, entry: AccessTableEntry | undefined, caller: AccessCaller, mode: AccessMode): Promise<Verdict> {
-    if (isAccessChange(entry)) return { ok: false, reason: AGENT_CHANGES_ACCESS, userId: null };
+  async function agentVerdict(companyId: string, key: string, entry: AccessTableEntry | undefined, caller: AccessCaller, mode: AccessMode, source: SwitchSource): Promise<Verdict> {
+    if (isAccessChange(entry)) {
+      if (!isOperatorApplied(entry) || !options.accessOperator) return { ok: false, reason: AGENT_CHANGES_ACCESS, userId: null };
+      return operatorVerdict(companyId, key, entry, caller, mode, source);
+    }
     const host = caller.onBehalfOf;
     if (host?.kind !== "person" && host?.kind !== "agent_service") return { ok: false, reason: NO_CLASS, userId: null };
     if (!host.people) return { ok: false, reason: PEOPLE_NOT_SENT, userId: null };
@@ -356,8 +392,35 @@ export function createAccessGuard(ctx: PluginContext, options: AccessGuardOption
     return limited ?? { ok: true, decision: ALL, userId: null };
   }
 
-  async function verdictFor(companyId: string, key: string, entry: AccessTableEntry | undefined, caller: AccessCaller, mode: AccessMode): Promise<Verdict> {
-    if (caller.type === "agent") return agentVerdict(companyId, key, entry, caller, mode);
+  /**
+   * PAR-17855 (plan rev 2, "Target design" 1): an agent run on the entry marked `operatorApplies`, with the plugin's
+   * `accessOperator` set. In order: a person's work, or system work from `OPERATOR_ORIGINS`; everyone on its tasks an
+   * active owner or admin (the entry is admin-only, so the people loop judges exactly that); the switch read from a
+   * real row; the operator named, not the local board, and an active owner or admin. A read that throws refuses
+   * (the caller's `try`).
+   */
+  async function operatorVerdict(companyId: string, key: string, entry: AccessTableEntry | undefined, caller: AccessCaller, mode: AccessMode, source: SwitchSource): Promise<Verdict> {
+    const host = caller.onBehalfOf;
+    if (host?.kind !== "person" && host?.kind !== "agent_service") return { ok: false, reason: NO_CLASS, userId: null };
+    if (host.kind === "agent_service" && !OPERATOR_ORIGINS.includes(host.origin ?? "")) return { ok: false, reason: OPERATOR_ORIGIN, userId: null };
+    if (!host.people) return { ok: false, reason: PEOPLE_NOT_SENT, userId: null };
+    if (host.people.length === 0 && host.kind === "person") return { ok: false, reason: PERSON_RUN_NO_PEOPLE, userId: null };
+    for (const userId of host.people) {
+      const verdict = judgeAccess(await cachedAccessFor(ctx, companyId, userId), entry);
+      if (!verdict.ok) return verdict;
+    }
+    if (source !== "row") return { ok: false, reason: OPERATOR_NO_ROW, userId: null };
+    const operatorUserId = (await options.accessOperator!(companyId, caller))?.trim() || null;
+    if (!operatorUserId) return { ok: false, reason: OPERATOR_UNSET, userId: null };
+    if (operatorUserId === LOCAL_BOARD_USER_ID) return { ok: false, reason: OPERATOR_LOCAL_BOARD, userId: null };
+    const operator = await cachedAccessFor(ctx, companyId, operatorUserId);
+    if (!operator.bypass) return { ok: false, reason: operator.reason === CANNOT_VERIFY_ACCESS ? CANNOT_VERIFY_ACCESS : OPERATOR_NOT_ADMIN, userId: operatorUserId };
+    ctx.logger?.info("Access: an agent run changed access under the operator", { pluginKey, companyId, agentId: caller.agentId, runId: caller.runId, origin: host.origin ?? null, operatorUserId, key, mode });
+    return { ok: true, decision: ALL, userId: null, operatorUserId };
+  }
+
+  async function verdictFor(companyId: string, key: string, entry: AccessTableEntry | undefined, caller: AccessCaller, mode: AccessMode, source: SwitchSource): Promise<Verdict> {
+    if (caller.type === "agent") return agentVerdict(companyId, key, entry, caller, mode, source);
     const a = await accessOf(companyId, caller);
     if (!("access" in a)) return { ok: false, reason: a.reason, userId: a.userId };
     const verdict = judgeAccess(a.access, entry);
@@ -414,13 +477,17 @@ export function createAccessGuard(ctx: PluginContext, options: AccessGuardOption
     }
     let verdict: Verdict;
     try {
-      verdict = await verdictFor(companyId, key, entry, caller, mode);
+      verdict = await verdictFor(companyId, key, entry, caller, mode, source);
     } catch {
       verdict = { ok: false, reason: CANNOT_VERIFY_ACCESS, userId: caller.userId };
     }
     // Only `enforce` hands a limit to the handler, so only then is the list read.
     if (verdict.ok && mode === "enforce") verdict = await withLinkedCompanies(companyId, verdict);
-    if (verdict.ok) return { check: { mode, caller, decision: mode === "enforce" ? verdict.decision : ALL } };
+    if (verdict.ok) {
+      // PAR-17855: only `enforce` names the operator; under `report` the call passes as before, with none.
+      const operator = mode === "enforce" && verdict.operatorUserId ? { operatorUserId: verdict.operatorUserId } : {};
+      return { check: { mode, caller, decision: mode === "enforce" ? verdict.decision : ALL, ...operator } };
+    }
     await reportAccessRefusal(ctx, mode, { companyId, pluginKey, userId: verdict.userId, key, permission: permissionOf(entry), viaAgentId }, { now: options.now });
     return mode === "enforce" ? { refused: verdict.reason, userId: verdict.userId, ...(verdict.code ? { code: verdict.code } : {}) } : { check: { mode, caller, decision: ALL } };
   }

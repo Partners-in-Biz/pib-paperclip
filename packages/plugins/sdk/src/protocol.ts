@@ -63,6 +63,7 @@ import type {
   PluginIssueCheckoutOwnership,
   PluginIssueOrchestrationSummary,
   PluginIssueRelationSummary,
+  PluginIssueAccessPeople,
   PluginIssueSubtree,
   PluginIssueAttachmentContent,
   PluginIssueWakeupBatchResult,
@@ -2005,6 +2006,10 @@ export interface WorkerToHostMethods {
   "issues.get": [
     params: { issueId: string; companyId: string },
     result: Issue | null,
+  ];
+  "issues.accessPeople": [
+    params: { issueId: string; companyId: string },
+    result: PluginIssueAccessPeople | null,
   ];
   "issues.create": [
     params: {

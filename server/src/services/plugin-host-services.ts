@@ -113,7 +113,7 @@ import {
 } from "./authorization.js";
 import { redactEventPayload, sanitizeRecord } from "../redaction.js";
 import type { WorkerHostCallContext } from "@paperclipai/plugin-sdk";
-import type { AgentTaskWrite } from "./issue-access-people.js";
+import { listTaskPeople, type AgentTaskWrite } from "./issue-access-people.js";
 import { agentRunActor } from "./planning-canvas-access.js";
 import { boundRunIssueId } from "./run-task-binding.js";
 import { WORKSPACE_OPERATION_FAILURE_REASONS } from "@paperclipai/plugin-sdk";
@@ -2454,6 +2454,22 @@ export function buildHostServices(
         }
         return issue as Issue;
       },
+      async accessPeople(params, context) {
+        // PAR-17855: the live people rows of a task, with the readable check of `get` (null when it would be null).
+        const companyId = ensureCompanyId(params.companyId);
+        await ensurePluginAvailableForCompany(companyId);
+        const issue = await issues.getById(params.issueId);
+        if (!inCompany(issue, companyId)) return null;
+        if (!(await pluginCanReadIssue(issue)) && !(await pluginReadsRunBoundPrivateIssue(issue, companyId, context))) {
+          return null;
+        }
+        const rows = await listTaskPeople(db, { companyId, issueId: issue!.id });
+        return {
+          issueId: issue!.id,
+          userIds: [...new Set(rows.filter((row) => row.kind === "person" && row.userId).map((row) => row.userId!))],
+          unprovenWrite: rows.some((row) => row.kind === "unproven_write"),
+        };
+      },
       async create(params, context) {
         const companyId = ensureCompanyId(params.companyId);
         await ensurePluginAvailableForCompany(companyId);
@@ -3833,7 +3849,7 @@ export function buildHostServices(
           .orderBy(principalPermissionGrants.principalType, principalPermissionGrants.principalId, principalPermissionGrants.permissionKey);
         return rows.map(redactGrant);
       },
-      async setGrants(params) {
+      async setGrants(params, context) {
         const companyId = ensureCompanyId(params.companyId);
         await ensurePluginAvailableForCompany(companyId);
         if (params.principalType !== "agent" && params.principalType !== "user") {
@@ -3845,6 +3861,8 @@ export function buildHostServices(
           const membership = await access.getMembership(companyId, params.principalType as PrincipalType, params.principalId);
           if (!membership) throw new Error("Principal is not a member of this company");
         }
+        // PAR-17855: the tool names this write adds and removes, for the activity entry.
+        const before = await access.listPrincipalGrants(companyId, params.principalType as PrincipalType, params.principalId);
         await access.setPrincipalGrants(
           companyId,
           params.principalType as PrincipalType,
@@ -3855,12 +3873,27 @@ export function buildHostServices(
           })),
           params.grantedByUserId ?? null,
         );
+        const toolNamesOf = (rows: ReadonlyArray<{ permissionKey: string; scope?: unknown }>) => new Set(rows
+          .filter((row) => row.permissionKey === "tools:use")
+          .flatMap((row) => {
+            const names = (row.scope as { toolNames?: unknown } | null | undefined)?.toolNames;
+            return Array.isArray(names) ? names.filter((name): name is string => typeof name === "string") : [];
+          }));
+        const was = toolNamesOf(before), now = toolNamesOf(params.grants);
+        // The actor is the run the host proved made this tool call, never a run named in the parameters.
+        const scope = context?.invalidInvocationScope ? null : context?.invocationScope;
+        const toolRun = scope?.companyId === companyId ? scope.toolRun : null;
         await logPluginActivity({
           companyId,
           action: "authorization.grants_updated_by_plugin",
           entityType: "principal_permission_grants",
           entityId: `${params.principalType}:${params.principalId}`,
-          details: { grantCount: params.grants.length },
+          details: {
+            grantCount: params.grants.length,
+            toolNamesAdded: [...now].filter((name) => !was.has(name)).sort().slice(0, 50),
+            toolNamesRemoved: [...was].filter((name) => !now.has(name)).sort().slice(0, 50),
+          },
+          ...(toolRun?.agentId && toolRun.runId ? { actor: { actorAgentId: toolRun.agentId, actorRunId: toolRun.runId } } : {}),
         });
         return access
           .listPrincipalGrants(companyId, params.principalType as PrincipalType, params.principalId)
