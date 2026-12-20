@@ -13,8 +13,8 @@ import { homedir } from "node:os";
 import { isAbsolute, join, relative, resolve } from "node:path";
 
 export interface ExternalModel {
-  /** The engine that needs it. */
-  engine: "local-fine";
+  /** The engine or runner mode that needs it. */
+  engine: "local-fine" | "matte-still";
   /** File name in the model folder. */
   file: string;
   url: string;
@@ -32,6 +32,22 @@ export const MODNET: ExternalModel = {
   sha256: "07c308cf0fc7e6e8b2065a12ed7fc07e1de8febb7dc7839d7b7f15dd66584df9",
   licence: "Apache-2.0 (github.com/ZHKKKe/MODNet; ONNX export huggingface.co/Xenova/modnet)",
 };
+
+/**
+ * U-2-Net-p (small) general object matting for stickers (PAR-21344), `u2netp.onnx` from the rembg v0.0.0 release. Input
+ * `input.1` [1,3,320,320] (ImageNet mean/std), output 0 [1,1,320,320] saliency, min-max normalised to 0..1 by the runner.
+ */
+export const U2NETP: ExternalModel = {
+  engine: "matte-still",
+  file: "u2netp.onnx",
+  url: "https://github.com/danielgatis/rembg/releases/download/v0.0.0/u2netp.onnx",
+  bytes: 4_574_861,
+  sha256: "309c8469258dda742793dce0ebea8e6dd393174f89934733ecc8b14c76f4ddd8",
+  licence: "Apache-2.0 (github.com/xuebinqin/U-2-Net)",
+};
+
+/** Pins by the name `fetch-model.mjs` takes. */
+export const EXTERNAL_MODELS: Record<string, ExternalModel> = { modnet: MODNET, u2netp: U2NETP };
 
 type Env = Record<string, string | undefined>;
 

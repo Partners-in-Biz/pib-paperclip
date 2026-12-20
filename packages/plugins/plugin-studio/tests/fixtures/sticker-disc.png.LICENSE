@@ -1,0 +1,2 @@
+tests/fixtures/sticker-disc.png (4,027 bytes): the matte-still fixture for the Studio ML runner (PAR-21344).
+Generated for this repo with ffmpeg (an orange disc, 300 px across, on a pale 640x480 background). No third-party material; same licence as the repository.
