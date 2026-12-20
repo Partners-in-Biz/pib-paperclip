@@ -15,6 +15,15 @@ export const XAI_TTS_MICRO_USD_PER_CHAR = 4.2;
 /** Gemini TTS: audio output at USD 12 per 1M tokens, about 1.7 tokens a spoken character, rounded up to 20 micro-USD. */
 export const GEMINI_TTS_MICRO_USD_PER_CHAR = 20;
 
+/**
+ * Gemini TTS spend caps (PAR-17829 T3), kit namespace `tts-spend`, instance-wide: USD 1 a UTC month, USD 0.10 a UTC day.
+ * One call reserves `chars x GEMINI_TTS_MICRO_USD_PER_CHAR` (at most 1,500 chars = 30,000 micro). Over a cap the
+ * chunk goes to xAI, the path a Gemini error already takes.
+ */
+export const TTS_SPEND_NAMESPACE = "tts-spend";
+export const TTS_MONTH_CAP_MICRO_USD = 1_000_000;
+export const TTS_DAY_CAP_MICRO_USD = 100_000;
+
 export type VoiceFinanceCategory = "voice_live" | "voice_tts";
 
 /** Micro-USD (1e-6 USD) as a cents decimal string, exact: 430000 micro-USD is "43". */

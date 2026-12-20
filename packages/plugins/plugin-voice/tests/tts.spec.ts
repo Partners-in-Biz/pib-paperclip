@@ -182,6 +182,38 @@ describe("speak outcomes", () => {
     // Another person has their own count.
     expect(await speak(h, { text: "x" }, user(GRANTED))).toMatchObject({ provider: "gemini" });
   });
+  it("Gemini TTS cap (tts-spend): over the day cap there is no Gemini fetch and the answer is the non-ok one the panel turns into xAI", async () => {
+    const calls = stubFetch(() => geminiOk());
+    const h = await setup();
+    const day = new Date().toISOString().slice(0, 10);
+    const month = day.slice(0, 7);
+    const slot = (stateKey: string) => ({ scopeKind: "instance" as const, namespace: "tts-spend", stateKey });
+    // 12 chars reserve 240 micro. Fill the day to 100,000 - 239: one micro too little room.
+    await h.ctx.state.set(slot(`day:${day}`), 100_000 - 239);
+    expect(await speak(h, { text: "x".repeat(12) })).toEqual({ error: "budget" });
+    expect(calls).toHaveLength(0);
+    // The refused reserve wrote nothing.
+    expect(h.getState(slot(`day:${day}`))).toBe(100_000 - 239);
+    // One micro less and it passes, reserves 240 and settles the same figure.
+    await h.ctx.state.set(slot(`day:${day}`), 100_000 - 240);
+    expect(await speak(h, { text: "x".repeat(12) })).toMatchObject({ provider: "gemini" });
+    expect(calls).toHaveLength(1);
+    expect(h.getState(slot(`day:${day}`))).toBe(100_000);
+    expect(h.getState(slot(`month:${month}`))).toBe(240);
+  });
+  it("Gemini TTS cap: over the month cap is refused too; a 429 gives the reservation back", async () => {
+    const calls = stubFetch(() => new Response("slow down", { status: 429 }));
+    const h = await setup();
+    const day = new Date().toISOString().slice(0, 10);
+    const month = day.slice(0, 7);
+    const slot = (stateKey: string) => ({ scopeKind: "instance" as const, namespace: "tts-spend", stateKey });
+    expect(await speak(h)).toEqual({ error: "rate_limited" });
+    expect(calls).toHaveLength(1);
+    expect(h.getState(slot(`day:${day}`))).toBe(0);
+    await h.ctx.state.set(slot(`month:${month}`), 1_000_000 - 239);
+    expect(await speak(h, { text: "x".repeat(12) })).toEqual({ error: "budget" });
+    expect(calls).toHaveLength(1);
+  });
   it("a failed call does not count against the cap", async () => {
     stubFetch(() => new Response("boom", { status: 500 }));
     const h = await setup();

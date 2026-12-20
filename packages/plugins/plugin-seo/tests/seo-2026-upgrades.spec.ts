@@ -233,6 +233,7 @@ describe("Phase 3: Semantic SEO Topical Map, new weekly detectors, and live AI p
       brandNames: ["Acme Plumbing"],
       knownCompetitors: ["Rival Plumbing"],
       keys: {},
+      spend: { ctx: { state: {} as never }, companyId: "c" },
     });
     expect(unconf.status).toBe("unconfigured");
     expect(unconf.mentioned).toBe(false);
@@ -253,6 +254,7 @@ describe("Phase 3: Semantic SEO Topical Map, new weekly detectors, and live AI p
         brandNames: ["Acme Plumbing"],
         knownCompetitors: ["Rival Plumbing"],
         keys: { perplexityApiKey: "test-key" },
+        spend: { ctx: { state: {} as never }, companyId: "c" },
       },
     );
     expect(live.status).toBe("ok");

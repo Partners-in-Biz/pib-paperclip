@@ -251,9 +251,11 @@ export async function probeAiVisibilityTool(env: Env, companyId: string, actor: 
   const knownCompetitors = sprint.competitorUrls.map((c) => c.name).filter(Boolean);
   const results = [];
   let recorded = 0;
+  // One object for the whole loop: once Gemini is over its spend cap, its remaining queries are refused without a fetch.
+  const spend = { ctx: env.ctx, companyId };
   for (const query of queries) {
     for (const provider of providers) {
-      const r = await runVisibilityProbe(env.fetch, { provider, query, siteHost, brandNames, knownCompetitors, keys });
+      const r = await runVisibilityProbe(env.fetch, { provider, query, siteHost, brandNames, knownCompetitors, keys, spend });
       results.push(r);
       if (r.status === "ok") {
         await db.upsertMention(env.ctx.db, {

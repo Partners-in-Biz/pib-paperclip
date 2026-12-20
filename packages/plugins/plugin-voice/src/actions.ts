@@ -6,7 +6,8 @@ import { GEMINI_LIVE_MODEL, GEMINI_LIVE_WS_URL, GEMINI_VOICES_URL, XAI_REALTIME_
 import { mintGeminiLiveToken } from "./gemini-live.js";
 import { LIVE_SLICE_MINUTES, LIVE_THINKING_LEVELS, liveSliceMicroUsd, validThinkingLevel, type LiveThinkingLevel } from "./live-price.js";
 import { releaseLiveSlice, reserveLiveSlice } from "./spend.js";
-import { GEMINI_TTS_MICRO_USD_PER_CHAR, GROK_LIVE_MICRO_USD_PER_MIN, XAI_TTS_MICRO_USD_PER_CHAR, newFinanceId, recordVoiceFinance } from "./finance.js";
+import { GEMINI_TTS_MICRO_USD_PER_CHAR, GROK_LIVE_MICRO_USD_PER_MIN, TTS_DAY_CAP_MICRO_USD, TTS_MONTH_CAP_MICRO_USD, TTS_SPEND_NAMESPACE, XAI_TTS_MICRO_USD_PER_CHAR, newFinanceId, recordVoiceFinance } from "./finance.js";
+import { releaseGeminiSpend, reserveGeminiSpend, settleGeminiSpend } from "@partnersinbiz/pib-plugin-kit";
 import { baseMime, MAX_AUDIO_BYTES, mintLiveToken, transcribe, VoiceError } from "./xai.js";
 type FetchLike = typeof fetch;
 
@@ -612,12 +613,33 @@ export async function speakAction(
     const timeoutMs = Math.min(PROVIDER_TIMEOUT_MS, remaining);
     const profile = await profileFor(ctx, companyId, agentId);
     const voice = provider === "gemini" ? (profile.geminiVoice ?? loaded.settings.geminiVoice) : (profile.grokVoice ?? loaded.settings.voice);
+    // Gemini TTS cap (PAR-17829 T3): reserve before the call. Refused (cap or unreadable counter) = no Gemini fetch;
+    // the answer is a non-ok one, which the panel already turns into the xAI path.
+    let reservation: Extract<Awaited<ReturnType<typeof reserveGeminiSpend>>, { ok: true }>["reservation"] | null = null;
+    if (provider === "gemini") {
+      const reserved = await reserveGeminiSpend(ctx, {
+        companyId,
+        amount: text.length * GEMINI_TTS_MICRO_USD_PER_CHAR,
+        caps: { monthCapMicroUsd: TTS_MONTH_CAP_MICRO_USD, dayCapMicroUsd: TTS_DAY_CAP_MICRO_USD, companyShare: 1 },
+        namespace: TTS_SPEND_NAMESPACE,
+      });
+      if (!reserved.ok) {
+        ctx.logger.warn("voice speak gemini budget", { companyId, reason: reserved.reason });
+        return { error: "budget" };
+      }
+      reservation = reserved.reservation;
+    }
     const providerStartedAt = Date.now();
     const result =
       provider === "gemini"
         ? await geminiSpeak({ apiKey, text, voice, style: cleanStyle(profile.geminiStyle), timeoutMs }, fetchImpl)
         : await xaiSpeak({ apiKey, text, voice, language: loaded.settings.language, timeoutMs }, fetchImpl);
     const providerMs = Date.now() - providerStartedAt;
+    if (reservation) {
+      // Settle at the same figure on ok; give back only what Google did not bill; a timeout or 5xx keeps it.
+      if (result.outcome === "ok") await settleGeminiSpend(ctx, reservation, reservation.amount);
+      else if (result.outcome === "auth_failed" || result.outcome === "rate_limited") await releaseGeminiSpend(ctx, reservation, { charged: "no" });
+    }
     // Counts and outcomes only: never the key, the text or a provider error body.
     ctx.logger.info("voice speak", { companyId, provider, outcome: result.outcome, chars: text.length, ms: providerMs });
     if (result.outcome !== "ok") return { error: result.outcome };
