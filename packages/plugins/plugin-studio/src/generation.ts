@@ -32,6 +32,7 @@ import { adjust, assertFits, assertRunFits, capCheck, currentPeriod, refund, res
 import { DEFAULT_PRESET_MODEL, DEFAULT_PRESET_RATIO, PHOTO_PRESETS, buildPhotoPresetPrompt, getPhotoPreset } from "./presets.js";
 import { assertAudioCount, assertJobCeiling, assertReferenceCount, findModel, providerOf, referenceIds, type ModelProvider } from "./models.js";
 import { assertModel, FAKE_OUTPUT_PNG_BASE64, fakeProvider, fakeProviderOn, higgsfieldProvider, ProviderError, type GenerationProvider, type InlineImage } from "./provider.js";
+import { assertStickersReady, matteSticker, PERMANENT_STICKER_CODES, STICKER_PROMPT_SUFFIX, STICKER_TAG } from "./sticker.js";
 import { geminiClientFor } from "./gemini/client.js";
 import { assertGeminiParams, assertInlineReferenceRows, DEFAULT_DECOMPOSE_PROMPT, GEMINI_LICENCE, GEMINI_LOCK, geminiProvider, isNanoBanana3, isProviderMarker, nb3TaskOf, readReferenceImages } from "./gemini/media.js";
 import { checkGeminiCap, isTextRow, settleCredits } from "./gemini/price.js";
@@ -58,6 +59,8 @@ export interface Runtime {
   provider(config: StudioConfig, key?: ModelProvider): Promise<GenerationProvider>;
   download(url: string): Promise<Uint8Array<ArrayBuffer>>;
   now(): number;
+  /** The sticker cut-out for a generation that asked for one (PAR-21344); tests replace it. */
+  matte?(bytes: Uint8Array, id: string): Promise<Uint8Array<ArrayBuffer>>;
 }
 
 export interface GenerationRow {
@@ -95,6 +98,8 @@ export interface GenerationRow {
   bridge_request_id?: string | null;
   link_target_type?: string | null;
   link_target_id?: string | null;
+  /** Migration 012: cut the stored result out into a sticker asset. */
+  sticker?: boolean | null;
 }
 
 function isPrivateAddress(ip: string): boolean {
@@ -395,7 +400,11 @@ export function requestBody(params: Record<string, unknown>): { model: string; p
   const nb3Task = isNanoBanana3(model) ? nb3TaskOf(extra as Record<string, unknown>) : null;
   // With a preset, "prompt" is only the optional note; the preset builds the wording.
   // For Nano Banana 3 upscale / decompose, a blank prompt gets a safe default.
-  const rawPrompt = (preset ? buildPhotoPresetPrompt(preset, String(params.prompt ?? "")) : String(params.prompt ?? "")).trim();
+  const sticker = params.sticker === true;
+  // The Sticker preset (PAR-21344): image models only; the cut-out afterwards costs nothing.
+  if (sticker && (findModel(model)?.kind !== "image" || nb3Task !== null)) throw new StudioError("Stickers are made with an image model, as a plain picture (not Upscale, Editable SVG or Split layers).", "bad_request");
+  const typed = (preset ? buildPhotoPresetPrompt(preset, String(params.prompt ?? "")) : String(params.prompt ?? "")).trim();
+  const rawPrompt = sticker && typed ? `${typed}, ${STICKER_PROMPT_SUFFIX}` : typed;
   const prompt = rawPrompt || (nb3Task === "upscale" ? "Upscale image" : nb3Task === "decompose" ? DEFAULT_DECOMPOSE_PROMPT : "");
   if (!prompt) throw new StudioError("prompt is required.", "bad_request");
   const defaults = preset ? { aspect_ratio: DEFAULT_PRESET_RATIO } : {};
@@ -441,6 +450,7 @@ export async function estimateEach(provider: GenerationProvider, model: string, 
 export async function estimateGeneration(ctx: PluginContext, companyId: string, params: Record<string, unknown>, actor: Actor, runtime = defaultRuntime) {
   const { model, body, references, audio } = requestBody(params);
   const batch = batchSize(params);
+  if (params.sticker === true) assertStickersReady();
   const where = actor.scope ?? (await scopeForWork(ctx, companyId, scopeInput(params), actor.projectId ?? null));
   if (actor.restriction) assertOpenToPerson(where.scope, actor.restriction);
   const usedToday = await boardPrecheck(ctx, companyId, actor, where.scope, batch, runtime.now(), model);
@@ -471,6 +481,7 @@ function presetName(params: Record<string, unknown>, prompt: string): string {
 export async function requestGeneration(ctx: PluginContext, companyId: string, params: Record<string, unknown>, actor: Actor, runtime = defaultRuntime) {
   const { model, prompt, body, references, audio } = requestBody(params);
   const batch = batchSize(params);
+  if (params.sticker === true) assertStickersReady();
   const projectId = actor.projectId ?? null;
   const where: ResolvedScope = actor.scope ?? (await scopeForWork(ctx, companyId, scopeInput(params), projectId));
   if (actor.restriction) assertOpenToPerson(where.scope, actor.restriction);
@@ -511,9 +522,9 @@ export async function requestGeneration(ctx: PluginContext, companyId: string, p
     for (const [i, id] of ids.entries()) {
       // The request id goes on the first row only (one row per id, migration 011's unique index); every row links.
       await ctx.db.execute(
-        `INSERT INTO ${table(ctx, "generations")} (id, group_id, company_id, client_kind, client_ref, client_name, project_id, issue_id, agent_id, run_id, user_id, provider, model, prompt, params, name, status, period, estimated_credits, reference_asset_ids, origin, acting_user_id, input_keys, bridge_request_id, link_target_type, link_target_id)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15::jsonb, $16, 'queued', $17, $18, $19::jsonb, $20, $21, $22::jsonb, $23, $24, $25)`,
-        [id, groupId, companyId, where.scope?.kind ?? null, where.scope?.id ?? null, where.client?.name ?? null, projectId, actor.issueId ?? null, actor.agentId ?? null, actor.runId ?? null, actor.userId ?? null, provider.key, model, prompt, JSON.stringify(body), name, period, each, JSON.stringify(stored), actor.board ? "board" : null, actor.board?.userId ?? null, JSON.stringify(actor.board?.inputKeys ?? []), i === 0 ? actor.bridge?.requestId ?? null : null, actor.bridge?.linkTargetType ?? null, actor.bridge?.linkTargetId ?? null],
+        `INSERT INTO ${table(ctx, "generations")} (id, group_id, company_id, client_kind, client_ref, client_name, project_id, issue_id, agent_id, run_id, user_id, provider, model, prompt, params, name, status, period, estimated_credits, reference_asset_ids, origin, acting_user_id, input_keys, bridge_request_id, link_target_type, link_target_id, sticker)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15::jsonb, $16, 'queued', $17, $18, $19::jsonb, $20, $21, $22::jsonb, $23, $24, $25, $26)`,
+        [id, groupId, companyId, where.scope?.kind ?? null, where.scope?.id ?? null, where.client?.name ?? null, projectId, actor.issueId ?? null, actor.agentId ?? null, actor.runId ?? null, actor.userId ?? null, provider.key, model, prompt, JSON.stringify(body), name, period, each, JSON.stringify(stored), actor.board ? "board" : null, actor.board?.userId ?? null, JSON.stringify(actor.board?.inputKeys ?? []), i === 0 ? actor.bridge?.requestId ?? null : null, actor.bridge?.linkTargetType ?? null, actor.bridge?.linkTargetId ?? null, params.sticker === true],
       );
       await reserve(ctx, { generationId: id, companyId, clientKind: where.scope?.kind ?? null, clientRef: where.scope?.id ?? null, period }, each);
     }
@@ -892,6 +903,8 @@ async function store(ctx: PluginContext, runtime: Runtime, row: GenerationRow, c
       items = [{ bytes, mime }];
     }
     const scope: ClientScope = scopeOfRow(row);
+    const sticker = row.sticker === true;
+    let cutOutNote: string | null = null;
     const baseName = row.name ?? row.prompt.slice(0, 80);
     // The primary output uses `row.id`; companion outputs (e.g. SVG preview or decomposed layers) use deterministic
     // `${row.id}-p<i>` ids so retries after a restart land on the exact same rows and keys.
@@ -901,6 +914,33 @@ async function store(ctx: PluginContext, runtime: Runtime, row: GenerationRow, c
       if (!mime) throw new StudioError("The provider's file is not an image or video Studio stores.", "unsupported_type");
       const assetId = i === 0 ? row.id : `${row.id}-p${i}`;
       const name = items.length > 1 && item.label ? `${baseName} (${item.label})`.slice(0, 200) : baseName;
+      if (sticker && i === 0) {
+        // Cut out first. A transient failure throws (the store retries); a permanent one keeps the provider's picture as
+        // the result, untagged and visible, with a message, so the person still has what they paid for.
+        let png: Uint8Array<ArrayBuffer> | null = null;
+        try {
+          png = await (runtime.matte ?? matteSticker)(item.bytes, row.id);
+        } catch (error) {
+          const code = (error as { code?: unknown })?.code;
+          if (typeof code !== "string" || !PERMANENT_STICKER_CODES.has(code)) throw error;
+          cutOutNote = `The cut-out failed: ${errorText(error)} Here is the original picture.`.slice(0, 500);
+          ctx.logger.warn("Studio sticker cut-out failed for good", { generationId: row.id, code });
+        }
+        if (png) {
+          // The provider's picture is kept, archived and out of the library; the cut-out is the generation's asset.
+          const sourceId = `${row.id}-src`;
+          await storeAsset(ctx, config, {
+            id: sourceId, companyId: row.company_id, scope, clientName: row.client_name, projectId: row.project_id, issueId: row.issue_id, name: `${baseName} (source)`.slice(0, 200),
+            source: "generated", sourceRef: `generation:${row.id}:source`, agentId: row.agent_id, userId: row.user_id, bytes: item.bytes, mime,
+          });
+          await ctx.db.execute(`UPDATE ${table(ctx, "assets")} SET status = 'archived', updated_at = now() WHERE company_id = $1 AND id = $2`, [row.company_id, sourceId]);
+          await storeAsset(ctx, config, {
+            id: assetId, companyId: row.company_id, scope, clientName: row.client_name, projectId: row.project_id, issueId: row.issue_id, name,
+            source: "generated", sourceRef: `generation:${row.id}`, generationId: row.id, agentId: row.agent_id, userId: row.user_id, bytes: png, mime: "image/png", tags: [STICKER_TAG],
+          });
+          continue;
+        }
+      }
       await storeAsset(ctx, config, {
         id: assetId,
         companyId: row.company_id,
@@ -922,7 +962,7 @@ async function store(ctx: PluginContext, runtime: Runtime, row: GenerationRow, c
     if (row.link_target_type && row.link_target_id) await addLink(ctx, row.company_id, row.id, row.link_target_type, row.link_target_id);
     const actual = settledCredits(ctx, row);
     if (actual !== null && actual !== num(row.estimated_credits)) await adjust(ctx, target(row), credits(actual - num(row.estimated_credits)));
-    await update(ctx, row, { status: "succeeded", asset_id: row.id, finished_at: new Date(runtime.now()).toISOString(), error_message: null, error_code: null });
+    await update(ctx, row, { status: "succeeded", asset_id: row.id, finished_at: new Date(runtime.now()).toISOString(), error_message: cutOutNote, error_code: cutOutNote ? "sticker_cutout_failed" : null });
     await cleanupJob(ctx, provider, row);
     await reportIfGroupDone(ctx, row);
     return true;
