@@ -1,5 +1,5 @@
 import { definePlugin, runWorker, type PluginContext, type PluginWebhookInput, type ToolRunContext, type PluginPerformActionContext } from "@paperclipai/plugin-sdk";
-import { createAccessGuard, registerCrmProjection } from "@partnersinbiz/pib-plugin-kit";
+import { createAccessGuard, registerClientProjectWatch, registerCrmProjection } from "@partnersinbiz/pib-plugin-kit";
 import { ACCESS_TABLE } from "./access-table.js";
 import { readSettings, secretStatus, withSeededNumbers } from "./settings.js";
 import { registerSettingsActions } from "./settings-actions.js";
@@ -176,6 +176,8 @@ const plugin = definePlugin({
     ctx = pluginCtx;
 
     registerCrmProjection(pluginCtx, pluginCtx.db.namespace, { companies: false, contacts: true });
+    // The CRM's client-to-project links: finance events of a contact's calls carry its one project (PAR-21593).
+    registerClientProjectWatch(pluginCtx);
 
     // Every action and tool goes through the access guard (PAR-12683). With the switch off it is a pass-through.
     const guard = createAccessGuard(pluginCtx, { pluginKey: PLUGIN_ID, table: ACCESS_TABLE });
