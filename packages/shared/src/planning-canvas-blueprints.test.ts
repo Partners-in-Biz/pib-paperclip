@@ -8,17 +8,47 @@ import {
   planningCanvasFromBlueprintSchema,
 } from "./planning-canvas-blueprints.js";
 import { PLANNING_CANVAS_PLAYBOOK_IDS } from "./planning-canvas-playbooks.js";
+import { PLANNING_CANVAS_WORKSHOP_IDS } from "./planning-canvas-workshops.js";
 import { importMarkdownOutline } from "./planning-canvas-import.js";
 import { planningCanvasFlowDataSchema, planningCanvasItemInputSchema, planningCanvasNodeFieldsSchema } from "./validators/planning-canvas.js";
 
 const AGENT = "11111111-1111-4111-8111-111111111111";
 
 describe("planning canvas blueprints (PAR-13941, C14)", () => {
-  it("has the eleven blueprints and the nine playbooks, one per id", () => {
+  it("has the eleven blueprints, the nine playbooks and the four workshops, one per id", () => {
     expect(PLANNING_CANVAS_BLUEPRINTS.map((blueprint) => blueprint.id)).toEqual([...PLANNING_CANVAS_BLUEPRINT_IDS]);
-    expect(PLANNING_CANVAS_BLUEPRINT_IDS).toEqual(["sprint_plan", "okr_workshop", "roadmap", "retro", "launch_checklist", "agent_workflow_map", "ninety_day_sprint", "ai_initiative_plan", "technical_solution_design", "ux_research", "org_plan", ...PLANNING_CANVAS_PLAYBOOK_IDS]);
+    expect(PLANNING_CANVAS_BLUEPRINT_IDS).toEqual(["sprint_plan", "okr_workshop", "roadmap", "retro", "launch_checklist", "agent_workflow_map", "ninety_day_sprint", "ai_initiative_plan", "technical_solution_design", "ux_research", "org_plan", ...PLANNING_CANVAS_PLAYBOOK_IDS, ...PLANNING_CANVAS_WORKSHOP_IDS]);
     expect(PLANNING_CANVAS_BLUEPRINTS.filter((blueprint) => blueprint.category === "blueprint")).toHaveLength(11);
     expect(PLANNING_CANVAS_BLUEPRINTS.filter((blueprint) => blueprint.category === "playbook").map((blueprint) => blueprint.id)).toEqual([...PLANNING_CANVAS_PLAYBOOK_IDS]);
+    expect(PLANNING_CANVAS_BLUEPRINTS.filter((blueprint) => blueprint.category === "workshop").map((blueprint) => blueprint.id)).toEqual([...PLANNING_CANVAS_WORKSHOP_IDS]);
+  });
+
+  describe.each(PLANNING_CANVAS_WORKSHOP_IDS.map((id) => [id, planningCanvasBlueprint(id)!] as const))("workshop %s", (_id, blueprint) => {
+    const nodes = blueprint.items.filter((item) => item.itemType === "node");
+    const kinds = (kind: string) => nodes.filter((item) => item.itemType === "node" && item.kind === kind);
+
+    it("has a poll node, and its data passes the poll schema with no sessionId", () => {
+      expect(kinds("poll").length).toBeGreaterThan(0);
+      for (const item of [...kinds("poll"), ...kinds("timer")]) {
+        const data = (item as { data?: Record<string, unknown> }).data!;
+        expect(data.sessionId, item.key).toBeUndefined();
+      }
+      expect(JSON.stringify(blueprint.items)).not.toContain("sessionId");
+    });
+
+    it("vote polls name frames on this board", () => {
+      const keys = new Set(nodes.map((item) => item.key));
+      for (const item of kinds("poll")) {
+        const data = (item as { data?: { optionKeys?: string[] } }).data!;
+        for (const key of data.optionKeys ?? []) expect(keys.has(key), key).toBe(true);
+      }
+    });
+  });
+
+  it("retro and prioritise carry a timer", () => {
+    for (const id of ["workshop_retro_dot_voting", "workshop_prioritise"] as const) {
+      expect(planningCanvasBlueprint(id)!.items.some((item) => item.itemType === "node" && item.kind === "timer"), id).toBe(true);
+    }
   });
 
   describe.each(PLANNING_CANVAS_BLUEPRINTS.map((blueprint) => [blueprint.id, blueprint] as const))("%s", (_id, blueprint) => {

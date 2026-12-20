@@ -90,12 +90,15 @@ describe("blueprints", () => {
     await act(async () => button("Playbooks").click());
     expect(radios()).toHaveLength(9);
     expect(radios().some((t) => t.includes("Brand campaign playbook"))).toBe(true);
+    await act(async () => button("Workshops").click());
+    expect(radios()).toHaveLength(4);
+    expect(radios().some((t) => t.includes("Retro with dot voting"))).toBe(true);
     await act(async () => button("Templates").click());
     expect(radios()).toHaveLength(TEMPLATES.length);
     expect(radios().some((t) => t.includes("Weekly retro"))).toBe(true);
     expect(radios().some((t) => t.includes("Client onboarding"))).toBe(true);
     await act(async () => button("All").click());
-    expect(radios()).toHaveLength(20 + TEMPLATES.length);
+    expect(radios()).toHaveLength(24 + TEMPLATES.length);
   });
 
   it("searches name, description and tags, and says when nothing matches", async () => {
@@ -176,11 +179,11 @@ describe("blueprints", () => {
   it("hides Fill with AI when there is no agent to pick", async () => {
     await mountDialog({ agents: [{ id: agentId, name: "Gone", status: "terminated" }] });
     expect(document.body.querySelector("#gallery-fill-prompt")).toBeNull();
-    expect(radios()).toHaveLength(22);
+    expect(radios()).toHaveLength(26);
   });
 
-  it("lays out all twenty built-ins", () => {
-    expect(PLANNING_CANVAS_BLUEPRINTS).toHaveLength(20);
+  it("lays out all twenty-four built-ins", () => {
+    expect(PLANNING_CANVAS_BLUEPRINTS).toHaveLength(24);
     for (const bp of PLANNING_CANVAS_BLUEPRINTS) {
       const layout = blueprintLayout(bp);
       expect(layout.width).toBeGreaterThan(0);
