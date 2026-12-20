@@ -3312,6 +3312,13 @@
       "when": 1797300000000,
       "tag": "0474_planning_canvas_sidekicks",
       "breakpoints": true
+    },
+    {
+      "idx": 475,
+      "version": "7",
+      "when": 1797400000000,
+      "tag": "0475_planning_canvas_theme",
+      "breakpoints": true
     }
   ]
 }

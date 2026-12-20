@@ -7,7 +7,7 @@ import type { CanvasShapeVariant } from "@paperclipai/shared";
  * stroke never stretches. No third-party icon set.
  */
 
-export type ShapeGroup = "Flowchart" | "BPMN" | "UML" | "ERD";
+export type ShapeGroup = "Flowchart" | "BPMN" | "UML" | "ERD" | "Wireframe";
 
 /** How a node's text is laid out: one centred label, or lines split into compartments / rows. */
 export type ShapeTextMode = "label" | "uml_class" | "erd_entity";
@@ -236,6 +236,19 @@ export const SHAPE_DEFS: Record<Exclude<CanvasShapeVariant, "rect" | "pill">, Sh
   erd_weak_entity: { group: "ERD", label: "Weak entity", draw: (w, h) => entity(w, h, true) },
   erd_relationship: { group: "ERD", label: "Relationship", draw: (w, h) => poly([[w / 2, I], [w - I, h / 2], [w / 2, h - I], [I, h / 2]]) },
   erd_attribute: { group: "ERD", label: "Attribute", draw: ellipse },
+  // Wireframe stencils (PAR-21336): placeholder rectangles, not in SHAPE_GROUPS until the stencils land (11a).
+  wf_browser: { group: "Wireframe", label: "Browser", draw: (w, h) => rr(w, h, 6) },
+  wf_phone: { group: "Wireframe", label: "Phone", draw: (w, h) => rr(w, h, 6) },
+  wf_button: { group: "Wireframe", label: "Button", draw: (w, h) => rr(w, h, 6) },
+  wf_input: { group: "Wireframe", label: "Input", draw: (w, h) => rr(w, h, 6) },
+  wf_checkbox: { group: "Wireframe", label: "Checkbox", draw: (w, h) => rr(w, h, 6) },
+  wf_toggle: { group: "Wireframe", label: "Toggle", draw: (w, h) => rr(w, h, 6) },
+  wf_dropdown: { group: "Wireframe", label: "Dropdown", draw: (w, h) => rr(w, h, 6) },
+  wf_image: { group: "Wireframe", label: "Image", draw: (w, h) => rr(w, h, 6) },
+  wf_nav: { group: "Wireframe", label: "Navigation", draw: (w, h) => rr(w, h, 6) },
+  wf_card: { group: "Wireframe", label: "Card", draw: (w, h) => rr(w, h, 6) },
+  wf_list: { group: "Wireframe", label: "List", draw: (w, h) => rr(w, h, 6) },
+  wf_text_block: { group: "Wireframe", label: "Text block", draw: (w, h) => rr(w, h, 6) },
 };
 
 export const SHAPE_GROUPS: ShapeGroup[] = ["Flowchart", "BPMN", "UML", "ERD"];

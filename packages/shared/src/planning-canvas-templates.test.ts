@@ -69,4 +69,24 @@ describe("planningCanvasTemplateSnapshot", () => {
     });
     for (const item of out) expect(planningCanvasItemInputSchema.safeParse(item).success).toBe(true);
   });
+
+  it("strips poll sessionId and timer clock, keeps a frame link only when its frame is in the snapshot", () => {
+    const sid = "00000000-0000-4000-8000-000000000009";
+    const out = planningCanvasTemplateSnapshot(
+      [
+        { itemKey: "f", itemType: "node", data: { ...geo, kind: "frame", title: "F", content: "" } },
+        { itemKey: "p", itemType: "node", data: { ...geo, kind: "poll", title: "", content: "", data: { mode: "poll", question: "q", sessionId: sid } } },
+        { itemKey: "t", itemType: "node", data: { ...geo, kind: "timer", title: "", content: "", data: { durationSec: 60, startedAt: "2026-12-20T10:00:00.000Z", pausedRemainingSec: 5 } } },
+        { itemKey: "s", itemType: "node", data: { ...geo, kind: "sticky", title: "", content: "", links: [{ type: "frame", frameKey: "f" }] } },
+        { itemKey: "o", itemType: "node", data: { ...geo, kind: "sticky", title: "", content: "", links: [{ type: "frame", frameKey: "elsewhere" }] } },
+      ],
+      { newKey: keys() },
+    );
+    expect(out[1]).toMatchObject({ kind: "poll", data: { mode: "poll", question: "q" } });
+    expect((out[1] as unknown as { data: Record<string, unknown> }).data).not.toHaveProperty("sessionId");
+    expect((out[2] as unknown as { data: Record<string, unknown> }).data).toEqual({ durationSec: 60 });
+    expect(out[3]).toMatchObject({ links: [{ type: "frame", frameKey: "k0" }] });
+    expect(out[4]).not.toHaveProperty("links");
+    for (const item of out) expect(planningCanvasItemInputSchema.safeParse(item).success).toBe(true);
+  });
 });

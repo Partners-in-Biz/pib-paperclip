@@ -14,6 +14,8 @@ import {
   PLANNING_CANVAS_FLOW_LIMITS,
   PLANNING_CANVAS_NODE_KINDS,
   PLANNING_CANVAS_PARTNER_ACCESS,
+  PLANNING_CANVAS_POLL_MODES,
+  PLANNING_CANVAS_THEME_FONTS,
   PLANNING_CANVAS_REF_NODE_KINDS,
   PLANNING_CANVAS_SCOPES,
   PLANNING_CANVAS_TABLE_COLUMN_TYPES,
@@ -115,6 +117,39 @@ export const planningCanvasItemKeySchema = z.string().min(1).max(L.itemKeyMaxLen
 export const planningCanvasIssueLinkSchema = z.strictObject({
   type: z.literal("issue"),
   issueId: z.string().uuid(),
+});
+
+export const planningCanvasFrameLinkSchema = z.strictObject({
+  type: z.literal("frame"),
+  frameKey: z.string().min(1).max(L.itemKeyMaxLength),
+});
+
+/** Issue links and at most one frame link (PAR-21336). */
+export const planningCanvasLinkSchema = z.discriminatedUnion("type", [
+  planningCanvasIssueLinkSchema,
+  planningCanvasFrameLinkSchema,
+]);
+
+export const planningCanvasLinksSchema = z
+  .array(planningCanvasLinkSchema)
+  .max(L.linksMax)
+  .superRefine((links, ctx) => {
+    if (links.filter((link) => link.type === "frame").length > 1) {
+      ctx.addIssue({ code: "custom", message: "a node takes at most one frame link" });
+    }
+  });
+
+const hexColorSchema = z.string().regex(/^#[0-9a-f]{6}$/);
+
+/** Board theme (`planning_canvases.theme`) and company palette (PAR-21336). */
+export const planningCanvasThemeSchema = z.strictObject({
+  colors: z.strictObject(Object.fromEntries(CANVAS_NODE_COLORS.map((c) => [c, hexColorSchema.optional()])) as Record<(typeof CANVAS_NODE_COLORS)[number], z.ZodOptional<typeof hexColorSchema>>).optional(),
+  fonts: z
+    .strictObject({
+      heading: z.enum(PLANNING_CANVAS_THEME_FONTS).optional(),
+      body: z.enum(PLANNING_CANVAS_THEME_FONTS).optional(),
+    })
+    .optional(),
 });
 
 export const planningCanvasRefSchema = z.strictObject({ id: z.string().uuid() });
@@ -312,6 +347,33 @@ export const planningCanvasFlowDataSchema = z.strictObject({
     .max(PLANNING_CANVAS_FLOW_LIMITS.stepsMax),
 });
 
+export const planningCanvasPollDataSchema = z
+  .strictObject({
+    mode: z.enum(PLANNING_CANVAS_POLL_MODES),
+    question: z.string().max(L.pollQuestionMaxLength),
+    options: z
+      .array(z.strictObject({ id: z.string().min(1).max(100), label: z.string().max(L.pollOptionLabelMaxLength) }))
+      .max(L.pollOptionsMax)
+      .optional(),
+    optionKeys: z.array(planningCanvasItemKeySchema).max(L.pollOptionKeysMax).optional(),
+    scaleMax: z.number().int().min(L.pollScaleMin).max(L.pollScaleMax).optional(),
+    sessionId: z.string().uuid().optional(),
+  })
+  .superRefine((poll, ctx) => {
+    if (poll.optionKeys !== undefined && poll.mode !== "vote") {
+      ctx.addIssue({ code: "custom", message: "only a vote poll takes optionKeys", path: ["optionKeys"] });
+    }
+    if (poll.optionKeys !== undefined && poll.options !== undefined) {
+      ctx.addIssue({ code: "custom", message: "a poll takes options or optionKeys, not both", path: ["options"] });
+    }
+  });
+
+export const planningCanvasTimerDataSchema = z.strictObject({
+  durationSec: z.number().int().min(L.timerDurationMinSec).max(L.timerDurationMaxSec),
+  startedAt: z.string().datetime({ offset: true }).optional(),
+  pausedRemainingSec: z.number().int().min(0).max(L.timerDurationMaxSec).optional(),
+});
+
 const TYPED_DATA_SCHEMAS: Partial<Record<PlanningCanvasNodeKind, z.ZodType>> = {
   table: planningCanvasTableDataSchema,
   kanban: planningCanvasKanbanDataSchema,
@@ -322,6 +384,8 @@ const TYPED_DATA_SCHEMAS: Partial<Record<PlanningCanvasNodeKind, z.ZodType>> = {
   file: planningCanvasFileDataSchema,
   chart: planningCanvasChartDataSchema,
   flow: planningCanvasFlowDataSchema,
+  poll: planningCanvasPollDataSchema,
+  timer: planningCanvasTimerDataSchema,
 };
 
 export const planningCanvasTypedDataSchema = z.union([
@@ -334,6 +398,8 @@ export const planningCanvasTypedDataSchema = z.union([
   planningCanvasWebLinkDataSchema,
   planningCanvasFileDataSchema,
   planningCanvasChartDataSchema,
+  planningCanvasPollDataSchema,
+  planningCanvasTimerDataSchema,
 ]);
 
 const pointSchema = z.strictObject({ x: z.number().finite(), y: z.number().finite() });
@@ -350,7 +416,7 @@ const nodeShape = {
   content: z.string().max(20_000),
   noteId: z.string().uuid().nullable().optional(),
   shape: z.enum(CANVAS_SHAPE_VARIANTS).optional(),
-  links: z.array(planningCanvasIssueLinkSchema).max(L.linksMax).optional(),
+  links: planningCanvasLinksSchema.optional(),
   ref: planningCanvasRefSchema.optional(),
   data: planningCanvasTypedDataSchema.optional(),
   slideOrder: z.number().int().min(0).optional(),

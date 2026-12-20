@@ -180,6 +180,18 @@ function stripNode(raw: Fields, tableKeys: Map<string, string>): Fields {
         return { ...node, data: rest };
       }
       return node;
+    case "poll":
+      if (data) {
+        const { sessionId: _sessionId, ...rest } = data;
+        return { ...node, data: rest };
+      }
+      return node;
+    case "timer":
+      if (data) {
+        const { startedAt: _startedAt, pausedRemainingSec: _paused, ...rest } = data;
+        return { ...node, data: rest };
+      }
+      return node;
     case "table":
       if (data && (data.source !== undefined || data.query !== undefined)) {
         const { source: _source, query, ...rest } = data;
@@ -266,12 +278,25 @@ export function planningCanvasTemplateSnapshot(
       .map((row) => [row.itemKey, keys.get(row.itemKey)!] as const),
   );
 
+  const frameKeys = new Map(
+    rows
+      .filter((row) => row.itemType === "node" && (row.data as Fields).kind === "frame")
+      .map((row) => [row.itemKey, keys.get(row.itemKey)!] as const),
+  );
+
   const out: PlanningCanvasItemInput[] = [];
   for (const row of rows) {
     const data = row.data as Fields;
     if (row.itemType === "node") {
       const key = keys.get(row.itemKey)!;
       const stripped = stripNode(data, tableKeys);
+      // A frame link survives only when its frame is in the snapshot (PAR-21336); issue links are host ids and stay dropped.
+      const frameLink = (Array.isArray(data.links) ? data.links : []).find(
+        (link) => record(link)?.type === "frame" && frameKeys.has(String(record(link)?.frameKey)),
+      );
+      if (frameLink && stripped.kind === data.kind) {
+        stripped.links = [{ type: "frame", frameKey: frameKeys.get(String(record(frameLink)?.frameKey))! }];
+      }
       const item = valid({ itemType: "node", key, ...stripped }) ?? valid({ itemType: "node", key, ...asText(data, text(data.title) || label(text(data.kind))) });
       if (item) out.push(item);
     } else if (row.itemType === "connector") {

@@ -606,6 +606,32 @@ databaseSuite("planning canvas ops engine (real PostgreSQL)", () => {
       }
     });
 
+    it.each(["poll", "timer"])("wave 4 (PAR-21336): a %s kind no longer in the list", async (kind) => {
+      const b = await board();
+      await seed(b, "k1", kind, { data: kind === "poll" ? { mode: "poll", question: "q" } : { durationSec: 60 } });
+      const mutable = PLANNING_CANVAS_NODE_KINDS as unknown as string[];
+      const index = mutable.indexOf(kind);
+      mutable.splice(index, 1);
+      try {
+        await exerciseGeometry(b, "k1");
+      } finally {
+        mutable.splice(index, 0, kind);
+      }
+    });
+
+    it("wave 4 (PAR-21336): a wf_ shape variant the list no longer holds", async () => {
+      // The shape enum is fixed at load, so a variant removed on rollback is modelled by a stored name the list does not hold.
+      const b = await board();
+      await seed(b, "w1", "shape", { shape: "wf_removed_variant" });
+      await exerciseGeometry(b, "w1");
+    });
+
+    it("wave 4 (PAR-21336): a frame link type no longer accepted still moves, deletes and restores", async () => {
+      const b = await board();
+      await seed(b, "l1", "sticky", { links: [{ type: "frame_future", frameKey: "f" }] });
+      await exerciseGeometry(b, "l1");
+    });
+
     it("a connector end no longer in the list still deletes and restores; content update is refused", async () => {
       const b = await board();
       await apply(b, [node("a"), node("b")]);
