@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type Dispatch, type SetStateAction } from "react";
 import { useQuery } from "@tanstack/react-query";
-import type { CanvasConnector, CanvasNode, CanvasStroke, PlanningCanvasItem, PlanningCanvasItemInput, PlanningCanvasItemType } from "@paperclipai/shared";
+import type { CanvasConnector, CanvasNode, CanvasStroke, PlanningCanvasItem, PlanningCanvasItemInput, PlanningCanvasItemType, PlanningCanvasLink } from "@paperclipai/shared";
 import { planningCanvasesApi, type PlanningCanvasBoardWithItems } from "@/api/planningCanvases";
 import { queryKeys } from "@/lib/queryKeys";
 import { useDraftOwner } from "@/hooks/useDraftOwner";
@@ -312,6 +312,22 @@ export function useCanvasOpStore(input: CanvasOpStoreInput) {
     [store],
   );
 
+  /** Set or clear a node's one frame link (PAR-21345); issue links stay. One undo step. Links to a missing frame are kept and ignored. */
+  const setFrameLink = useCallback(
+    (key: string, frameKey: string | null) => {
+      const item = store?.getItem(key);
+      if (!store || !item || item.itemType !== "node") return;
+      const kept = ((item.fields.links as PlanningCanvasLink[] | undefined) ?? []).filter((link) => link.type !== "frame");
+      const links = frameKey ? [...kept, { type: "frame" as const, frameKey }] : kept;
+      store.checkpoint();
+      const { links: _old, ...rest } = item.fields;
+      store.applyLocal([{ key, item: { itemType: "node", fields: links.length > 0 ? { ...rest, links } : rest } }]);
+      setLinkMeta((prev) => patchLinkMeta(prev, [key], (k) => store.getItem(k)));
+      store.checkpoint();
+    },
+    [store],
+  );
+
   /** Change a node's `kind` and `data` in one update (the view switch); a kind alone would not match the old data. One undo step. */
   const setNodeKind = useCallback(
     (key: string, kind: string, data: unknown) => {
@@ -362,6 +378,7 @@ export function useCanvasOpStore(input: CanvasOpStoreInput) {
     getItems: useCallback((): ReadonlyMap<string, StoreItem> => store?.getItems() ?? new Map<string, StoreItem>(), [store]),
     setNodeData,
     setNodeKind,
+    setFrameLink,
     /** Pull in what the server changed since the last read (a handoff links nodes server-side). */
     catchUp: useCallback(() => store?.catchUp(), [store]),
     /** The board socket announced `revision` (with its items unless truncated or a resync). */

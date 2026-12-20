@@ -1,6 +1,6 @@
 import { useMemo } from "react";
 import { getNodesInsideFrame } from "@/lib/planning-canvas-helpers";
-import { NodesLayer } from "@/components/planning-canvas/nodes/NodeView";
+import { NodesLayer, frameTitleOf } from "@/components/planning-canvas/nodes/NodeView";
 import { orderFrames } from "@/components/planning-canvas/present/frame-order";
 import { PresentMode } from "@/components/planning-canvas/present/PresentMode";
 import type { CanvasController } from "@/components/planning-canvas/state/useCanvasController";
@@ -14,7 +14,7 @@ export function PresentPanel({ c }: { c: CanvasController }) {
     <PresentMode
       frames={frames}
       onExit={() => setPresentOpen(false)}
-      renderFrame={(frame, box) => {
+      renderFrame={(frame, box, goToFrame) => {
         const scale = box.width > 0 && box.height > 0 ? Math.min(box.width / frame.width, box.height / frame.height) * 0.95 : 1;
         const inside = getNodesInsideFrame(frame, nodes);
         const shown = [frame, ...inside].map((n) => ({ ...n, x: n.x - frame.x, y: n.y - frame.y }));
@@ -34,6 +34,25 @@ export function PresentPanel({ c }: { c: CanvasController }) {
               typedMeta={opStore.typedMeta}
               lowDetail={false}
             />
+            {inside.map((n) => {
+              const key = opStore.linkMeta.get(n.id)?.frameKey;
+              if (!key) return null;
+              const title = frameTitleOf(key, frames);
+              return (
+                <button
+                  key={n.id}
+                  type="button"
+                  data-testid="present-frame-link"
+                  data-missing={title === null ? "" : undefined}
+                  aria-label={title === null ? "Linked frame is missing" : `Go to frame ${title || "Untitled frame"}`}
+                  className="pointer-events-auto absolute cursor-pointer bg-transparent focus-visible:outline-2 focus-visible:outline-ring"
+                  style={{ left: n.x - frame.x, top: n.y - frame.y, width: n.width, height: n.height }}
+                  onClick={() => {
+                    if (title !== null) goToFrame(key);
+                  }}
+                />
+              );
+            })}
           </div>
         );
       }}

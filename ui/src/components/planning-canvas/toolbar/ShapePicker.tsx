@@ -14,7 +14,7 @@ export function ShapePreview({ shape }: { shape: CanvasShapeVariant }) {
   );
 }
 
-/** Searchable shape library grouped Flowchart, BPMN, UML and ERD. */
+/** Searchable shape library grouped Flowchart, BPMN, UML, ERD and Wireframe. */
 export function ShapePicker({ value, onPick }: { value?: string; onPick: (shape: CanvasShapeVariant) => void }) {
   const [query, setQuery] = useState("");
   const groups = searchShapes(query);

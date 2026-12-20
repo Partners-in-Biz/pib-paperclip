@@ -10,6 +10,7 @@ describe("linkMetaOf", () => {
       refKind: "issue",
       refId: "i1",
       links: ["i2"],
+      frameKey: null,
     });
   });
 
@@ -21,17 +22,17 @@ describe("linkMetaOf", () => {
 
   it("keeps every link of a handed-off node", () => {
     const meta = linkMetaOf(node({ links: [{ type: "issue", issueId: "a" }, { type: "issue", issueId: "b" }] }));
-    expect(meta).toEqual({ refKind: null, refId: null, links: ["a", "b"] });
+    expect(meta).toEqual({ refKind: null, refId: null, links: ["a", "b"], frameKey: null });
   });
 });
 
 describe("frame links (PAR-21336)", () => {
   const frame = { type: "frame", frameKey: "f" };
-  it("a node with only a frame link has no link meta", () => {
-    expect(linkMetaOf(node({ links: [frame] }))).toBeNull();
+  it("a node with only a frame link keeps it as the frame key (PAR-21345)", () => {
+    expect(linkMetaOf(node({ links: [frame] }))).toEqual({ refKind: null, refId: null, links: [], frameKey: "f" });
   });
-  it("keeps just the issue ids when a frame link sits beside them", () => {
-    expect(linkMetaOf(node({ links: [{ type: "issue", issueId: "a" }, frame] }))).toEqual({ refKind: null, refId: null, links: ["a"] });
+  it("keeps the issue ids and the frame key side by side", () => {
+    expect(linkMetaOf(node({ links: [{ type: "issue", issueId: "a" }, frame] }))).toEqual({ refKind: null, refId: null, links: ["a"], frameKey: "f" });
   });
 });
 

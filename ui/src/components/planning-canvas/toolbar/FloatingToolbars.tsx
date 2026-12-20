@@ -3,7 +3,7 @@ import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover
 import { ShapePicker } from "@/components/planning-canvas/toolbar/ShapePicker";
 import { shapeDef } from "@/components/planning-canvas/nodes/shapes/shape-defs";
 import { CONNECTOR_END_LABELS } from "@/components/planning-canvas/canvas/connector-ends";
-import { AlignHorizontalJustifyStart, AlignVerticalJustifyStart, CalendarClock, Copy, Eraser, Highlighter, LayoutGrid, ListTree, MessageSquareText, Send, Sparkles, Trash2 } from "lucide-react";
+import { AlignHorizontalJustifyStart, AlignVerticalJustifyStart, CalendarClock, Copy, Eraser, Highlighter, LayoutGrid, Link2, ListTree, MessageSquareText, Send, Sparkles, Trash2 } from "lucide-react";
 import { type CanvasController } from "@/components/planning-canvas/state/useCanvasController";
 import { canEditBoard } from "@/components/planning-canvas/panels/related/related-source";
 import { RelatedButton } from "@/components/planning-canvas/panels/related/RelatedPanel";
@@ -11,6 +11,35 @@ import { Button } from "@/components/ui/button";
 import { switchTargets, switchView } from "@/components/planning-canvas/nodes/view-switch";
 import { CANVAS_COLOR_THEMES } from "@/lib/planning-canvas-helpers";
 import { cn } from "@/lib/utils";
+
+/** "Link to frame": pick the frame a node jumps to in present mode (PAR-21345). */
+function FrameLinkButton({ c, nodeId }: { c: CanvasController; nodeId: string }) {
+  const frames = c.nodes.filter((n) => n.kind === "frame" && n.id !== nodeId);
+  const current = c.opStore.linkMeta.get(nodeId)?.frameKey ?? null;
+  return (
+    <Popover>
+      <PopoverTrigger asChild>
+        <Button type="button" size="xs" variant="outline">
+          <Link2 className="size-3" />
+          Link to frame
+        </Button>
+      </PopoverTrigger>
+      <PopoverContent align="start" className="flex max-h-64 w-56 max-w-full flex-col gap-1 overflow-y-auto p-2" aria-label="Frames to link to">
+        {frames.length === 0 ? <p className="py-2 text-center text-xs text-muted-foreground">No frames on this board.</p> : null}
+        {frames.map((f) => (
+          <Button key={f.id} type="button" size="xs" variant={current === f.id ? "secondary" : "ghost"} aria-pressed={current === f.id} className="justify-start" onClick={() => c.opStore.setFrameLink(nodeId, f.id)}>
+            <span className="truncate">{f.title || "Untitled frame"}</span>
+          </Button>
+        ))}
+        {current ? (
+          <Button type="button" size="xs" variant="outline" onClick={() => c.opStore.setFrameLink(nodeId, null)}>
+            Remove link
+          </Button>
+        ) : null}
+      </PopoverContent>
+    </Popover>
+  );
+}
 
 export function PenToolbar({ c }: { c: CanvasController }) {
   const {
@@ -289,6 +318,8 @@ export function ContextToolbar({ c }: { c: CanvasController }) {
           <MessageSquareText className="size-3" />
           {primarySelectedNode.kind === "frame" ? "Ask about this frame" : "Ask about this"}
         </Button>
+
+        {canEditBoard(c.activeBoard) && primarySelectedNode.kind !== "frame" ? <FrameLinkButton c={c} nodeId={primarySelectedNode.id} /> : null}
 
         <RelatedButton c={c} nodeId={primarySelectedNode.id} />
 
