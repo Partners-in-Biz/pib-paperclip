@@ -7,6 +7,7 @@
  * recorded only as the agent reports it, with the evidence.
  */
 import { randomUUID } from "node:crypto";
+import { resolveClientProjectId } from "@partnersinbiz/pib-plugin-kit";
 import { GEO_SECTIONS, runGeoAudit, type GeoAuditInput, type GeoAuditResult } from "../checks/geo.js";
 import * as db from "../db.js";
 import { PROBE_ENGINES, runVisibilityProbe, type ProbeEngine, type ProbeKeys } from "../integrations/ai-probe.js";
@@ -231,6 +232,16 @@ function mentionView(rows: db.AiMentionRow[]) {
   return rows.map((m) => ({ query: m.query, engine: m.engine, sampledOn: m.sampledOn, mentioned: m.mentioned, cited: m.cited, position: m.position, citedUrls: m.citedUrls.slice(0, 3), competitors: m.competitors, evidence: m.evidence }));
 }
 
+async function probeFinanceProjectId(env: Env, sprint: db.Sprint): Promise<string | null> {
+  if (!sprint.clientRef || !sprint.clientKind) return null;
+  try {
+    const choice = await resolveClientProjectId(env.ctx, sprint.companyId, { kind: sprint.clientKind, id: sprint.clientRef }, { kind: "seo" });
+    return choice.projectId ?? null;
+  } catch {
+    return null;
+  }
+}
+
 export async function probeAiVisibilityTool(env: Env, companyId: string, actor: Actor, params: Params) {
   const sprint = await requireSprint(env, companyId, reqStr(params, "sprintId"));
   requireOn(sprint, "geo", offMessage("geo"));
@@ -253,9 +264,21 @@ export async function probeAiVisibilityTool(env: Env, companyId: string, actor: 
   let recorded = 0;
   // One object for the whole loop: once Gemini is over its spend cap, its remaining queries are refused without a fetch.
   const spend = { ctx: env.ctx, companyId };
+  // PAR-21592: probe cost goes to the client's project (kit resolver, CRM link), else null. One fixed time for the call.
+  const probeProjectId = await probeFinanceProjectId(env, sprint);
+  const probeOccurredAt = new Date().toISOString();
   for (const query of queries) {
     for (const provider of providers) {
-      const r = await runVisibilityProbe(env.fetch, { provider, query, siteHost, brandNames, knownCompetitors, keys, spend });
+      const r = await runVisibilityProbe(env.fetch, {
+        provider,
+        query,
+        siteHost,
+        brandNames,
+        knownCompetitors,
+        keys,
+        spend,
+        finance: { ctx: env.ctx, companyId, probeRunId: randomUUID(), projectId: probeProjectId, occurredAt: probeOccurredAt },
+      });
       results.push(r);
       if (r.status === "ok") {
         await db.upsertMention(env.ctx.db, {

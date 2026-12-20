@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   AI_BOTS,
   GEO_WEIGHTS,
@@ -269,5 +269,65 @@ describe("Phase 3: Semantic SEO Topical Map, new weekly detectors, and live AI p
     const scored = geoScore({ crawlers: s(30, 30), entity: s(25, 25), answers: s(20, 20), brand: s(15, 15), extractability: s(5, 5), snippets: s(5, 5), llms: s(0, 0) });
     expect(scored.score).toBe(100);
     expect(scored.complete).toBe(true);
+  });
+});
+
+describe("AI probe finance events (PAR-21592)", () => {
+  const mk = () => {
+    const seen = new Map<string, unknown>();
+    const recordEvent = vi.fn(async (e: { idempotencyKey: string }) => {
+      const created = !seen.has(e.idempotencyKey);
+      seen.set(e.idempotencyKey, e);
+      return { created };
+    });
+    const state = new Map<string, unknown>();
+    const ctx = {
+      finance: { recordEvent },
+      logger: { warn: vi.fn() },
+      state: { get: async (k: { stateKey: string }) => state.get(k.stateKey) ?? null, set: async (k: { stateKey: string }, v: unknown) => void state.set(k.stateKey, v) },
+    };
+    return { ctx, recordEvent };
+  };
+  const base = { query: "q", siteHost: "a.co.za", brandNames: ["Acme"], knownCompetitors: [], keys: { openaiApiKey: "k" } };
+  const okOpenAi = (usage?: unknown) => async () =>
+    new Response(JSON.stringify({ output_text: "Acme is good", ...(usage ? { usage } : {}) }), { status: 200 });
+
+  it("writes one event with the client project and a fixed occurredAt; a re-send is created:false", async () => {
+    const { ctx, recordEvent } = mk();
+    const finance = { ctx: ctx as never, companyId: "c", probeRunId: "run1", projectId: "proj-1", occurredAt: "2026-12-20T08:00:00.000Z" };
+    const run = () => runVisibilityProbe(okOpenAi({ input_tokens: 1000, output_tokens: 500 }), { ...base, provider: "openai", spend: { ctx: ctx as never, companyId: "c" }, finance });
+    await run();
+    await run();
+    expect(recordEvent).toHaveBeenCalledTimes(2);
+    const first = recordEvent.mock.calls[0]![0] as Record<string, unknown>;
+    expect(first).toMatchObject({ idempotencyKey: "seo-probe:run1:openai", biller: "openai", projectId: "proj-1", occurredAt: "2026-12-20T08:00:00.000Z", amountCents: "0.0450" });
+    expect(await recordEvent.mock.results[1]!.value).toEqual({ created: false });
+  });
+
+  it("projectId is null without a client link; no usage and errors write nothing", async () => {
+    const { ctx, recordEvent } = mk();
+    const finance = { ctx: ctx as never, companyId: "c", probeRunId: "run2", projectId: null, occurredAt: "2026-12-20T08:00:00.000Z" };
+    const spend = { ctx: ctx as never, companyId: "c" };
+    await runVisibilityProbe(okOpenAi({ input_tokens: 10, output_tokens: 10 }), { ...base, provider: "openai", spend, finance });
+    expect((recordEvent.mock.calls[0]![0] as unknown as { projectId: unknown }).projectId).toBeNull();
+    recordEvent.mockClear();
+    await runVisibilityProbe(okOpenAi(), { ...base, provider: "openai", spend, finance });
+    const failed = await runVisibilityProbe(async () => new Response("no", { status: 500 }), { ...base, provider: "openai", spend, finance });
+    expect(failed.status).toBe("error");
+    expect(recordEvent).not.toHaveBeenCalled();
+  });
+
+  it("writes a Gemini event from usageMetadata plus the grounding fee", async () => {
+    const { ctx, recordEvent } = mk();
+    const body = { candidates: [{ content: { parts: [{ text: "Acme" }] } }], usageMetadata: { promptTokenCount: 1000, candidatesTokenCount: 100, thoughtsTokenCount: 0 } };
+    await runVisibilityProbe(async () => new Response(JSON.stringify(body), { status: 200 }), {
+      ...base,
+      provider: "gemini",
+      keys: { geminiApiKey: "k" },
+      spend: { ctx: ctx as never, companyId: "c" },
+      finance: { ctx: ctx as never, companyId: "c", probeRunId: "run3", projectId: "p", occurredAt: "2026-12-20T08:00:00.000Z" },
+    });
+    expect(recordEvent).toHaveBeenCalledTimes(1);
+    expect(recordEvent.mock.calls[0]![0]).toMatchObject({ idempotencyKey: "seo-probe:run3:gemini", biller: "google", amountCents: "3.5550" });
   });
 });

@@ -125,6 +125,7 @@ const manifest: PaperclipPluginManifestV1 = {
     "jobs.schedule",
     "events.subscribe",
     "events.emit",
+    "finance.events.create", // PAR-21592: AI probe cost on the finance ledger. New capability: stop-first deploy.
     "api.routes.register",
     "http.outbound",
     "secrets.read-ref",

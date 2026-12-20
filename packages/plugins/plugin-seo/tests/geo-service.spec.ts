@@ -1,4 +1,6 @@
-import { describe, expect, it } from "vitest";
+import type { PluginFinanceEventInput } from "@paperclipai/plugin-sdk";
+import { describe, expect, it, vi } from "vitest";
+import { rememberClientProjects } from "@partnersinbiz/pib-plugin-kit";
 import * as db from "../src/db.js";
 import { companyInfo } from "../src/service/common.js";
 import { auditSprint, ensureMonthlyGeoTask, geoAuditTool, geoForSnapshot, geoSummary, listAiMentionsTool, probeAiVisibilityTool, recordAiMentionsTool, scheduledGeo, SCHEDULED_AUDIT_DAYS, SNAPSHOT_REUSE_DAYS } from "../src/service/geo.js";
@@ -586,5 +588,73 @@ describe("probe-ai-visibility Gemini spend cap (PAR-17829 T3)", () => {
     const out = await probeAiVisibilityTool(h.env, "co-1", agent, { sprintId: "sp-1", queries: ["best accountant durban"], engines: ["gemini", "openai"] });
     expect(out.unconfigured).toEqual(["gemini"]);
     expect(h.counter(DAY)).toBeUndefined();
+  });
+});
+
+describe("probe-ai-visibility finance events (PAR-21592 T4)", () => {
+  const openAiUsage = (usage?: unknown) => () => new Response(JSON.stringify({ output_text: "Acme Accounting is a firm.", ...(usage ? { usage } : {}) }), { status: 200 });
+  const geminiAnswer = () =>
+    new Response(JSON.stringify({ candidates: [{ content: { parts: [{ text: "Acme Accounting helps." }] } }], usageMetadata: { promptTokenCount: 10, candidatesTokenCount: 20, thoughtsTokenCount: 5 } }), { status: 200 });
+  const noClientRoute: Route = [/FROM plugin_seo_8099f8879a\.sprints WHERE id = \$1/, () => [{ ...SPRINT, client_kind: null, client_ref: null, client_name: null }]];
+
+  function financeHost(opts: { keys?: Record<string, string>; openai?: () => Response; routes?: Route[]; link?: boolean | "throw" } = {}) {
+    const h = host(opts.routes ?? [], { google: (url) => (url.includes("api.openai.com") ? (opts.openai ?? openAiUsage({ input_tokens: 1000, output_tokens: 500 }))() : url.includes("generativelanguage") ? geminiAnswer() : undefined) });
+    const slots = new Map<string, unknown>();
+    const slotKey = (k: { scopeKind: string; scopeId?: string; namespace?: string; stateKey: string }) => `${k.scopeKind}/${k.scopeId ?? ""}/${k.namespace ?? ""}/${k.stateKey}`;
+    const ctx = h.ctx as unknown as { state: { get: unknown; set: unknown }; finance: unknown; projects: unknown };
+    ctx.state.get = async (k: Parameters<typeof slotKey>[0]) => {
+      if (opts.link === "throw" && k.namespace === "pib-kit") throw new Error("state down");
+      return slots.get(slotKey(k)) ?? null;
+    };
+    ctx.state.set = async (k: Parameters<typeof slotKey>[0], v: unknown) => void slots.set(slotKey(k), v);
+    const recordEvent = vi.fn(async (_e: PluginFinanceEventInput) => ({ created: true }));
+    ctx.finance = { recordEvent };
+    ctx.projects = { get: vi.fn(async (id: string) => ({ id })) };
+    (h.ctx.config.get as unknown as { mockImplementation: (f: () => Promise<unknown>) => void }).mockImplementation(async () => ({ aiProbes: opts.keys ?? { openaiApiKey: "k", geminiApiKey: "k" } }));
+    const linked = opts.link === undefined || opts.link === true;
+    return { h, recordEvent, ready: linked ? rememberClientProjects(h.ctx, "co-1", { clientKind: "company", clientRef: "crm-1", projects: [{ projectId: "proj-client", kind: "seo" }], updatedAt: "2026-12-20T00:00:00.000Z" }) : Promise.resolve(true) };
+  }
+  const events = (r: { mock: { calls: unknown[][] } }) => r.mock.calls.map((c) => c[0] as PluginFinanceEventInput);
+
+  it("a sprint with a CRM client link writes the linked project", async () => {
+    const f = financeHost();
+    await f.ready;
+    await probeAiVisibilityTool(f.h.env, "co-1", agent, { sprintId: "sp-1", queries: ["best accountant durban"], engines: ["gemini", "openai"] });
+    const sent = events(f.recordEvent);
+    expect(sent.map((e) => e.biller).sort()).toEqual(["google", "openai"]);
+    expect(sent.every((e) => e.projectId === "proj-client")).toBe(true);
+  });
+
+  it("a sprint with no clientRef writes projectId null", async () => {
+    const f = financeHost({ routes: [noClientRoute] });
+    await probeAiVisibilityTool(f.h.env, "co-1", agent, { sprintId: "sp-1", queries: ["best accountant durban"], engines: ["openai"] });
+    const sent = events(f.recordEvent);
+    expect(sent).toHaveLength(1);
+    expect(sent[0]!.projectId).toBeNull();
+  });
+
+  it("a failing project lookup still returns the probe result, with projectId null", async () => {
+    const f = financeHost({ link: "throw" });
+    const out = await probeAiVisibilityTool(f.h.env, "co-1", agent, { sprintId: "sp-1", queries: ["best accountant durban"], engines: ["openai"] });
+    expect(out.results[0]).toMatchObject({ status: "ok" });
+    expect(events(f.recordEvent)[0]!.projectId).toBeNull();
+  });
+
+  it("two queries in one call get distinct keys, and one occurredAt shape", async () => {
+    const f = financeHost();
+    await f.ready;
+    await probeAiVisibilityTool(f.h.env, "co-1", agent, { sprintId: "sp-1", queries: ["query one", "query two"], engines: ["gemini", "openai"] });
+    const keys = events(f.recordEvent).map((e) => e.idempotencyKey);
+    expect(keys).toHaveLength(4);
+    expect(new Set(keys).size).toBe(4);
+    expect(keys.every((k) => /^seo-probe:[0-9a-f-]{36}:(gemini|openai)$/.test(k))).toBe(true);
+    expect(new Set(events(f.recordEvent).map((e) => e.occurredAt)).size).toBe(1);
+  });
+
+  it("an OpenAI response whose usage is not numeric writes no event", async () => {
+    const f = financeHost({ openai: openAiUsage({ input_tokens: "1000", output_tokens: 500 }) });
+    await f.ready;
+    await probeAiVisibilityTool(f.h.env, "co-1", agent, { sprintId: "sp-1", queries: ["best accountant durban"], engines: ["openai"] });
+    expect(f.recordEvent).not.toHaveBeenCalled();
   });
 });
