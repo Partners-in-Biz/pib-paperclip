@@ -85,6 +85,7 @@ export async function canvasBoardActionGuard(
     projectId: board.scope === "project" ? board.projectId ?? null : null,
     access: access === "admin" ? "admin" : "edit",
   };
-  const { boardScope: _dropped, ...rest } = params ?? {};
-  return { params: rest, actorContext: { ...actorContext, canvasBoard } };
+  const forwarded = { ...params };
+  delete forwarded.boardScope;
+  return { params: forwarded, actorContext: { ...actorContext, canvasBoard } };
 }
