@@ -55,7 +55,7 @@ export function registerSetup(ctx: PluginContext): AccessGuard {
   );
   // The access switch (off, report, enforce): an owner or admin, with its preconditions and an audit entry.
   g.action("setup.access.set-mode", (params, context) =>
-    changing(context, () => refusable(async () => setAccessSwitch(ctx, { companyId: requiredCompany(context), actor: context.actor.type === "user" ? { type: "user", userId: context.actor.userId } : undefined }, params.mode, params.confirmNoAccess))),
+    changing(context, () => refusable(async () => setAccessSwitch(ctx, { companyId: requiredCompany(context), actor: context.actor.type === "user" ? { type: "user", userId: context.actor.userId } : undefined }, params.mode, params.confirmNoAccess, params.installedPlugins))),
   );
   // The switch state for the People screen: mode, rev and the 15 plugins, red when one is behind on enforce.
   g.action("setup.access.status", (_params, context) =>

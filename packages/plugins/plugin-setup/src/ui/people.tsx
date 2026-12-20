@@ -8,6 +8,7 @@ import { useCallback, useEffect, useState } from "react";
 import { Button, EmptyState, Modal, Pill, SectionCard, Select, ShieldCheck, Users, breakAnywhere, errorText, formatDateTime, tokens } from "@partnersinbiz/pib-plugin-ui";
 import type { AccessPeopleView } from "../access-people.js";
 import { useSetupAction } from "./actions.js";
+import { fetchInstalledPluginKeys } from "./api.js";
 import type { NoAccessPerson } from "../access-switch.js";
 import type { LinkPropsFor } from "./components.js";
 
@@ -256,8 +257,8 @@ export function PeopleTab({ companyId, members, agentNames, linkFor }: { company
   return (
     <PeopleSection
       view={view} members={members} agentNames={agentNames} linkFor={linkFor} busy={busy} notice={notice} confirm={confirm}
-      onMode={(mode) => void run("mode", () => setMode({ companyId, mode }), (a) => `Switch is ${mode}, revision ${a.rev}.${sent(a)}`)}
-      onConfirmEnforce={() => { const seen = (confirm ?? []).map((p) => p.userId); setConfirm(null); void run("mode", () => setMode({ companyId, mode: "enforce", confirmNoAccess: seen }), (a) => `Switch is enforce, revision ${a.rev}.${sent(a)}`); }}
+      onMode={(mode) => void run("mode", async () => setMode(mode === "enforce" ? { companyId, mode, installedPlugins: (await fetchInstalledPluginKeys()) ?? undefined } : { companyId, mode }), (a) => `Switch is ${mode}, revision ${a.rev}.${sent(a)}`)}
+      onConfirmEnforce={() => { const seen = (confirm ?? []).map((p) => p.userId); setConfirm(null); void run("mode", async () => setMode({ companyId, mode: "enforce", confirmNoAccess: seen, installedPlugins: (await fetchInstalledPluginKeys()) ?? undefined }), (a) => `Switch is enforce, revision ${a.rev}.${sent(a)}`); }}
       onCancelConfirm={() => setConfirm(null)}
       onSendAgain={() => void run("send", () => sendAgain({ companyId }), (a) => `Sent revision ${a.rev}.`)}
       onSave={(payload) => void run("save", () => saveGrant({ companyId, ...payload }), (a) => `Saved. Access is now at revision ${a.rev}.${sent(a)}`)}

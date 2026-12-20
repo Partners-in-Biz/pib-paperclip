@@ -180,6 +180,27 @@ describe.skipIf(!available)("Setup access switch on a real database", () => {
       expect(await set(ctx, "enforce")).toMatchObject({ ok: false, unconfirmed: [...ACCESS_PEERS] });
     });
 
+    it("a peer that is not installed and never reported does not block; an installed one that has not confirmed still does", async () => {
+      const { ctx } = world();
+      await set(ctx, "report");
+      await confirmAll(ctx, 1, ["partnersinbiz.prospecting", "partnersinbiz.voice"]);
+      const withList = (installed: string[]) => setAccessSwitch(ctx, { companyId: CO, actor: OWNER as never }, "enforce", ["u1"], installed);
+      // Prospecting is not installed: it is excused. Voice is installed and silent: still refused.
+      const installed = ACCESS_PEERS.filter((key) => key !== "partnersinbiz.prospecting");
+      expect(await withList(installed)).toMatchObject({ ok: false, unconfirmed: ["partnersinbiz.voice"] });
+      // No list sent: every peer counts, as before.
+      expect(await set(ctx, "enforce")).toMatchObject({ ok: false, unconfirmed: ["partnersinbiz.prospecting", "partnersinbiz.voice"] });
+      await recordAccessSync(ctx, { companyId: CO, pluginKey: "partnersinbiz.voice", rev: 1, syncedAt: NOW });
+      expect(await withList(installed)).toMatchObject({ ok: true, mode: "enforce", rev: 2 });
+    });
+
+    it("a peer that reported for this company is never excused, even when missing from the list", async () => {
+      const { ctx } = world();
+      await set(ctx, "report");
+      await confirmAll(ctx, 0);
+      expect(await setAccessSwitch(ctx, { companyId: CO, actor: OWNER as never }, "enforce", ["u1"], [])).toMatchObject({ ok: false, unconfirmed: [...ACCESS_PEERS] });
+    });
+
     it("is saved once every one confirmed the current rev, from report or straight from off", async () => {
       const { ctx, activity, emitted } = world();
       await set(ctx, "report");

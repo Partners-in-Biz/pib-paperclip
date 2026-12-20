@@ -46,10 +46,21 @@ function readEvent(pluginKey: string, event: PluginEvent): { companyId: string; 
   return { companyId, payload };
 }
 
-/** Plugins confirm the current `rev`, or a higher one, to count as confirmed. */
-export async function unconfirmedPlugins(ctx: PluginContext, companyId: string, rev: number): Promise<string[]> {
+/**
+ * Plugins confirm the current `rev`, or a higher one, to count as confirmed.
+ *
+ * `installed` (the plugin keys the host lists, from the People screen) excuses a
+ * peer that is not installed and never sent this company an access event: it cannot
+ * confirm. Without the list every peer counts. A peer installed later asks Setup for
+ * the current mode and `rev` when its worker starts (`onAccessRequest`), so it never
+ * starts open.
+ */
+export async function unconfirmedPlugins(ctx: PluginContext, companyId: string, rev: number, installed?: ReadonlySet<string> | null): Promise<string[]> {
   const confirmed = new Map((await listAccessSync(ctx, companyId)).map((row) => [row.pluginKey, row.rev]));
-  return ACCESS_PEERS.filter((key) => (confirmed.get(key) ?? -1) < rev);
+  return ACCESS_PEERS.filter((key) => {
+    if (installed && !installed.has(key) && !confirmed.has(key)) return false;
+    return (confirmed.get(key) ?? -1) < rev;
+  });
 }
 
 /**
