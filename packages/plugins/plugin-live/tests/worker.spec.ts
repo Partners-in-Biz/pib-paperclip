@@ -182,6 +182,18 @@ describe("pins: coalescing", () => {
     expect(bad).toMatchObject({ ok: false, code: "LIVE_PIN" });
   });
 
+  it("every person action (live.token, live.pin, live.pins) refuses an agent, a restricted member and an unreadable task", async () => {
+    const live = await startLive();
+    await startRun(live);
+    const agent = { type: "agent", userId: null, agentId: "agent-leo", runId: RUN, companyId: CO, onBehalfOfUserId: USER, onBehalfOfRestricted: false };
+    for (const key of ["live.token", "live.pin", "live.pins"]) {
+      expect(await live.act(key, { issueId: ISSUE, note: "n", page: {} }, agent), key).toMatchObject({ ok: false, code: "LIVE_USER_ONLY" });
+      expect(await live.act(key, { issueId: ISSUE, note: "n", page: {} }, userActor(USER, { onBehalfOfRestricted: true })), key).toMatchObject({ ok: false });
+      expect(await live.act(key, { issueId: "issue-elsewhere", note: "n", page: {} }), key).toMatchObject({ ok: false, code: "LIVE_ISSUE_NOT_READABLE" });
+    }
+    expect(state(live)!.pins).toEqual([]);
+  });
+
   it("only a person who may open the preview may pin", async () => {
     const live = await startLive();
     await startRun(live);
