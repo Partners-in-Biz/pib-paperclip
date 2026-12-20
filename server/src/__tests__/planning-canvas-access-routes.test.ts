@@ -32,6 +32,7 @@ import { planningCanvasRoutes } from "../routes/planning-canvases.js";
 import { planningCanvasSharingRoutes } from "../routes/planning-canvas-sharing.js";
 import { planningCanvasCommentRoutes } from "../routes/planning-canvas-comments.js";
 import { planningCanvasChatRoutes } from "../routes/planning-canvas-chat.js";
+import { planningCanvasEngageRoutes } from "../routes/planning-canvas-engage.js";
 import { planningCanvasFlowRoutes } from "../routes/planning-canvas-flows.js";
 import { planningCanvasSourceRoutes } from "../routes/planning-canvas-sources.js";
 import { planningCanvasUnfurlRoutes } from "../routes/planning-canvas-unfurl.js";
@@ -85,6 +86,11 @@ import { getEmbeddedPostgresTestSupport, startEmbeddedPostgresTestDatabase } fro
  *   /api/companies/:companyId/planning-canvases/:boardId/chat
  *   /api/companies/:companyId/planning-canvases/:boardId/flows/:itemKey/run
  *   /api/companies/:companyId/planning-canvases/:boardId/flows/:itemKey/runs
+ *   /api/companies/:companyId/planning-canvases/:boardId/engage/sessions
+ *   /api/companies/:companyId/planning-canvases/:boardId/engage/sessions/:sessionId/close
+ *   /api/companies/:companyId/planning-canvases/:boardId/engage/sessions/:sessionId/answer
+ *   /api/companies/:companyId/planning-canvases/:boardId/engage/sessions/:sessionId/results
+ *   /api/companies/:companyId/planning-canvases/:boardId/engage/reactions
  *   /api/companies/:companyId/planning-canvases/:boardId/agents/:agentId/read-actions
  *   /api/companies/:companyId/planning-canvases/:boardId/items/:itemKey/refresh
  *   /api/companies/:companyId/planning-canvases/:boardId/refs
@@ -199,6 +205,14 @@ const DENIAL_ROUTES: DenialRoute[] = [
   // Flow runs (PAR-20550).
   { method: "POST", path: `${P}/:boardId/flows/:itemKey/run`, url: (ctx) => `${board(ctx)}/flows/n1/run`, body: { baseVersion: 1, clientRequestId: "r1" } },
   { method: "GET", path: `${P}/:boardId/flows/:itemKey/runs`, url: (ctx) => `${board(ctx)}/flows/n1/runs` },
+  // Engage (PAR-21337). `grantId` doubles as the session id.
+  { method: "POST", path: `${P}/:boardId/engage/sessions`, url: (ctx) => `${board(ctx)}/engage/sessions`, body: { itemKey: "n1", mode: "wordcloud", anonymous: true, question: "q" } },
+  { method: "POST", path: `${P}/:boardId/engage/sessions/:sessionId/close`, url: (ctx) => `${board(ctx)}/engage/sessions/${ctx.grantId}/close` },
+  { method: "POST", path: `${P}/:boardId/engage/sessions/:sessionId/answer`, url: (ctx) => `${board(ctx)}/engage/sessions/${ctx.grantId}/answer`, body: { answer: "a" } },
+  { method: "GET", path: `${P}/:boardId/engage/sessions/:sessionId/results`, url: (ctx) => `${board(ctx)}/engage/sessions/${ctx.grantId}/results` },
+  { method: "GET", path: `${P}/:boardId/engage/reactions`, url: (ctx) => `${board(ctx)}/engage/reactions` },
+  { method: "POST", path: `${P}/:boardId/engage/reactions`, url: (ctx) => `${board(ctx)}/engage/reactions`, body: { itemKey: "n1", emoji: "👍" } },
+  { method: "DELETE", path: `${P}/:boardId/engage/reactions`, url: (ctx) => `${board(ctx)}/engage/reactions`, body: { itemKey: "n1", emoji: "👍" } },
   // Connector sources (PAR-14282).
   { method: "GET", path: `${P}/:boardId/agents/:agentId/read-actions`, url: (ctx) => `${board(ctx)}/agents/00000000-0000-4000-8000-000000000000/read-actions` },
   { method: "POST", path: `${P}/:boardId/items/:itemKey/refresh`, url: (ctx) => `${board(ctx)}/items/n1/refresh`, body: { clientRequestId: "r1" } },
@@ -349,6 +363,7 @@ const DENIAL_ROUTES: DenialRoute[] = [
     api.use(planningCanvasCommentRoutes(db));
     api.use(planningCanvasChatRoutes(db));
     api.use(planningCanvasFlowRoutes(db));
+    api.use(planningCanvasEngageRoutes(db));
     api.use(planningCanvasSourceRoutes(db));
     api.use(planningCanvasUnfurlRoutes(db));
     api.use(planningCanvasLinkRoutes(db));
