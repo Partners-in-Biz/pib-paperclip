@@ -1,0 +1,153 @@
+// Admin API on 127.0.0.1:41901. No bearer: every agent and plugin runs as uid `paperclip`,
+// so same-uid is the stated boundary (plan rev 5, Quinn). Cheap guards against browsers:
+// loopback peers only, the Host header must be the loopback address we listen on (DNS
+// rebinding), and any request carrying an Origin header is refused.
+//
+//   GET  /health
+//   GET  /ask?domain=<host>          Caddy on_demand_tls ask: 200 only for live preview hosts
+//   GET  /previews
+//   POST /previews                   {issueId, companyId, profile, upstreamPort?}
+//   POST /previews/:id/token         {userId} -> {token, url, expiresAt}
+//   POST /previews/:id/stop
+
+import { ACTIVE_STATUSES } from "./registry.mjs";
+import { checkStart, readMemAvailable } from "./guards.mjs";
+import { TOKEN_PARAM, mintToken } from "./token.mjs";
+import { previewIdFromHost } from "./proxy.mjs";
+
+export const CHILD_PORT_MIN = 41000;
+export const CHILD_PORT_MAX = 41899;
+const MAX_BODY = 16 * 1024;
+const LOOPBACK = new Set(["127.0.0.1", "::1", "::ffff:127.0.0.1"]);
+const FIELD_RE = /^[A-Za-z0-9._:-]{1,128}$/;
+
+function json(res, status, body) {
+  const data = JSON.stringify(body);
+  res.writeHead(status, { "content-type": "application/json", "cache-control": "no-store" });
+  res.end(data);
+}
+
+function readJson(req) {
+  return new Promise((resolve, reject) => {
+    const chunks = [];
+    let size = 0;
+    req.on("data", (c) => {
+      size += c.length;
+      if (size > MAX_BODY) {
+        reject(Object.assign(new Error("body too large"), { status: 413 }));
+        req.destroy();
+      } else chunks.push(c);
+    });
+    req.on("end", () => {
+      try {
+        const text = Buffer.concat(chunks).toString("utf8");
+        const body = text ? JSON.parse(text) : {};
+        if (!body || typeof body !== "object" || Array.isArray(body)) throw new Error("not an object");
+        resolve(body);
+      } catch {
+        reject(Object.assign(new Error("invalid JSON"), { status: 400 }));
+      }
+    });
+    req.on("error", reject);
+  });
+}
+
+/** The `ask` decision. Any error answers no. */
+export function askAllows({ registry, hostSuffix }, domain) {
+  try {
+    const id = previewIdFromHost(String(domain ?? ""), hostSuffix);
+    if (!id) return false;
+    const preview = registry.get(id);
+    return Boolean(preview && ACTIVE_STATUSES.has(preview.status));
+  } catch {
+    return false;
+  }
+}
+
+export function createAdminHandler({ config, registry, keyring, log, readMem = readMemAvailable, bootTime, now = Date.now }) {
+  const hostOf = (id) => `${id}.${config.hostSuffix}`;
+
+  async function route(req, res, url) {
+    const parts = url.pathname.split("/").filter(Boolean);
+    if (req.method === "GET" && url.pathname === "/ask") {
+      const yes = askAllows({ registry, hostSuffix: config.hostSuffix }, url.searchParams.get("domain"));
+      log({ event: "ask", answer: yes ? "yes" : "no" });
+      res.writeHead(yes ? 200 : 403, { "content-type": "text/plain" });
+      return res.end(yes ? "yes" : "no");
+    }
+    if (req.method === "GET" && url.pathname === "/health") {
+      return json(res, 200, { ok: registry.usable, registry: registry.status, active: registry.active().length, bootTime });
+    }
+    if (req.method === "GET" && url.pathname === "/previews") {
+      return json(res, 200, { previews: registry.list() });
+    }
+    if (req.method === "POST" && url.pathname === "/previews") {
+      const body = await readJson(req);
+      for (const f of ["issueId", "companyId", "profile"]) {
+        if (typeof body[f] !== "string" || !FIELD_RE.test(body[f])) return json(res, 400, { error: "invalid_field", field: f });
+      }
+      const port = body.upstreamPort ?? null;
+      if (port !== null && !(Number.isInteger(port) && port >= CHILD_PORT_MIN && port <= CHILD_PORT_MAX)) {
+        return json(res, 400, { error: "invalid_field", field: "upstreamPort" });
+      }
+      const guard = checkStart({ registry, issueId: body.issueId, readMem, now: now() });
+      if (!guard.ok) {
+        log({ event: "start_refused", issueId: body.issueId, code: guard.code });
+        return json(res, guard.status, { error: guard.code, message: guard.message });
+      }
+      const { preview, newHost } = registry.upsert({
+        issueId: body.issueId,
+        companyId: body.companyId,
+        profile: body.profile,
+        upstreamPort: port,
+        now: now(),
+      });
+      log({ event: "preview_registered", preview: preview.id, issueId: preview.issueId, newHost });
+      return json(res, newHost ? 201 : 200, { id: preview.id, host: hostOf(preview.id), newHost });
+    }
+    if (req.method === "POST" && parts[0] === "previews" && parts.length === 3) {
+      const preview = registry.get(parts[1]);
+      if (!preview) return json(res, 404, { error: "not_found" });
+      if (parts[2] === "stop") {
+        registry.update(preview.id, { status: "stopped", upstreamPort: null, stoppedAt: now() });
+        log({ event: "preview_stopped", preview: preview.id });
+        return json(res, 200, { id: preview.id, status: "stopped" });
+      }
+      if (parts[2] === "token") {
+        const body = await readJson(req);
+        if (typeof body.userId !== "string" || !FIELD_RE.test(body.userId)) return json(res, 400, { error: "invalid_field", field: "userId" });
+        if (!ACTIVE_STATUSES.has(preview.status)) return json(res, 409, { error: "not_active" });
+        const { token, claims } = mintToken(keyring, { previewId: preview.id, userId: body.userId, now: now() });
+        log({ event: "token_minted", preview: preview.id, user: body.userId });
+        return json(res, 200, {
+          token,
+          url: `https://${hostOf(preview.id)}/?${TOKEN_PARAM}=${encodeURIComponent(token)}`,
+          expiresAt: claims.exp,
+        });
+      }
+    }
+    return json(res, 404, { error: "not_found" });
+  }
+
+  return function onRequest(req, res) {
+    const local = `127.0.0.1:${req.socket.localPort}`;
+    const host = String(req.headers.host ?? "").toLowerCase();
+    if (!LOOPBACK.has(req.socket.remoteAddress) || (host !== local && host !== `localhost:${req.socket.localPort}`) || req.headers.origin) {
+      return json(res, 403, { error: "forbidden" });
+    }
+    let url;
+    try {
+      url = new URL(req.url, `http://${local}`);
+    } catch {
+      return json(res, 400, { error: "bad_request" });
+    }
+    route(req, res, url).catch((err) => {
+      if (url.pathname === "/ask") {
+        res.writeHead(403, { "content-type": "text/plain" });
+        return res.end("no");
+      }
+      log({ event: "admin_error", path: url.pathname, error: err.message });
+      if (!res.headersSent) json(res, err.status ?? (err.name === "RegistryUnavailableError" ? 503 : 500), { error: err.message });
+    });
+  };
+}
