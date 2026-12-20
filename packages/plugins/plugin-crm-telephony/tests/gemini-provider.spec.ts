@@ -7,6 +7,7 @@ import manifest, { instanceConfigSchema } from "../src/manifest.js";
 import { readSettings, readTranscriptionProvider, saveSettings } from "../src/settings.js";
 import { TELEPHONY_SECRET_NAMES } from "../src/secret-names.js";
 import { toFormState, toSavePayload } from "../src/ui/settings-form.js";
+import { PLUGIN_VERSION } from "../src/namespace.js";
 
 const CO = "11111111-1111-4111-8111-111111111111";
 
@@ -54,7 +55,7 @@ describe("secret, job and caps", () => {
     const secrets = (instanceConfigSchema as { properties: { secrets: { properties: Record<string, unknown> } } }).properties.secrets.properties;
     expect(Object.keys(secrets)).toContain("GEMINI_API_KEY");
     expect(manifest.jobs?.find((j) => j.jobKey === "gemini-sweep")?.schedule).toBe("*/10 * * * *");
-    expect(manifest.version).toBe("0.7.2");
+    expect(manifest.version).toBe(PLUGIN_VERSION);
   });
 
   it("caps: USD 3 a month, USD 0.50 a day, 60% per company", () => {

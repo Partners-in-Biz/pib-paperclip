@@ -9,7 +9,9 @@
  *
  * Project (PAR-21593, plan PAR-21483 T5a): an event carries `projectId` only when the CRM linked exactly one project to
  * `contact:<contact_id>` (the copy `registerClientProjectWatch` keeps in plugin state). Two links, none, or no contact: null.
- * The idempotency keys do not change, and a row already sent is never re-sent with a project.
+ * The idempotency keys do not change, and a row already sent is never re-sent with a project: a call sent before its CRM link
+ * arrives stays without one (by design; only rows synced after the link show a project). A row whose contact's link could not be
+ * read this tick is not sent: it waits for the next tick instead of going out without a project.
  *
  * Inbound calls are stored with user_id 'unknown': sent as null, they land in Unattributed.
  *
@@ -17,7 +19,7 @@
  * attempts apart. Companies are visited in id order, page by page, within a time budget (`forEachFinanceCompany`).
  */
 import type { PluginContext, PluginFinanceEventInput } from "@paperclipai/plugin-sdk";
-import { clientProjectLinks, forEachFinanceCompany, runFinanceOutbox } from "@partnersinbiz/pib-plugin-kit";
+import { clientProjectLinks, FINANCE_OUTBOX_MAX_ATTEMPTS, forEachFinanceCompany, runFinanceOutbox } from "@partnersinbiz/pib-plugin-kit";
 import { NAMESPACE } from "./namespace.js";
 import { readSettings } from "./settings.js";
 
@@ -70,15 +72,18 @@ const projectOf = (row: { contact_id?: string | null }, projects?: ContactProjec
   return id ? { projectId: id } : {};
 };
 
-/** The one project the CRM linked to each contact, or null when it linked none or several. Never throws. */
+/**
+ * The one project the CRM linked to each contact, or null when it linked none or several. A contact whose link read failed is
+ * left out of the map (the caller holds its rows back for the next tick). Never throws.
+ */
 export async function contactProjects(ctx: PluginContext, companyId: string, contactIds: string[]): Promise<Map<string, string | null>> {
   const out = new Map<string, string | null>();
   for (const id of new Set(contactIds)) {
     try {
-      const links = await clientProjectLinks(ctx, companyId, { kind: "contact", id });
+      const links = await clientProjectLinks(ctx, companyId, { kind: "contact", id }, { throwOnError: true });
       out.set(id, links.length === 1 ? links[0]!.projectId : null);
-    } catch {
-      out.set(id, null);
+    } catch (error) {
+      ctx.logger.warn("Telephony finance could not read a contact's project link; its rows wait", { companyId, error: error instanceof Error ? error.message : String(error) });
     }
   }
   return out;
@@ -168,11 +173,23 @@ export async function syncFinance(ctx: PluginContext): Promise<{ sent: number }>
         try {
           const s = await readSettings(ctx, companyId);
           const rates: FinanceRates = { callCentsPerMinute: s.callCentsPerMinute, transcribeCentsPerMinute: s.transcribeCentsPerMinute, summaryCentsPerMinute: s.summaryCentsPerMinute };
+          // Only contacts that still have a row to send (oldest first, capped): the lookup cost does not grow with history.
           const pending = await ctx.db.query<{ contact_id: string }>(
-            `SELECT DISTINCT contact_id FROM ${ns("tel_calls")} WHERE company_id = $1 AND contact_id IS NOT NULL AND created_at >= $2::timestamptz AND ended_at IS NOT NULL AND duration_s > 0`,
+            `SELECT contact_id FROM (
+               SELECT contact_id, created_at FROM ${ns("tel_calls")}
+                 WHERE company_id = $1 AND contact_id IS NOT NULL AND finance_synced_at IS NULL AND finance_attempts < ${FINANCE_OUTBOX_MAX_ATTEMPTS}
+                   AND created_at >= $2::timestamptz AND ended_at IS NOT NULL AND duration_s > 0
+               UNION ALL
+               SELECT c.contact_id, r.created_at FROM ${REC_FROM()}
+                 WHERE COALESCE(r.company_id::text, c.company_id) = $1 AND c.contact_id IS NOT NULL AND r.created_at >= $2::timestamptz AND c.duration_s > 0
+                   AND ((r.finance_synced_at IS NULL AND r.finance_attempts < ${FINANCE_OUTBOX_MAX_ATTEMPTS} AND r.state IN ('transcribed', 'summarised', 'noted'))
+                     OR (r.finance_summary_synced_at IS NULL AND r.finance_summary_attempts < ${FINANCE_OUTBOX_MAX_ATTEMPTS} AND r.state IN ('summarised', 'noted')))
+             ) x GROUP BY contact_id ORDER BY min(created_at) LIMIT 100`,
             [companyId, cutoverIso],
           );
           const projects = await contactProjects(ctx, companyId, pending.map((r) => r.contact_id));
+          const resolved = JSON.stringify([...projects.keys()]);
+          const resolvedWhere = "AND (c.contact_id IS NULL OR c.contact_id IN (SELECT jsonb_array_elements_text($3::jsonb)))";
           const calls = await runFinanceOutbox<CallFinanceRow>(ctx, {
             name: `tel-call:${companyId}`,
             cutover: cutoverIso,
@@ -180,8 +197,8 @@ export async function syncFinance(ctx: PluginContext): Promise<{ sent: number }>
             keys: ["id"],
             from: ns("tel_calls"),
             select: CALL_SELECT,
-            extraWhere: "company_id = $2 AND ended_at IS NOT NULL AND duration_s > 0",
-            extraParams: [companyId],
+            extraWhere: "company_id = $2 AND ended_at IS NOT NULL AND duration_s > 0 AND (contact_id IS NULL OR contact_id IN (SELECT jsonb_array_elements_text($3::jsonb)))",
+            extraParams: [companyId, resolved],
             toEvent: (row) => callEvent(row, rates, projects),
           });
           const recordingBase = {
@@ -191,12 +208,12 @@ export async function syncFinance(ctx: PluginContext): Promise<{ sent: number }>
             from: REC_FROM(),
             alias: "r",
             select: REC_SELECT,
-            extraParams: [companyId],
+            extraParams: [companyId, resolved],
           };
           const transcripts = await runFinanceOutbox<RecordingFinanceRow>(ctx, {
             ...recordingBase,
             name: `tel-transcribe:${companyId}`,
-            extraWhere: "COALESCE(r.company_id::text, c.company_id) = $2 AND c.duration_s > 0 AND r.state IN ('transcribed', 'summarised', 'noted')",
+            extraWhere: `COALESCE(r.company_id::text, c.company_id) = $2 AND c.duration_s > 0 AND r.state IN ('transcribed', 'summarised', 'noted') ${resolvedWhere}`,
             toEvent: (row) => transcribeEvent(row, rates, projects),
           });
           const summaries = await runFinanceOutbox<RecordingFinanceRow>(ctx, {
@@ -205,7 +222,7 @@ export async function syncFinance(ctx: PluginContext): Promise<{ sent: number }>
             syncedColumn: "finance_summary_synced_at",
             attemptsColumn: "finance_summary_attempts",
             errorColumn: "finance_summary_error",
-            extraWhere: "COALESCE(r.company_id::text, c.company_id) = $2 AND c.duration_s > 0 AND r.state IN ('summarised', 'noted')",
+            extraWhere: `COALESCE(r.company_id::text, c.company_id) = $2 AND c.duration_s > 0 AND r.state IN ('summarised', 'noted') ${resolvedWhere}`,
             toEvent: (row) => summaryEvent(row, rates, projects),
           });
           sent += calls.sent + transcripts.sent + summaries.sent;

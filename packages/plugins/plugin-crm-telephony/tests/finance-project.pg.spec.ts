@@ -66,4 +66,46 @@ describe.skipIf(!available)("telephony finance events carry the contact's client
     expect(byKey.get("tel:call:CAone")!.projectId).toBe("p-1");
     for (const k of ["CAtwo", "CAnone", "CAnocontact"]) expect(byKey.get(`tel:call:${k}`)!.projectId ?? null).toBeNull();
   });
+
+  it("holds a call back while its contact's link read fails, then sends it with the project", async () => {
+    const jobs = new Map<string, () => Promise<unknown>>();
+    const handlers = new Map<string, (e: PluginEvent) => Promise<void>>();
+    const sent: PluginFinanceEventInput[] = [];
+    const store = new Map<string, unknown>();
+    let failReads = false;
+    const noop = vi.fn();
+    const ctx = new Proxy(
+      {
+        db: { ...db.db, namespace: NAMESPACE },
+        logger: { info: noop, warn: noop, error: noop, debug: noop },
+        config: { get: async () => ({}) },
+        state: {
+          get: async (k: { stateKey: string }) => {
+            if (failReads) throw new Error("state down");
+            return store.get(k.stateKey);
+          },
+          set: async (k: { stateKey: string }, v: unknown) => void store.set(k.stateKey, v),
+        },
+        events: { on: (name: string, fn: (e: PluginEvent) => Promise<void>) => void handlers.set(name, fn) },
+        jobs: { register: (key: string, fn: () => Promise<unknown>) => void jobs.set(key, fn) },
+        finance: { recordEvent: async (e: PluginFinanceEventInput) => (sent.push(e), { id: "x", created: true }) },
+      },
+      { get: (t, k) => (k in t ? (t as Record<string | symbol, unknown>)[k] : new Proxy(() => undefined, { get: () => noop, apply: () => undefined })) },
+    ) as unknown as PluginContext;
+
+    await plugin.definition.setup(ctx);
+    const watch = [...handlers.entries()].find(([name]) => name.endsWith(".client.projects.updated"))!;
+    await watch[1]({ companyId: CO, payload: { clientKind: "contact", clientRef: "c-late", projects: [{ projectId: "p-9", kind: null }], updatedAt: "2026-12-20T10:00:00Z" } } as unknown as PluginEvent);
+    await db.db.execute(
+      `INSERT INTO ${NAMESPACE}.tel_calls (company_id, user_id, direction, from_e164, to_e164, call_sid, status, ended_at, duration_s, created_at, contact_id)
+       VALUES ($1, 'u1', 'outbound', '+271****0000', '+278****0000', 'CAlate', 'completed', '2026-12-02T10:05:00Z', 60, '2026-12-02T10:00:00Z', 'c-late')`,
+      [CO],
+    );
+    failReads = true;
+    await jobs.get("sync-finance")!();
+    expect(sent).toEqual([]);
+    failReads = false;
+    await jobs.get("sync-finance")!();
+    expect(sent.map((e) => [e.idempotencyKey, e.projectId])).toEqual([["tel:call:CAlate", "p-9"]]);
+  });
 });
