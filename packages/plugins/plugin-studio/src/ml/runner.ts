@@ -8,6 +8,7 @@
  *   node dist/ml/runner.mjs track --in <file> --from <s> --to <s>   face boxes at 5 samples per second (`track.ts`)
  *   node dist/ml/runner.mjs matte --engine local-fast --in <file> --from <s> --to <s> --out <file.mp4>
  *                                   colour over grey matte, one MP4 (`matte.ts`)
+ *   node dist/ml/runner.mjs matte-still --model <u2netp.onnx> --in <picture> --out <file.png>   PNG with alpha (`matte-still.ts`, PAR-21344)
  *   node dist/ml/runner.mjs matte --engine local-fine --model <modnet.onnx> ...   the same with MODNet (PAR-15819), a
  *                                   file outside the repo whose SHA-256 must equal the pin in external-models.ts
  *
@@ -20,8 +21,9 @@ import { dirname, join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { EXIT, RunnerError, type ExitName } from "./errors.js";
 import { parseTrackArgs, track } from "./track.js";
-import { MODNET, type ExternalModel } from "./external-models.js";
+import { MODNET, U2NETP, type ExternalModel } from "./external-models.js";
 import { matte, parseMatteArgs } from "./matte.js";
+import { matteStill, parseStillArgs } from "./matte-still.js";
 
 export { EXIT, RunnerError, type ExitName };
 
@@ -170,16 +172,22 @@ export async function runMatte(argv: string[], ml = mlDir()) {
   return withSession(ml, model, (ort, session) => matte(args, { ort, session }));
 }
 
-const USAGE = "usage: runner.mjs --selftest | track --in <file> --from <s> --to <s> | matte --engine local-fast|local-fine [--model <file.onnx>] --in <file> --from <s> --to <s> --out <file.mp4>\n";
+/** One still picture to a PNG with alpha (`matte-still.ts`); the U-2-Net-p file is outside the repo and its SHA-256 must equal the pin. */
+export async function runMatteStill(argv: string[], ml = mlDir()) {
+  const args = parseStillArgs(argv);
+  return withSession(ml, { path: args.model, pin: U2NETP }, (ort, session) => matteStill(args, { ort, session }));
+}
+
+const USAGE = "usage: runner.mjs --selftest | track --in <file> --from <s> --to <s> | matte --engine local-fast|local-fine [--model <file.onnx>] --in <file> --from <s> --to <s> --out <file.mp4> | matte-still --model <u2netp.onnx> --in <file> --out <file.png>\n";
 
 export async function main(argv: string[]): Promise<number> {
   const mode = argv[0];
-  if (!((mode === "--selftest" && argv.length === 1) || mode === "track" || mode === "matte")) {
+  if (!((mode === "--selftest" && argv.length === 1) || mode === "track" || mode === "matte" || mode === "matte-still")) {
     process.stderr.write(USAGE);
     return EXIT.usage;
   }
   try {
-    const result = mode === "track" ? await runTrack(argv.slice(1)) : mode === "matte" ? await runMatte(argv.slice(1)) : await selftest();
+    const result = mode === "track" ? await runTrack(argv.slice(1)) : mode === "matte" ? await runMatte(argv.slice(1)) : mode === "matte-still" ? await runMatteStill(argv.slice(1)) : await selftest();
     process.stdout.write(`${JSON.stringify(result)}\n`);
     return EXIT.ok;
   } catch (e) {

@@ -38,3 +38,16 @@ At 512 it kept the same subject at 155-205 s per video minute. Its timeout is 12
 
 To change a model: replace the file, update `SHA256SUMS` (`sha256sum selfie-segmentation.onnx yunet.onnx > SHA256SUMS`),
 this table and the licence, and say why in the PR.
+
+## Not in the repo: U-2-Net-p for `matte-still` stickers (PAR-21344)
+
+U-2-Net-p (`u2netp.onnx`, 4,574,861 bytes, Apache-2.0, github.com/xuebinqin/U-2-Net) cuts a general foreground object (not only a
+person) out of one still picture for Studio stickers. Pinned in `src/ml/external-models.ts` (`U2NETP`: URL
+`github.com/danielgatis/rembg/releases/download/v0.0.0/u2netp.onnx`, SHA-256
+`309c8469258dda742793dce0ebea8e6dd393174f89934733ecc8b14c76f4ddd8`) and placed once per host like MODNet:
+
+    node <plugin>/dist/ml/fetch-model.mjs u2netp           # download, check size + SHA-256, rename into place
+    node <plugin>/dist/ml/fetch-model.mjs --check u2netp   # exit 0 only when the file is there and matches
+
+Runner mode: `runner.mjs matte-still --model <u2netp.onnx> --in <picture> --out <file.png>` writes a PNG with a real alpha channel at the
+source size (`src/ml/matte-still.ts`). The video `matte` path is unchanged.

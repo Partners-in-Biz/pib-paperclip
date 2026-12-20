@@ -15,7 +15,7 @@ import { createReadStream, existsSync } from "node:fs";
 import { mkdir, open, rename, rm } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { externalModelDir, modelDirProblem, MODNET, type ExternalModel } from "./external-models.js";
+import { EXTERNAL_MODELS, externalModelDir, modelDirProblem, MODNET, type ExternalModel } from "./external-models.js";
 
 export type FetchLike = (url: string) => Promise<{ ok: boolean; status: number; body: ReadableStream<Uint8Array> | null }>;
 
@@ -71,17 +71,22 @@ export async function fetchModel(opts: { dir?: string; pin?: ExternalModel; fetc
   return { ok: true as const, file: before.path, sha256, fetched: true };
 }
 
+/** `fetch-model.mjs [--check] [modnet|u2netp ...]`: no name means MODNet, as before; each named model is placed or checked. */
 export async function main(argv: string[]): Promise<number> {
   try {
-    if (argv.length > 1 || (argv[0] !== undefined && argv[0] !== "--check")) throw new Error("usage: fetch-model.mjs [--check]");
-    if (argv[0] === "--check") {
-      const dir = externalModelDir();
-      const r = await checkModel(dir, MODNET);
-      process.stdout.write(`${JSON.stringify({ ...r, problem: r.problem ?? modelDirProblem(dir) ?? undefined })}\n`);
-      return r.ok && !modelDirProblem(dir) ? 0 : 1;
+    const check = argv[0] === "--check";
+    const names = check ? argv.slice(1) : argv;
+    const pins = names.length ? names.map((n) => EXTERNAL_MODELS[n] ?? (() => { throw new Error("usage: fetch-model.mjs [--check] [modnet|u2netp ...]"); })()) : [MODNET];
+    let code = 0;
+    for (const pin of pins) {
+      if (check) {
+        const dir = externalModelDir();
+        const r = await checkModel(dir, pin);
+        process.stdout.write(`${JSON.stringify({ ...r, problem: r.problem ?? modelDirProblem(dir) ?? undefined })}\n`);
+        if (!(r.ok && !modelDirProblem(dir))) code = 1;
+      } else process.stdout.write(`${JSON.stringify(await fetchModel({ pin }))}\n`);
     }
-    process.stdout.write(`${JSON.stringify(await fetchModel())}\n`);
-    return 0;
+    return code;
   } catch (e) {
     process.stdout.write(`${JSON.stringify({ ok: false, error: (e as Error).message })}\n`);
     return 1;
