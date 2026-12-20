@@ -4,6 +4,12 @@ Lead sourcing for Campaigns: ideal customer profiles (ICPs), source runs and the
 
 It can be uninstalled alone: no other plugin reads its tables or waits on it. Campaigns will call it only from the Leads tab (W1-20), which must show an "ask the owner" state when the plugin is missing or the person has no grant (W1-02 finding).
 
+## 0.13.0 (W2-06, PAR-21557): source policy (G1, default deny)
+
+- **Gate** `assertSourceAllowed` (`src/policy.ts`): unknown, `refused` and stale (over 180 days) or unchecked terms are refused; a company row only narrows the global row; a failed read throws, so refused. Call it before every native fetch (W2-07 onwards).
+- **Tool** `list-source-policies` (read only) and **action** `prospecting.set-source-policy` (`{sourceKey, status, minIntervalMs?, maxPages?, mayStoreFields?, termsCheckedOn?, notes?}`; a signed-in person only; one `source_policy_audit` row per write). **Migration 004** seeds the 17.2 rows, all with unchecked terms.
+- **Proof:** `tests/source-policy.pg.spec.ts`, `server/src/__tests__/prospecting-source-policy-real-route.test.ts`.
+
 ## 0.12.0 (W2-05, PAR-21556): STOP-FIRST, migration 003 (native pool schema)
 
 - **Migration 003** (additive for 0.11.1 writes): a candidate may have no email (native rows only, with a person name and an org domain; `promoting`/`promoted` need an email), a partial unique index for those rows, the finder columns (`email_attempts`, `email_checked_at`, `email_outcome`) and `notice_due_by`, `person` tombstones, `native:<key>` runs with `progress` and `lease_until`, and the tables `source_policies`, `fetch_hosts`, `org_prospects`, `company_settings`. Nothing writes the new tables yet (W2-06 onwards).
