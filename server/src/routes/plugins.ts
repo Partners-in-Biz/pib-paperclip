@@ -1083,7 +1083,7 @@ export function pluginRoutes(
           version: plugin.version,
           updatedAt: plugin.updatedAt.toISOString(),
           uiEntryFile: uiMetadata.uiEntryFile,
-          capabilities: [...manifest.capabilities],
+          capabilities: [...manifest.capabilities] as string[],
           slots: uiMetadata.slots,
           launchers: uiMetadata.launchers,
         };
