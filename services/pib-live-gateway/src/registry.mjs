@@ -20,6 +20,14 @@ export class RegistryUnavailableError extends Error {
   }
 }
 
+export class PreviewLeakedError extends Error {
+  constructor() {
+    super("this preview's last process could not be verified; it needs a person before it can start again");
+    this.name = "PreviewLeakedError";
+    this.status = 409;
+  }
+}
+
 export function newPreviewId() {
   return randomBytes(16).toString("hex");
 }
@@ -102,6 +110,10 @@ export class Registry {
   upsert({ issueId, companyId, profile, upstreamPort = null, now = Date.now() }) {
     if (!this.usable) throw new RegistryUnavailableError(this.status);
     let preview = this.byIssue(issueId);
+    // Never overwrite the process record of a running or leaked preview (T2): that would
+    // forget the pid we must verify before any kill.
+    if (preview?.status === "leaked") throw new PreviewLeakedError();
+    if (preview?.status === "running" && preview.pid) return { preview, newHost: false };
     const newHost = !preview;
     if (!preview) {
       let id = newPreviewId();

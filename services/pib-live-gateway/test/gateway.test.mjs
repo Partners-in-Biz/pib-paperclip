@@ -92,7 +92,7 @@ before(async () => {
   const stateDir = tempDir();
   Registry.init(stateDir);
   gw = await startGateway({
-    env: { LIVE_SIGNING_KEY: KEY, LIVE_STATE_DIR: stateDir, LIVE_HOST_SUFFIX: SUFFIX, LIVE_FRAME_ANCESTOR: ORIGIN },
+    env: { LIVE_SIGNING_KEY: KEY, LIVE_STATE_DIR: stateDir, LIVE_HOST_SUFFIX: SUFFIX, LIVE_FRAME_ANCESTOR: ORIGIN, LIVE_CGROUP_ROOT: "off" },
     publicPort: 0,
     adminPort: 0,
     readMem: () => 8 * GB,
@@ -299,7 +299,7 @@ test("guards over the admin API: 4th refused with a message", async () => {
   const stateDir = tempDir();
   Registry.init(stateDir);
   const g = await startGateway({
-    env: { LIVE_SIGNING_KEY: KEY, LIVE_STATE_DIR: stateDir, LIVE_HOST_SUFFIX: SUFFIX, LIVE_FRAME_ANCESTOR: ORIGIN },
+    env: { LIVE_SIGNING_KEY: KEY, LIVE_STATE_DIR: stateDir, LIVE_HOST_SUFFIX: SUFFIX, LIVE_FRAME_ANCESTOR: ORIGIN, LIVE_CGROUP_ROOT: "off" },
     publicPort: 0,
     adminPort: 0,
     readMem: () => 8 * GB,
@@ -318,7 +318,7 @@ test("guards over the admin API: 4th refused with a message", async () => {
 
 test("fail closed: missing registry -> health not ok, starts refused", async () => {
   const g = await startGateway({
-    env: { LIVE_SIGNING_KEY: KEY, LIVE_STATE_DIR: tempDir(), LIVE_HOST_SUFFIX: SUFFIX, LIVE_FRAME_ANCESTOR: ORIGIN },
+    env: { LIVE_SIGNING_KEY: KEY, LIVE_STATE_DIR: tempDir(), LIVE_HOST_SUFFIX: SUFFIX, LIVE_FRAME_ANCESTOR: ORIGIN, LIVE_CGROUP_ROOT: "off" },
     publicPort: 0,
     adminPort: 0,
     readMem: () => 8 * GB,
@@ -348,7 +348,7 @@ test("fail closed: key missing -> gateway does not start", async () => {
 test("key rotation end to end: a restart with a new key refuses tokens minted before boot", async () => {
   const stateDir = tempDir();
   Registry.init(stateDir);
-  const env = { LIVE_SIGNING_KEY: KEY, LIVE_STATE_DIR: stateDir, LIVE_HOST_SUFFIX: SUFFIX, LIVE_FRAME_ANCESTOR: ORIGIN };
+  const env = { LIVE_SIGNING_KEY: KEY, LIVE_STATE_DIR: stateDir, LIVE_HOST_SUFFIX: SUFFIX, LIVE_FRAME_ANCESTOR: ORIGIN, LIVE_CGROUP_ROOT: "off" };
   const g1 = await startGateway({ env, publicPort: 0, adminPort: 0, readMem: () => 8 * GB, log: () => {} });
   const p = (await adminCall(g1, "POST", "/previews", { issueId: "rot", companyId: "c", profile: "p", upstreamPort })).json;
   const old = (await adminCall(g1, "POST", `/previews/${p.id}/token`, { userId: "u" })).json.token;

@@ -8,15 +8,18 @@
 //   GET  /previews
 //   POST /previews                   {issueId, companyId, profile, upstreamPort?}
 //   POST /previews/:id/token         {userId} -> {token, url, expiresAt}
-//   POST /previews/:id/stop
+//   POST /previews/:id/start         {profile: {...}} -> spawns the child (T2; see lifecycle/)
+//   POST /previews/:id/run-ended     the agent run ended; idle stop 10 min later
+//   POST /previews/:id/stop          verified kill, or `leaked` when the process cannot be verified
 
 import { ACTIVE_STATUSES } from "./registry.mjs";
 import { checkStart, readMemAvailable } from "./guards.mjs";
 import { TOKEN_PARAM, mintToken } from "./token.mjs";
 import { previewIdFromHost } from "./proxy.mjs";
+import { CHILD_PORT_MIN, CHILD_PORT_MAX } from "./lifecycle/ports.mjs";
+import { LifecycleError } from "./lifecycle/index.mjs";
 
-export const CHILD_PORT_MIN = 41000;
-export const CHILD_PORT_MAX = 41899;
+export { CHILD_PORT_MIN, CHILD_PORT_MAX };
 const MAX_BODY = 16 * 1024;
 const LOOPBACK = new Set(["127.0.0.1", "::1", "::ffff:127.0.0.1"]);
 const FIELD_RE = /^[A-Za-z0-9._:-]{1,128}$/;
@@ -64,7 +67,7 @@ export function askAllows({ registry, hostSuffix }, domain) {
   }
 }
 
-export function createAdminHandler({ config, registry, keyring, log, readMem = readMemAvailable, bootTime, now = Date.now }) {
+export function createAdminHandler({ config, registry, keyring, log, lifecycle = null, readMem = readMemAvailable, bootTime, now = Date.now }) {
   const hostOf = (id) => `${id}.${config.hostSuffix}`;
 
   async function route(req, res, url) {
@@ -76,7 +79,8 @@ export function createAdminHandler({ config, registry, keyring, log, readMem = r
       return res.end(yes ? "yes" : "no");
     }
     if (req.method === "GET" && url.pathname === "/health") {
-      return json(res, 200, { ok: registry.usable, registry: registry.status, active: registry.active().length, bootTime });
+      const leaked = registry.list().filter((p) => p.status === "leaked").length;
+      return json(res, 200, { ok: registry.usable, registry: registry.status, active: registry.active().length, leaked, isolation: lifecycle?.mode ?? null, bootTime });
     }
     if (req.method === "GET" && url.pathname === "/previews") {
       return json(res, 200, { previews: registry.list() });
@@ -109,9 +113,28 @@ export function createAdminHandler({ config, registry, keyring, log, readMem = r
       const preview = registry.get(parts[1]);
       if (!preview) return json(res, 404, { error: "not_found" });
       if (parts[2] === "stop") {
-        registry.update(preview.id, { status: "stopped", upstreamPort: null, stoppedAt: now() });
-        log({ event: "preview_stopped", preview: preview.id });
-        return json(res, 200, { id: preview.id, status: "stopped" });
+        if (!lifecycle) {
+          registry.update(preview.id, { status: "stopped", upstreamPort: null, stoppedAt: now() });
+          log({ event: "preview_stopped", preview: preview.id });
+          return json(res, 200, { id: preview.id, status: "stopped" });
+        }
+        const after = await lifecycle.stop(preview.id, "requested");
+        return json(res, after.status === "leaked" ? 409 : 200, { id: preview.id, status: after.status, ...(after.leakReason ? { reason: after.leakReason } : {}) });
+      }
+      if (parts[2] === "start") {
+        if (!lifecycle) return json(res, 501, { error: "lifecycle_disabled" });
+        const body = await readJson(req);
+        if (body.profile === undefined || body.profile === null) {
+          log({ event: "start_refused", preview: preview.id, code: "no_profile" });
+          return json(res, 400, { error: "no_profile", message: "No profile given; a preview never starts without one." });
+        }
+        const started = await lifecycle.start(preview.id, body.profile);
+        return json(res, 200, { id: started.id, status: started.status, upstreamPort: started.upstreamPort, isolation: started.mode });
+      }
+      if (parts[2] === "run-ended") {
+        if (!lifecycle) return json(res, 501, { error: "lifecycle_disabled" });
+        const p = lifecycle.markRunEnded(preview.id);
+        return json(res, 200, { id: p.id, runEndedAt: p.runEndedAt });
       }
       if (parts[2] === "token") {
         const body = await readJson(req);
@@ -146,8 +169,13 @@ export function createAdminHandler({ config, registry, keyring, log, readMem = r
         res.writeHead(403, { "content-type": "text/plain" });
         return res.end("no");
       }
+      if (err instanceof LifecycleError) {
+        log({ event: "lifecycle_refused", path: url.pathname, code: err.code });
+        if (!res.headersSent) json(res, err.status, { error: err.code, message: err.message });
+        return;
+      }
       log({ event: "admin_error", path: url.pathname, error: err.message });
-      if (!res.headersSent) json(res, err.status ?? (err.name === "RegistryUnavailableError" ? 503 : 500), { error: err.message });
+      if (!res.headersSent) json(res, err.name === "RegistryUnavailableError" ? 503 : Number.isInteger(err.status) ? err.status : 500, { error: err.message });
     });
   };
 }
