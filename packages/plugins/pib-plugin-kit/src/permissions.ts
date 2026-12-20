@@ -221,10 +221,18 @@ export type Access = {
   reason?: string;
 };
 
+/**
+ * The own-work marker (PAR-20716): this reserved value in a grant's `linkedCompanyIds` says the person also works on
+ * the company's own work (records with no client). It never reaches a decision's `companyIds` (so no plugin that
+ * compares CRM ids can match it); the decision carries `ownWork: true` instead, and only a plugin that asks for it
+ * (kit `ownCompaniesOf(check, { ownWork: true })`) reads it.
+ */
+export const OWN_WORK = "own";
+
 export type Decision =
   | { allowed: false; reason: string; code?: string }
   | { allowed: true; scope: "all" }
-  | { allowed: true; scope: "linked"; companyIds: string[] };
+  | { allowed: true; scope: "linked"; companyIds: string[]; ownWork?: true };
 
 export const BYPASS: Access = { userId: null, bypass: true, grant: null };
 
@@ -268,7 +276,10 @@ export function decideAccess(access: Access, resourceId: string, action: Permiss
   if (grantScope(grant, resource) !== "linked") return { allowed: true, scope: "all" };
   // Under `linked` a resource with no company to limit by would open the whole company: refuse it.
   if (!resource.scopable) return { allowed: false, reason: NOT_SCOPABLE_MESSAGE, code: NOT_SCOPABLE_CODE };
-  return { allowed: true, scope: "linked", companyIds: grant.linkedCompanyIds };
+  const companyIds = grant.linkedCompanyIds.filter((id) => id !== OWN_WORK);
+  return companyIds.length === grant.linkedCompanyIds.length
+    ? { allowed: true, scope: "linked", companyIds }
+    : { allowed: true, scope: "linked", companyIds, ownWork: true };
 }
 
 export const can = (access: Access, resourceId: string, action: PermissionAction) => decideAccess(access, resourceId, action).allowed;

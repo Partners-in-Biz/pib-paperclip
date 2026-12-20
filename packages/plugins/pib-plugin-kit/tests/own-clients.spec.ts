@@ -37,19 +37,19 @@ describe("isOwnClient", () => {
   const mine = new Set(["acme", "beta"]);
   it("a company is his by its id; own work never is; an empty list opens nothing", async () => {
     const { ctx, queries } = copy();
-    expect(await isOwnClient(ctx, "ns", "c1", mine, { kind: "company", id: "acme" })).toBe(true);
-    expect(await isOwnClient(ctx, "ns", "c1", mine, { kind: "company", id: "other" })).toBe(false);
-    expect(await isOwnClient(ctx, "ns", "c1", mine, null)).toBe(false);
-    expect(await isOwnClient(ctx, "ns", "c1", new Set(), { kind: "contact", id: "jo" })).toBe(false);
+    expect(await isOwnClient(ctx, "ns", "c1", mine, { kind: "company", id: "acme" }, { ownWork: false })).toBe(true);
+    expect(await isOwnClient(ctx, "ns", "c1", mine, { kind: "company", id: "other" }, { ownWork: false })).toBe(false);
+    expect(await isOwnClient(ctx, "ns", "c1", mine, null, { ownWork: false })).toBe(false);
+    expect(await isOwnClient(ctx, "ns", "c1", new Set(), { kind: "contact", id: "jo" }, { ownWork: false })).toBe(false);
     expect(queries).toEqual([]);
   });
 
   it("a contact is his when it belongs to one of his companies in the copy; an unknown contact or another workspace's is not", async () => {
     const { ctx } = copy();
-    expect(await isOwnClient(ctx, "ns", "c1", mine, { kind: "contact", id: "jo" })).toBe(true);
-    expect(await isOwnClient(ctx, "ns", "c1", mine, { kind: "contact", id: "zed" })).toBe(true);
-    expect(await isOwnClient(ctx, "ns", "c1", new Set(["acme"]), { kind: "contact", id: "zed" })).toBe(false);
-    expect(await isOwnClient(ctx, "ns", "c1", mine, { kind: "contact", id: "nobody" })).toBe(false);
-    expect(await isOwnClient(ctx, "ns", "c2", mine, { kind: "contact", id: "jo" })).toBe(false);
+    expect(await isOwnClient(ctx, "ns", "c1", mine, { kind: "contact", id: "jo" }, { ownWork: false })).toBe(true);
+    expect(await isOwnClient(ctx, "ns", "c1", mine, { kind: "contact", id: "zed" }, { ownWork: false })).toBe(true);
+    expect(await isOwnClient(ctx, "ns", "c1", new Set(["acme"]), { kind: "contact", id: "zed" }, { ownWork: false })).toBe(false);
+    expect(await isOwnClient(ctx, "ns", "c1", mine, { kind: "contact", id: "nobody" }, { ownWork: false })).toBe(false);
+    expect(await isOwnClient(ctx, "ns", "c2", mine, { kind: "contact", id: "jo" }, { ownWork: false })).toBe(false);
   });
 });

@@ -64,7 +64,7 @@
  */
 import { AsyncLocalStorage } from "node:async_hooks";
 import type { PluginApiRequestInput, PluginApiResponse, PluginContext, PluginPerformActionContext, PluginToolDeclaration, ToolResult, ToolRunContext } from "@paperclipai/plugin-sdk";
-import { BYPASS, decideAccess, permissionKey, type Access, type Decision, type PermissionAction } from "../permissions.js";
+import { BYPASS, OWN_WORK, decideAccess, permissionKey, type Access, type Decision, type PermissionAction } from "../permissions.js";
 import { normalizeToolResult } from "../tool-result.js";
 import { hostActingPerson, type HostActingPerson } from "./acting-person.js";
 import { CANNOT_VERIFY_ACCESS, cachedAccessFor, noteAccessReceived } from "./cache.js";
@@ -364,14 +364,20 @@ export function createAccessGuard(ctx: PluginContext, options: AccessGuardOption
     return verdict.ok ? { ...verdict, userId: a.access.userId } : verdict;
   }
 
-  /** Under `enforce`, a `linked` decision gets the person's companies from the plugin's resolver (stage B). */
+  /**
+   * Under `enforce`, a `linked` decision gets the person's companies from the plugin's resolver (stage B). The
+   * own-work marker comes only from his grant (PAR-20716): a resolver id equal to `OWN_WORK` is dropped, and the
+   * grant's marker is kept as `ownWork: true`.
+   */
   async function withLinkedCompanies(companyId: string, verdict: Extract<Verdict, { ok: true }>): Promise<Verdict> {
     const resolve = options.linkedCompanies;
     if (!resolve || verdict.decision.scope !== "linked") return verdict;
     if (!verdict.userId) return { ok: false, reason: CANNOT_VERIFY_ACCESS, userId: null };
+    const ownWork = verdict.decision.ownWork === true;
     try {
-      const ids = [...new Set(await resolve(companyId, verdict.userId))].filter((id) => typeof id === "string" && id !== "");
-      return { ...verdict, decision: Object.freeze({ allowed: true, scope: "linked", companyIds: ids }) as AccessAllowed };
+      const ids = [...new Set(await resolve(companyId, verdict.userId))].filter((id) => typeof id === "string" && id !== "" && id !== OWN_WORK);
+      const decision = ownWork ? { allowed: true, scope: "linked", companyIds: ids, ownWork: true } : { allowed: true, scope: "linked", companyIds: ids };
+      return { ...verdict, decision: Object.freeze(decision) as AccessAllowed };
     } catch {
       return { ok: false, reason: CANNOT_VERIFY_ACCESS, userId: verdict.userId };
     }
