@@ -1,3 +1,4 @@
+import { stickerFromAsset } from "./sticker.js";
 import { definePlugin, runWorker, type PluginContext, type PluginPerformActionContext, type ToolRunContext } from "@paperclipai/plugin-sdk";
 import { registerSocialMediaSync } from "./social-media-sync.js";
 import { actingRestriction, createAccessGuard, normalizeToolResult, onPartnerApprovalDecided, registerClientProjectWatch, registerCrmProjection, scopeOfRow, toolFail, type ActingRestriction, type ClientScope } from "@partnersinbiz/pib-plugin-kit";
@@ -542,6 +543,13 @@ const plugin = definePlugin({
       const me = await person(context);
       if (!canGenerate(me.role)) throw new StudioError("Viewers can look at Studio but can't upload images. Ask a company owner for member access.", "forbidden");
       return uploadImageAsset(ctx, me.companyId, objectParams(params), { userId: me.userId, restriction: me.restriction });
+    });
+    // A sticker from a photo (PAR-21344): the picture is already a Studio asset (`upload-image`); cut it out and save it
+    // tagged `sticker`. No provider call, no credits. Viewers can't make files.
+    action("make-sticker", async (params, context) => {
+      const me = await person(context);
+      if (!canGenerate(me.role)) throw new StudioError("Viewers can look at Studio but can't make stickers. Ask a company owner for member access.", "forbidden");
+      return stickerFromAsset(ctx, me.companyId, objectParams(params), { userId: me.userId, restriction: me.restriction });
     });
     // What agents wrote for Text cards, waiting for the open board to take them in.
     action("canvas-text-drafts", async (params, context) => {

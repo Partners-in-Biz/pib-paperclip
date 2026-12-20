@@ -31,10 +31,12 @@ export interface AssetRow {
   r2_key: string;
   mime: string;
   bytes: unknown;
+  /** Migration 012; absent from rows read by older queries. */
+  tags?: string[] | null;
 }
 
 const ASSET_SELECT = (ctx: PluginContext, extraColumns = "") =>
-  `SELECT a.id, a.company_id, a.client_kind, a.client_ref, a.client_name, a.project_id, a.name, a.kind, a.alt_text, a.status, a.source, a.generation_id, a.current_version, a.created_at, v.r2_key, v.mime, v.bytes${extraColumns}
+  `SELECT a.id, a.company_id, a.client_kind, a.client_ref, a.client_name, a.project_id, a.name, a.kind, a.alt_text, a.status, a.source, a.generation_id, a.tags, a.current_version, a.created_at, v.r2_key, v.mime, v.bytes${extraColumns}
    FROM ${table(ctx, "assets")} a JOIN ${table(ctx, "asset_versions")} v ON v.asset_id = a.id AND v.version = a.current_version`;
 
 /** What people and agents see. No storage key and no URL. */
@@ -51,6 +53,7 @@ export function assetOut(row: AssetRow) {
     client: row.client_ref ? { kind: row.client_kind, id: row.client_ref, name: row.client_name } : null,
     projectId: row.project_id,
     generationId: row.generation_id,
+    tags: row.tags ?? [],
     version: num(row.current_version),
     createdAt: iso(row.created_at),
   };
@@ -78,6 +81,8 @@ export interface StoreInput {
   userId?: string | null;
   bytes: Uint8Array<ArrayBuffer>;
   mime: string;
+  /** Labels like `sticker` (migration 012). */
+  tags?: string[];
 }
 
 /**
@@ -100,9 +105,9 @@ export async function storeAsset(ctx: PluginContext, config: StudioConfig, input
 export async function recordStoredAsset(ctx: PluginContext, input: Omit<StoreInput, "bytes"> & { id: string; key: string; size: number; sha256: string }): Promise<void> {
   const { id, key } = input;
   await ctx.db.execute(
-    `INSERT INTO ${table(ctx, "assets")} (id, company_id, client_kind, client_ref, client_name, project_id, name, kind, alt_text, source, source_ref, generation_id, created_by_agent_id, created_by_user_id)
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14) ON CONFLICT (id) DO NOTHING`,
-    [id, input.companyId, input.scope?.kind ?? null, input.scope?.id ?? null, input.clientName, input.projectId, input.name, kindFor(input.mime), input.altText ?? null, input.source, input.sourceRef, input.generationId ?? null, input.agentId ?? null, input.userId ?? null],
+    `INSERT INTO ${table(ctx, "assets")} (id, company_id, client_kind, client_ref, client_name, project_id, name, kind, alt_text, source, source_ref, generation_id, created_by_agent_id, created_by_user_id, tags)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, ARRAY(SELECT jsonb_array_elements_text($15::jsonb))) ON CONFLICT (id) DO NOTHING`,
+    [id, input.companyId, input.scope?.kind ?? null, input.scope?.id ?? null, input.clientName, input.projectId, input.name, kindFor(input.mime), input.altText ?? null, input.source, input.sourceRef, input.generationId ?? null, input.agentId ?? null, input.userId ?? null, JSON.stringify(input.tags ?? [])],
   );
   await ctx.db.execute(
     `INSERT INTO ${table(ctx, "asset_versions")} (asset_id, version, company_id, r2_key, mime, bytes, sha256) VALUES ($1, 1, $2, $3, $4, $5, $6) ON CONFLICT (asset_id, version) DO NOTHING`,

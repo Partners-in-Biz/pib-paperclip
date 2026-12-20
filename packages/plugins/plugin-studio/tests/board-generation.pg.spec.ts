@@ -4,7 +4,7 @@
  * clicks at 19 of 20 let exactly one through; the agent path (a run on a board chat thread) counts; the switch and a
  * throwing settings read refuse; the ledger names the board's client or own work; inputs are copied at the click.
  */
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { PluginContext, ToolRunContext } from "@paperclipai/plugin-sdk";
 import { rememberClientProjects } from "@partnersinbiz/pib-plugin-kit";
 import { boardGenerationFor, boardMarkForRun, boardUsedToday, type BoardMark } from "../src/board-generation.js";
@@ -160,6 +160,30 @@ describe.skipIf(!available)("generate on a board card (PAR-14281)", () => {
     expect(await boardUsedToday(ctx, CO, "user-1", Date.now())).toBe(0);
     provider.refuse = false;
     await expect(click("user-1", null)).resolves.toBeTruthy();
+  });
+
+  it("a sticker generation stores the cut-out as the result, tagged sticker, and archives the provider's picture; matting costs nothing", async () => {
+    const RGBA = new Uint8Array(40);
+    RGBA.set([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13, 0x49, 0x48, 0x44, 0x52, 0, 0, 0, 8, 0, 0, 0, 8, 8, 6]);
+    const puts: string[] = [];
+    vi.stubGlobal("fetch", vi.fn(async (url: string, init?: { method?: string }) => (init?.method === "PUT" ? (puts.push(String(url)), new Response(null, { status: 200 })) : new Response(null, { status: 404 }))));
+    try {
+      const matte = vi.fn(async () => RGBA);
+      runtime = { ...runtime, matte, download: async () => new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 0, 16, 0x4a, 0x46, 0x49, 0x46, 0, 1, 1, 0, 0, 1, 0, 1, 0, 0]) };
+      const out = await click("user-1", null, { sticker: true });
+      expect((await pg.client.query(`SELECT prompt, sticker FROM ${T("generations")}`)).rows).toEqual([{ prompt: "a lighthouse at dusk, die-cut sticker, plain background", sticker: true }]);
+      await processQueue(ctx, runtime);
+      await processQueue(ctx, runtime);
+      const id = out.generationIds[0]!;
+      expect(matte).toHaveBeenCalledTimes(1);
+      const assets = (await pg.client.query(`SELECT id, status, tags, generation_id FROM ${T("assets")} ORDER BY id`)).rows;
+      expect(assets).toEqual(expect.arrayContaining([{ id, status: "draft", tags: ["sticker"], generation_id: id }, { id: `${id}-src`, status: "archived", tags: [], generation_id: null }]));
+      expect((await pg.client.query(`SELECT status, asset_id FROM ${T("generations")}`)).rows).toEqual([{ status: "succeeded", asset_id: id }]);
+      expect((await ledger()).map((r) => r.kind)).toEqual(["reserve"]);
+      expect(puts.length).toBe(2);
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
   it("two parallel clicks at 19 of 20: exactly one passes", async () => {
