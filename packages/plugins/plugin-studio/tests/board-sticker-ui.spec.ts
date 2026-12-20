@@ -17,7 +17,7 @@ describe("stickerCardFromPhoto", () => {
   });
 
   it("own work when the board has no client; refuses a big or non-picture file before reading it", async () => {
-    const uploadImage = vi.fn(async () => ({ asset: { id: "p" } }));
+    const uploadImage = vi.fn(async (_args?: Record<string, unknown>) => ({ asset: { id: "p" } }));
     const deps = { boardClient: async () => ({ effective: null }), uploadImage, makeSticker: async () => ({ asset: { id: "s" } }), readBase64: vi.fn(async () => "QUJD") };
     await stickerCardFromPhoto(deps, { file: file(), companyId: "co", boardScope: {}, at: { x: 0, y: 0 } });
     expect(uploadImage.mock.calls[0]![0]).not.toHaveProperty("client");
