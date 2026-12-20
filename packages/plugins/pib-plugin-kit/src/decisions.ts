@@ -13,11 +13,25 @@
  * - Act only above a threshold that rises with the stakes (`shouldAct`).
  * - Log every decision so people can correct it; corrections become labelled data.
  * - With no API key configured, `decide` returns null and callers fall back.
+ * - Spend cap (PAR-17829 T2a): with `config.spend`, every attempt reserves its worst case in the plugin's own state
+ *   before the fetch and settles or releases after it. A refused reserve throws `JevError` with code
+ *   `gemini_budget` and makes no fetch. Without `spend` the call is not counted (T2b makes `spend` required).
  *
  * API: POST https://generativelanguage.googleapis.com/v1beta/decisions
  */
 import type { PluginContext } from "@paperclipai/plugin-sdk";
 import { secretField, SecretResolver } from "./config.js";
+import {
+  exhaustGeminiSpendDay,
+  geminiReserveMicroUsd,
+  geminiUsageMicroUsd,
+  releaseGeminiSpend,
+  reserveGeminiSpend,
+  settleGeminiSpend,
+  type GeminiRates,
+  type GeminiReservation,
+  type GeminiSpendCaps,
+} from "./gemini-spend.js";
 
 export const GEMINI_DECISIONS_ENDPOINT = "https://generativelanguage.googleapis.com/v1beta/decisions";
 export const GEMINI_DECISION_MODEL_DEFAULT = "gemini-decision-1";
@@ -55,18 +69,67 @@ export interface JevResponse {
   usage?: { input_tokens?: number; output_tokens?: number };
 }
 
+/**
+ * `gemini-decision-1` price (read 2026-12-09, plan PAR-17829 rev 3): USD 0.10 per 1M input tokens, output USD 0.
+ * USD per 1M tokens equals micro-USD per token.
+ */
+export const GEMINI_DECISION_RATES: GeminiRates = { inputMicroUsdPerToken: 0.1, outputMicroUsdPerToken: 0 };
+/** The most input tokens one Decisions request may carry; the estimate for any media input. */
+export const GEMINI_DECISION_MAX_INPUT_TOKENS = 262_144;
+/** State namespace for every plugin's Decisions and Studio QA counters (per plugin, so plugins cannot collide). */
+export const GEMINI_DECISIONS_SPEND_NAMESPACE = "gemini-decisions-spend";
+
+/** Where and how much one plugin may spend on Decisions. Counters live in the plugin's own state (rule PAR-6670). */
+export interface DecisionSpendConfig {
+  state: Pick<PluginContext, "state">;
+  companyId: string;
+  caps: GeminiSpendCaps;
+  namespace: string;
+}
+
 export interface DecisionClientConfig {
   apiKey: string;
   model?: string;
   endpoint?: string;
   timeoutMs?: number;
+  /** Optional in T2a (no spend = not counted); T2b wires every call site and makes it required. */
+  spend?: DecisionSpendConfig;
 }
 
+export type JevErrorCode = "gemini_budget";
+
 export class JevError extends Error {
-  constructor(message: string, readonly status: number | null, readonly retryable: boolean) {
+  constructor(
+    message: string,
+    readonly status: number | null,
+    readonly retryable: boolean,
+    /** `gemini_budget`: the spend cap refused the attempt; no request was sent. */
+    readonly code?: JevErrorCode,
+    /** For `gemini_budget`: the refusal reason from `reserveGeminiSpend` (`budget_day`, `state_error`, ...). */
+    readonly budgetReason?: string,
+  ) {
     super(message);
     this.name = "JevError";
   }
+}
+
+export const isGeminiBudgetError = (error: unknown): error is JevError => error instanceof JevError && error.code === "gemini_budget";
+
+/**
+ * Worst-case input tokens for one request: any media part = the API ceiling (tokens per byte depend on resolution and
+ * duration); text/JSON = 2 characters per token over `{input, questions}` (real text runs ~4, so this errs high).
+ */
+export function estimateDecisionInputTokens(input: unknown, questions: unknown): number {
+  const parts = Array.isArray(input) ? input : [input];
+  if (parts.some((part) => isDecisionInputPart(part) && part.type !== "text")) return GEMINI_DECISION_MAX_INPUT_TOKENS;
+  return Math.min(GEMINI_DECISION_MAX_INPUT_TOKENS, Math.ceil(JSON.stringify({ input, questions }).length / 2));
+}
+
+function budgetMessage(reason: string): string {
+  if (reason === "budget_day") return "Gemini Decisions budget for this day is used up";
+  if (reason === "budget_month") return "Gemini Decisions budget for this month is used up";
+  if (reason === "budget_company") return "Gemini Decisions budget for this company today is used up";
+  return `Gemini Decisions budget could not be checked (${reason})`;
 }
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -160,19 +223,31 @@ export async function jevEvaluate(
   config: DecisionClientConfig,
   state: unknown,
   questions: JevQuestions,
-  options: { fetchImpl?: typeof fetch; maxRetries?: number } = {},
+  options: { fetchImpl?: typeof fetch; maxRetries?: number; now?: () => Date } = {},
 ): Promise<JevResponse> {
   if (Object.keys(questions).length === 0) throw new JevError("No questions to ask", null, false);
   const fetchImpl = options.fetchImpl ?? fetch;
   const maxRetries = options.maxRetries ?? 3;
   const model = resolveDecisionModel(config.model);
-  const body = JSON.stringify({
-    model,
-    input: serializeDecisionInput(state),
-    questions: normalizeQuestions(questions),
-  });
+  const input = serializeDecisionInput(state);
+  const normalizedQuestions = normalizeQuestions(questions);
+  const body = JSON.stringify({ model, input, questions: normalizedQuestions });
+  const spend = config.spend;
+  const reserveAmount = spend ? geminiReserveMicroUsd(GEMINI_DECISION_RATES, estimateDecisionInputTokens(input, normalizedQuestions), 0) : 0;
+  const nowOf = options.now ?? (() => new Date());
   let lastError: JevError | null = null;
   for (let attempt = 0; attempt <= maxRetries; attempt += 1) {
+    // One reservation per attempt (rule PAR-3756: the counter holds every attempt for the life of the call).
+    let reservation: GeminiReservation | null = null;
+    if (spend) {
+      const reserved = await reserveGeminiSpend(spend.state, { companyId: spend.companyId, amount: reserveAmount, caps: spend.caps, namespace: spend.namespace, now: nowOf() });
+      if (!reserved.ok) throw new JevError(budgetMessage(reserved.reason), null, false, "gemini_budget", reserved.reason);
+      reservation = reserved.reservation;
+    }
+    const release = async () => {
+      if (spend && reservation) await releaseGeminiSpend(spend.state, reservation, { charged: "no" });
+      reservation = null;
+    };
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), config.timeoutMs ?? 30_000);
     try {
@@ -189,6 +264,16 @@ export async function jevEvaluate(
           prompt_feedback?: { block_reason?: string };
           usage?: { input_tokens?: number; total_input_tokens?: number; output_tokens?: number };
         };
+        if (spend && reservation) {
+          // A missing usage field keeps the reservation (settle `no_usage`).
+          const inputTokens = raw.usage?.total_input_tokens ?? raw.usage?.input_tokens;
+          const cost =
+            typeof inputTokens === "number"
+              ? geminiUsageMicroUsd(GEMINI_DECISION_RATES, { inputTokens, outputTokens: raw.usage?.output_tokens ?? 0, thoughtTokens: 0 })
+              : null;
+          await settleGeminiSpend(spend.state, reservation, cost);
+          reservation = null;
+        }
         const answers = raw.answers ?? {};
         if (raw.prompt_feedback?.block_reason && Object.keys(answers).length === 0) {
           throw new JevError(`Gemini Decisions blocked input: ${raw.prompt_feedback.block_reason}`, res.status, false);
@@ -204,6 +289,12 @@ export async function jevEvaluate(
       }
       const text = await res.text().catch(() => "");
       const retryable = res.status === 429 || res.status === 529 || res.status >= 500;
+      // Not billed: 429/529 and every 4xx. A 5xx keeps the reservation (`charged: "maybe"`).
+      if (res.status < 500 || res.status === 529) await release();
+      if (res.status === 402 && spend) {
+        // Balance used up: the rest of this UTC day refuses without calling Google. The month is untouched.
+        await exhaustGeminiSpendDay(spend.state, { dayCapMicroUsd: spend.caps.dayCapMicroUsd, namespace: spend.namespace, now: nowOf() });
+      }
       lastError = new JevError(`Gemini Decisions returned ${res.status}${text ? `: ${text.slice(0, 300)}` : ""}`, res.status, retryable);
       if (!retryable) throw lastError;
       const retryAfter = Number(res.headers.get("retry-after"));
@@ -278,13 +369,20 @@ export function jevConfigSchema() {
   } as const;
 }
 
-/** Resolves the Gemini Decisions settings for a company, or null when no key is set or it is switched off. */
-export async function decisionConfig(resolver: SecretResolver, config: Record<string, unknown> | null | undefined): Promise<DecisionClientConfig | null> {
+/**
+ * Resolves the Gemini Decisions settings for a company, or null when no key is set or it is switched off. `spend`
+ * caps every call made with the result (optional in T2a; T2b makes it required).
+ */
+export async function decisionConfig(
+  resolver: SecretResolver,
+  config: Record<string, unknown> | null | undefined,
+  spend?: DecisionSpendConfig,
+): Promise<DecisionClientConfig | null> {
   const jev = (config?.jev ?? null) as { enabled?: boolean; model?: string } | null;
   if (jev?.enabled === false) return null;
   const apiKey = (await resolver.get("jev.apiKey")) ?? (await resolver.get("gemini.apiKey"));
   if (!apiKey) return null;
-  return { apiKey, model: resolveDecisionModel(jev?.model) };
+  return { apiKey, model: resolveDecisionModel(jev?.model), ...(spend ? { spend } : {}) };
 }
 
 export function decisionsMigration(ns: string): string {
@@ -384,11 +482,17 @@ async function logAnswers(
  * call fails (the failure is logged; callers fall back to their rules).
  */
 export async function decide(ctx: PluginContext, companyId: string, input: DecideInput): Promise<DecisionResult | null> {
+  return decideOnce(ctx, companyId, input, false);
+}
+
+/** `decide`, but with `rethrowBudget` a `gemini_budget` refusal is thrown so `decideBatch` can stop at once. */
+async function decideOnce(ctx: PluginContext, companyId: string, input: DecideInput, rethrowBudget: boolean): Promise<DecisionResult | null> {
   if (!input.config) return null;
   let response: JevResponse;
   try {
     response = await jevEvaluate(input.config, input.state, input.questions, { fetchImpl: input.fetchImpl });
   } catch (error) {
+    if (rethrowBudget && isGeminiBudgetError(error)) throw error;
     ctx.logger.warn("Gemini decision failed; falling back", { purpose: input.purpose, error: error instanceof Error ? error.message : String(error) });
     return null;
   }
@@ -455,8 +559,15 @@ export async function decideBatch<T>(ctx: PluginContext, companyId: string, inpu
   const index = new Map<T, number>(input.items.map((item, i) => [item, i]));
   const states = new Map<T, unknown>(input.items.map((item) => [item, input.stateOf(item)]));
   const chunks = chunkForBatch(input.items, (item) => JSON.stringify(states.get(item) ?? "").length + 80, input.maxItems, input.maxChars);
+  // A spend-cap refusal makes no request; asking item by item would only be refused again. Every remaining item is null.
+  let budgetHit = false;
+  const stopOnBudget = (error: unknown) => {
+    budgetHit = true;
+    ctx.logger.warn("Gemini decision batch stopped: budget used up", { purpose: input.purpose, error: error instanceof Error ? error.message : String(error) });
+  };
 
   for (const chunk of chunks) {
+    if (budgetHit) break;
     const state: Record<string, unknown> = { items: Object.fromEntries(chunk.map((item) => [input.idOf(item), states.get(item)])) };
     if (input.context !== undefined) state.context = input.context;
     const questions: JevQuestions = {};
@@ -472,21 +583,35 @@ export async function decideBatch<T>(ctx: PluginContext, companyId: string, inpu
     try {
       response = await jevEvaluate(config, state, questions, { fetchImpl: input.fetchImpl });
     } catch (error) {
+      if (isGeminiBudgetError(error)) {
+        stopOnBudget(error);
+        break;
+      }
       ctx.logger.warn("Gemini decision batch failed; asking one item at a time", { purpose: input.purpose, items: chunk.length, error: error instanceof Error ? error.message : String(error) });
     }
     if (!response) {
       // One bad item or a long request can fail a whole chunk: retry singly so nothing is lost.
       for (const item of chunk) {
-        out[index.get(item)!] = await decide(ctx, companyId, {
-          config,
-          purpose: input.purpose,
-          subject: { kind: input.subjectKind, id: input.idOf(item) },
-          state: input.context !== undefined ? { context: input.context, item: states.get(item) } : states.get(item),
-          questions: input.questions,
-          acting: input.acting,
-          log: input.log,
-          fetchImpl: input.fetchImpl,
-        });
+        try {
+          out[index.get(item)!] = await decideOnce(
+            ctx,
+            companyId,
+            {
+              config,
+              purpose: input.purpose,
+              subject: { kind: input.subjectKind, id: input.idOf(item) },
+              state: input.context !== undefined ? { context: input.context, item: states.get(item) } : states.get(item),
+              questions: input.questions,
+              acting: input.acting,
+              log: input.log,
+              fetchImpl: input.fetchImpl,
+            },
+            true,
+          );
+        } catch (error) {
+          stopOnBudget(error);
+          break;
+        }
       }
       continue;
     }

@@ -12,6 +12,10 @@
  * - `releaseGeminiSpend` gives a reservation back only for an outcome with `charged: "no"`.
  * - Every failure errs towards over-counting: a write that throws stops at once with no rollback.
  * - Every read-modify-write runs under one in-process lock. Two workers during a rolling release can each pass once.
+ * - Namespace (PAR-17829 T2a): every helper takes an optional `namespace`; the default stays `gemini-files-spend`, so
+ *   the counters telephony and accounting pdf-read already hold do not move. A reservation remembers its namespace, so
+ *   settle and release write where reserve did. `exhaustGeminiSpendDay` sets a namespace's instance day counter to at
+ *   least the day cap (after a 402), so the rest of that UTC day refuses without calling Google.
  */
 import type { PluginContext } from "@paperclipai/plugin-sdk";
 
@@ -41,6 +45,8 @@ export interface GeminiReservation {
   companyId: string;
   day: string;
   month: string;
+  /** Set only when reserved under a non-default namespace; absent = `GEMINI_SPEND_NAMESPACE`. */
+  namespace?: string;
 }
 
 export type GeminiReserveOutcome =
@@ -52,8 +58,9 @@ type SpendState = Pick<PluginContext, "state">;
 export const geminiSpendDayKey = (now: Date) => `day:${now.toISOString().slice(0, 10)}`;
 export const geminiSpendMonthKey = (now: Date) => `month:${now.toISOString().slice(0, 7)}`;
 
-const instanceSlot = (stateKey: string) => ({ scopeKind: "instance" as const, namespace: GEMINI_SPEND_NAMESPACE, stateKey });
-const companySlot = (companyId: string, stateKey: string) => ({ scopeKind: "company" as const, scopeId: companyId, namespace: GEMINI_SPEND_NAMESPACE, stateKey });
+const instanceSlot = (stateKey: string, namespace = GEMINI_SPEND_NAMESPACE) => ({ scopeKind: "instance" as const, namespace, stateKey });
+const companySlot = (companyId: string, stateKey: string, namespace = GEMINI_SPEND_NAMESPACE) => ({ scopeKind: "company" as const, scopeId: companyId, namespace, stateKey });
+const validNamespace = (ns: unknown): ns is string => typeof ns === "string" && /^[a-z0-9][a-z0-9-]{0,63}$/.test(ns);
 
 const isCount = (n: unknown): n is number => typeof n === "number" && Number.isSafeInteger(n) && n >= 0;
 
@@ -90,11 +97,15 @@ async function readCount(ctx: SpendState, slot: Parameters<PluginContext["state"
 }
 
 /** Reserves `amount` micro-USD for one call. Reads all three, refuses over a cap, then writes month, day, company. */
-export function reserveGeminiSpend(ctx: SpendState, input: { companyId: string; amount: number; caps: GeminiSpendCaps; now?: Date }): Promise<GeminiReserveOutcome> {
+export function reserveGeminiSpend(
+  ctx: SpendState,
+  input: { companyId: string; amount: number; caps: GeminiSpendCaps; now?: Date; namespace?: string },
+): Promise<GeminiReserveOutcome> {
   return withGeminiSpendLock(async (): Promise<GeminiReserveOutcome> => {
     const { companyId, amount, caps } = input;
     const share = caps.companyShare ?? GEMINI_COMPANY_DAY_SHARE;
-    if (!companyId || !isCount(amount) || amount === 0 || !isCount(caps.monthCapMicroUsd) || !isCount(caps.dayCapMicroUsd) || !(share > 0 && share <= 1)) {
+    const ns = input.namespace ?? GEMINI_SPEND_NAMESPACE;
+    if (!companyId || !isCount(amount) || amount === 0 || !isCount(caps.monthCapMicroUsd) || !isCount(caps.dayCapMicroUsd) || !(share > 0 && share <= 1) || !validNamespace(ns)) {
       return { ok: false, reason: "bad_input" };
     }
     const now = input.now ?? new Date();
@@ -104,9 +115,9 @@ export function reserveGeminiSpend(ctx: SpendState, input: { companyId: string; 
     let spentDay: number;
     let spentCompany: number;
     try {
-      spentMonth = await readCount(ctx, instanceSlot(month));
-      spentDay = await readCount(ctx, instanceSlot(day));
-      spentCompany = await readCount(ctx, companySlot(companyId, day));
+      spentMonth = await readCount(ctx, instanceSlot(month, ns));
+      spentDay = await readCount(ctx, instanceSlot(day, ns));
+      spentCompany = await readCount(ctx, companySlot(companyId, day, ns));
     } catch {
       return { ok: false, reason: "state_error" };
     }
@@ -115,20 +126,21 @@ export function reserveGeminiSpend(ctx: SpendState, input: { companyId: string; 
     if (spentDay + amount > caps.dayCapMicroUsd) return { ok: false, reason: "budget_day" };
     if (spentCompany + amount > Math.floor(caps.dayCapMicroUsd * share)) return { ok: false, reason: "budget_company" };
     try {
-      await ctx.state.set(instanceSlot(month), spentMonth + amount);
-      await ctx.state.set(instanceSlot(day), spentDay + amount);
-      await ctx.state.set(companySlot(companyId, day), spentCompany + amount);
+      await ctx.state.set(instanceSlot(month, ns), spentMonth + amount);
+      await ctx.state.set(instanceSlot(day, ns), spentDay + amount);
+      await ctx.state.set(companySlot(companyId, day, ns), spentCompany + amount);
     } catch {
       // No rollback: earlier counters may already hold this call. Over-count, never under.
       return { ok: false, reason: "state_error" };
     }
-    return { ok: true, reservation: { amount, companyId, day, month } };
+    return { ok: true, reservation: { amount, companyId, day, month, ...(ns === GEMINI_SPEND_NAMESPACE ? {} : { namespace: ns }) } };
   });
 }
 
 /** Adds `delta` (may be negative, floored at 0) to all three counters of a reservation. Throws on a state error. */
 async function shift(ctx: SpendState, r: GeminiReservation, delta: number): Promise<void> {
-  for (const slot of [companySlot(r.companyId, r.day), instanceSlot(r.day), instanceSlot(r.month)]) {
+  const ns = r.namespace ?? GEMINI_SPEND_NAMESPACE;
+  for (const slot of [companySlot(r.companyId, r.day, ns), instanceSlot(r.day, ns), instanceSlot(r.month, ns)]) {
     const spent = await readCount(ctx, slot);
     await ctx.state.set(slot, Math.max(0, spent + delta));
   }
@@ -164,6 +176,32 @@ export function releaseGeminiSpend(ctx: SpendState, reservation: GeminiReservati
   return withGeminiSpendLock(async () => {
     try {
       await shift(ctx, reservation, -reservation.amount);
+      return true;
+    } catch {
+      return false;
+    }
+  });
+}
+
+/**
+ * After a 402 (balance used up): raises the namespace's instance `day:` counter to at least `dayCapMicroUsd`, so every
+ * reserve for the rest of that UTC day refuses without calling Google. The month and company counters are untouched.
+ * An unreadable counter is overwritten with the cap. Returns false when the write fails or the input is bad. Never throws.
+ */
+export function exhaustGeminiSpendDay(ctx: SpendState, input: { dayCapMicroUsd: number; now?: Date; namespace?: string; day?: string }): Promise<boolean> {
+  const ns = input.namespace ?? GEMINI_SPEND_NAMESPACE;
+  if (!isCount(input.dayCapMicroUsd) || !validNamespace(ns)) return Promise.resolve(false);
+  return withGeminiSpendLock(async () => {
+    const slot = instanceSlot(input.day ?? geminiSpendDayKey(input.now ?? new Date()), ns);
+    let spent = 0;
+    try {
+      spent = await readCount(ctx, slot);
+    } catch {
+      spent = 0;
+    }
+    if (spent >= input.dayCapMicroUsd) return true;
+    try {
+      await ctx.state.set(slot, input.dayCapMicroUsd);
       return true;
     } catch {
       return false;
