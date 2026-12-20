@@ -62,7 +62,7 @@ describe.skipIf(!available)("001_prospecting on a real database", () => {
     const cols = (await pg.client.query(`SELECT column_name FROM information_schema.columns WHERE table_schema = $1 AND table_name = 'source_runs'`, [NAMESPACE])).rows.map((r) => (r as { column_name: string }).column_name);
     expect(cols.filter((c) => /cost|cap/.test(c))).toEqual([]);
     const tables = (await pg.client.query(`SELECT table_name FROM information_schema.tables WHERE table_schema = $1 ORDER BY table_name`, [NAMESPACE])).rows.map((r) => (r as { table_name: string }).table_name);
-    expect(tables).toEqual(["candidates", "company_settings", "crm_companies", "crm_contacts", "fetch_hosts", "icps", "org_prospects", "source_policies", "source_runs", "suppressed_addresses", "suppressed_domains", "tombstones"]);
+    expect(tables).toEqual(["candidates", "company_settings", "crm_companies", "crm_contacts", "fetch_hosts", "icps", "org_prospects", "source_policies", "source_policy_audit", "source_runs", "suppressed_addresses", "suppressed_domains", "tombstones"]);
   });
 
   it("keeps the CRM projection with the outreach facts", async () => {

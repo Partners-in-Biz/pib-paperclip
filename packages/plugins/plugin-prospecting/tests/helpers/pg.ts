@@ -46,7 +46,7 @@ export interface PgHarness {
   stop: () => Promise<void>;
 }
 
-const TABLES = ["candidates", "org_prospects", "source_runs", "icps", "tombstones", "crm_contacts", "crm_companies", "suppressed_addresses", "suppressed_domains", "source_policies", "fetch_hosts", "company_settings"];
+const TABLES = ["candidates", "org_prospects", "source_runs", "icps", "tombstones", "crm_contacts", "crm_companies", "suppressed_addresses", "suppressed_domains", "source_policy_audit", "fetch_hosts", "company_settings"];
 
 export async function startPg(): Promise<PgHarness> {
   const { default: EmbeddedPostgres } = (await import(EMBEDDED)) as { default: new (opts: Record<string, unknown>) => { initialise: () => Promise<void>; start: () => Promise<void>; stop: () => Promise<void>; getPgClient: () => PgClient } };
@@ -112,6 +112,8 @@ export async function startPg(): Promise<PgHarness> {
     },
     async reset() {
       for (const name of TABLES) await client.query(`DELETE FROM ${NAMESPACE}.${name}`);
+      // The migration 004 seed rows (id seed:*) stay; everything else a test wrote goes.
+      await client.query(`DELETE FROM ${NAMESPACE}.source_policies WHERE id NOT LIKE 'seed:%'`);
       emitted.length = 0;
       state.clear();
     },

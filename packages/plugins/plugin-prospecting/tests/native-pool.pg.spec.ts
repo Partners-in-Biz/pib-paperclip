@@ -139,13 +139,13 @@ describe.skipIf(!available)("migration 003: old writes and the new CHECKs", () =
   });
 
   it("the new tables take their rows and refuse a domain without its source URL", async () => {
-    await pg.client.query(`INSERT INTO ${NS}.source_policies (id, company_id, source_key, status) VALUES ('p1', NULL, 'native:companies-house', 'allowed')`);
-    await expect(pg.client.query(`INSERT INTO ${NS}.source_policies (id, company_id, source_key, status) VALUES ('p2', NULL, 'native:companies-house', 'refused')`)).rejects.toThrow(/source_policies_scope_key/);
-    await pg.client.query(`INSERT INTO ${NS}.source_policies (id, company_id, source_key, status) VALUES ('p3', $1, 'native:companies-house', 'refused')`, [CO]);
+    await pg.client.query(`INSERT INTO ${NS}.source_policies (id, company_id, source_key, status) VALUES ('p1', NULL, 'native:pool-test', 'allowed')`);
+    await expect(pg.client.query(`INSERT INTO ${NS}.source_policies (id, company_id, source_key, status) VALUES ('p2', NULL, 'native:pool-test', 'refused')`)).rejects.toThrow(/source_policies_scope_key/);
+    await pg.client.query(`INSERT INTO ${NS}.source_policies (id, company_id, source_key, status) VALUES ('p3', $1, 'native:pool-test', 'refused')`, [CO]);
     await expect(pg.client.query(`INSERT INTO ${NS}.source_policies (id, source_key, status) VALUES ('p4', 'x', 'maybe')`)).rejects.toThrow(/source_policies_status/);
     await pg.client.query(`INSERT INTO ${NS}.fetch_hosts (host) VALUES ('smile.test')`);
     await expect(pg.client.query(`INSERT INTO ${NS}.fetch_hosts (host) VALUES ('Smile.test')`)).rejects.toThrow(/fetch_hosts_lower/);
-    await pg.client.query(`INSERT INTO ${NS}.org_prospects (id, company_id, source_key, register_id, name, retain_until) VALUES ('o1', $1, 'native:companies-house', '01234567', 'Smile Ltd', now())`, [CO]);
+    await pg.client.query(`INSERT INTO ${NS}.org_prospects (id, company_id, source_key, register_id, name, retain_until) VALUES ('o1', $1, 'native:pool-test', '01234567', 'Smile Ltd', now())`, [CO]);
     await expect(pg.client.query(`UPDATE ${NS}.org_prospects SET domain = 'smile.test' WHERE id = 'o1'`)).rejects.toThrow(/org_prospects_domain/);
     await pg.client.query(`UPDATE ${NS}.org_prospects SET domain = 'smile.test', domain_url = 'https://smile.test/' WHERE id = 'o1'`);
     await pg.client.query(`INSERT INTO ${NS}.company_settings (company_id, key, value, set_by) VALUES ($1, 'nativeDiscovery', '"off"'::jsonb, 'user:u1')`, [CO]);
