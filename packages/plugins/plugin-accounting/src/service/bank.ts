@@ -21,6 +21,7 @@ import {
   decide,
   decideMany,
   decisionConfig,
+  decisionSpend,
   enqueue,
   OPEN_ITEM_EVENTS,
   outboxStatus,
@@ -31,6 +32,7 @@ import {
   type JevQuestions,
   type LedgerLine,
 } from "@partnersinbiz/pib-plugin-kit";
+import { DECISIONS_GEMINI_CAPS } from "../decisions-caps.js";
 import * as db from "../db.js";
 import type { Account } from "../domain/chart.js";
 import { splitVat, suggestFor, validateRule, type BankRule, type Suggestion } from "../domain/matching.js";
@@ -862,7 +864,7 @@ export async function refreshSuggestions(
   const jevResults = new Map<string, Record<string, unknown>>();
   if (f.useJev !== false && needJev.length) {
     const config = await readConfig(ctx, companyId).catch(() => ({} as Record<string, unknown>));
-    const jev = await decisionConfig(new SecretResolver(ctx, companyId, config), config);
+    const jev = await decisionConfig(new SecretResolver(ctx, companyId, config), config, decisionSpend(ctx, companyId, DECISIONS_GEMINI_CAPS));
     if (jev) {
       const batch = needJev.slice(0, MAX_JEV_LINES);
       const results = await decideMany(batch, 5, (line) => {

@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 import { describe, expect, it, vi } from "vitest";
 import type { PluginContext } from "@paperclipai/plugin-sdk";
 import { decisionsMigration } from "@partnersinbiz/pib-plugin-kit";
+import { memorySpendState } from "@partnersinbiz/pib-plugin-kit/decisions-testing";
 import { NAMESPACE } from "../src/namespace.js";
 import { createEnv, type Actor } from "../src/service/common.js";
 import { addKeywords, discoverKeywordsTool } from "../src/service/data.js";
@@ -77,6 +78,7 @@ function host(options: { jev?: boolean; answers?: Answers; suggestions?: string[
     config: { get: vi.fn(async () => (options.jev === false ? { timezone: "Africa/Johannesburg" } : { timezone: "Africa/Johannesburg", jev: { apiKey: "test-key" } })) },
     secrets: { resolve: vi.fn(async () => "unused") },
     companies: { get: vi.fn(async () => ({ id: "co-1", issuePrefix: "PIB" })) },
+    state: memorySpendState().state,
     logger: { info: vi.fn(), error: vi.fn(), warn: vi.fn() },
     skills: { managed: { reconcile: vi.fn(), reset: vi.fn() } },
   } as unknown as PluginContext;

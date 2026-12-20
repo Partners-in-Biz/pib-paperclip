@@ -7,7 +7,8 @@
  * null and the CRM falls back to its rules.
  */
 import type { PluginContext } from "@paperclipai/plugin-sdk";
-import { decide, decisionConfig, isYes, readConfig, SecretResolver, type DecisionClientConfig, type JevAnswer, type JevQuestions } from "@partnersinbiz/pib-plugin-kit";
+import { decide, decisionConfig, decisionSpend, isYes, readConfig, SecretResolver, type DecisionClientConfig, type JevAnswer, type JevQuestions } from "@partnersinbiz/pib-plugin-kit";
+import { DECISIONS_GEMINI_CAPS } from "./decisions-caps.js";
 import type { LeadDimension } from "./lead-levels.js";
 
 const CACHE_MS = 5 * 60_000;
@@ -23,7 +24,7 @@ export async function jevConfigFor(ctx: PluginContext, companyId: string): Promi
   let value: DecisionClientConfig | null = null;
   try {
     const config = await readConfig(ctx, companyId);
-    value = await decisionConfig(new SecretResolver(ctx, companyId, config), config);
+    value = await decisionConfig(new SecretResolver(ctx, companyId, config), config, decisionSpend(ctx, companyId, DECISIONS_GEMINI_CAPS));
   } catch (error) {
     ctx.logger.info("Jev settings could not be read; using CRM rules", { companyId, error: error instanceof Error ? error.message : String(error) });
   }

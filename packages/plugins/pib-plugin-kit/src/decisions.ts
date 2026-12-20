@@ -13,9 +13,9 @@
  * - Act only above a threshold that rises with the stakes (`shouldAct`).
  * - Log every decision so people can correct it; corrections become labelled data.
  * - With no API key configured, `decide` returns null and callers fall back.
- * - Spend cap (PAR-17829 T2a): with `config.spend`, every attempt reserves its worst case in the plugin's own state
- *   before the fetch and settles or releases after it. A refused reserve throws `JevError` with code
- *   `gemini_budget` and makes no fetch. Without `spend` the call is not counted (T2b makes `spend` required).
+ * - Spend cap (PAR-17829 T2a/T2b): `config.spend` is required. Every attempt reserves its worst case in the plugin's own
+ *   state before the fetch and settles or releases after it. A refused reserve throws `JevError` with code
+ *   `gemini_budget` and makes no fetch, and logs one warn line per UTC day per plugin (`spend.logger`).
  *
  * API: POST https://generativelanguage.googleapis.com/v1beta/decisions
  */
@@ -85,6 +85,33 @@ export interface DecisionSpendConfig {
   companyId: string;
   caps: GeminiSpendCaps;
   namespace: string;
+  /** Gets one warn line per UTC day when a reserve is refused (`gemini_budget`). */
+  logger?: Pick<PluginContext["logger"], "warn">;
+}
+
+/** Spend config for one plugin's Decisions calls: the plugin's own state, the shared namespace, and its logger. */
+export function decisionSpend(ctx: Pick<PluginContext, "state" | "logger">, companyId: string, caps: GeminiSpendCaps): DecisionSpendConfig {
+  return { state: ctx, companyId, caps, namespace: GEMINI_DECISIONS_SPEND_NAMESPACE, logger: ctx.logger };
+}
+
+const budgetWarnedOn = new Map<string, string>();
+
+/** One warn line per UTC day per namespace (each plugin runs in its own worker, so this is per plugin). */
+function warnBudgetRefused(spend: DecisionSpendConfig, reason: string, now: Date): void {
+  if (!spend.logger) return;
+  const day = now.toISOString().slice(0, 10);
+  if (budgetWarnedOn.get(spend.namespace) === day) return;
+  budgetWarnedOn.set(spend.namespace, day);
+  try {
+    spend.logger.warn("Gemini Decisions budget refused a call; no request was sent", { reason, namespace: spend.namespace, day });
+  } catch {
+    // Logging never breaks the caller.
+  }
+}
+
+/** Test hook: forget which days were already warned. */
+export function resetDecisionBudgetWarnings(): void {
+  budgetWarnedOn.clear();
 }
 
 export interface DecisionClientConfig {
@@ -92,8 +119,8 @@ export interface DecisionClientConfig {
   model?: string;
   endpoint?: string;
   timeoutMs?: number;
-  /** Optional in T2a (no spend = not counted); T2b wires every call site and makes it required. */
-  spend?: DecisionSpendConfig;
+  /** Required (T2b): every Decisions call is capped. */
+  spend: DecisionSpendConfig;
 }
 
 export type JevErrorCode = "gemini_budget";
@@ -233,19 +260,23 @@ export async function jevEvaluate(
   const normalizedQuestions = normalizeQuestions(questions);
   const body = JSON.stringify({ model, input, questions: normalizedQuestions });
   const spend = config.spend;
-  const reserveAmount = spend ? geminiReserveMicroUsd(GEMINI_DECISION_RATES, estimateDecisionInputTokens(input, normalizedQuestions), 0) : 0;
+  const reserveAmount = geminiReserveMicroUsd(GEMINI_DECISION_RATES, estimateDecisionInputTokens(input, normalizedQuestions), 0);
   const nowOf = options.now ?? (() => new Date());
   let lastError: JevError | null = null;
   for (let attempt = 0; attempt <= maxRetries; attempt += 1) {
     // One reservation per attempt (rule PAR-3756: the counter holds every attempt for the life of the call).
     let reservation: GeminiReservation | null = null;
-    if (spend) {
-      const reserved = await reserveGeminiSpend(spend.state, { companyId: spend.companyId, amount: reserveAmount, caps: spend.caps, namespace: spend.namespace, now: nowOf() });
-      if (!reserved.ok) throw new JevError(budgetMessage(reserved.reason), null, false, "gemini_budget", reserved.reason);
+    {
+      const reserveNow = nowOf();
+      const reserved = await reserveGeminiSpend(spend.state, { companyId: spend.companyId, amount: reserveAmount, caps: spend.caps, namespace: spend.namespace, now: reserveNow });
+      if (!reserved.ok) {
+        warnBudgetRefused(spend, reserved.reason, reserveNow);
+        throw new JevError(budgetMessage(reserved.reason), null, false, "gemini_budget", reserved.reason);
+      }
       reservation = reserved.reservation;
     }
     const release = async () => {
-      if (spend && reservation) await releaseGeminiSpend(spend.state, reservation, { charged: "no" });
+      if (reservation) await releaseGeminiSpend(spend.state, reservation, { charged: "no" });
       reservation = null;
     };
     const controller = new AbortController();
@@ -264,7 +295,7 @@ export async function jevEvaluate(
           prompt_feedback?: { block_reason?: string };
           usage?: { input_tokens?: number; total_input_tokens?: number; output_tokens?: number };
         };
-        if (spend && reservation) {
+        if (reservation) {
           // A missing usage field keeps the reservation (settle `no_usage`).
           const inputTokens = raw.usage?.total_input_tokens ?? raw.usage?.input_tokens;
           const cost =
@@ -291,7 +322,7 @@ export async function jevEvaluate(
       const retryable = res.status === 429 || res.status === 529 || res.status >= 500;
       // Not billed: 429/529 and every 4xx. A 5xx keeps the reservation (`charged: "maybe"`).
       if (res.status < 500 || res.status === 529) await release();
-      if (res.status === 402 && spend) {
+      if (res.status === 402) {
         // Balance used up: the rest of this UTC day refuses without calling Google. The month is untouched.
         await exhaustGeminiSpendDay(spend.state, { dayCapMicroUsd: spend.caps.dayCapMicroUsd, namespace: spend.namespace, now: nowOf() });
       }
@@ -371,18 +402,18 @@ export function jevConfigSchema() {
 
 /**
  * Resolves the Gemini Decisions settings for a company, or null when no key is set or it is switched off. `spend`
- * caps every call made with the result (optional in T2a; T2b makes it required).
+ * caps every call made with the result (required since T2b: a call site that passes none does not compile).
  */
 export async function decisionConfig(
   resolver: SecretResolver,
   config: Record<string, unknown> | null | undefined,
-  spend?: DecisionSpendConfig,
+  spend: DecisionSpendConfig,
 ): Promise<DecisionClientConfig | null> {
   const jev = (config?.jev ?? null) as { enabled?: boolean; model?: string } | null;
   if (jev?.enabled === false) return null;
   const apiKey = (await resolver.get("jev.apiKey")) ?? (await resolver.get("gemini.apiKey"));
   if (!apiKey) return null;
-  return { apiKey, model: resolveDecisionModel(jev?.model), ...(spend ? { spend } : {}) };
+  return { apiKey, model: resolveDecisionModel(jev?.model), spend };
 }
 
 export function decisionsMigration(ns: string): string {

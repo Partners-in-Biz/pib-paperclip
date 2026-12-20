@@ -22,6 +22,7 @@ import {
   correctDecision,
   decideBatch,
   decisionConfig,
+  decisionSpend,
   isYes,
   SecretResolver,
   shouldAct,
@@ -33,6 +34,7 @@ import {
   type JevQuestions,
 } from "@partnersinbiz/pib-plugin-kit";
 import { clientPrefix } from "./clients.js";
+import { DECISIONS_GEMINI_CAPS } from "./decisions-caps.js";
 import type { SocialConfig } from "./config.js";
 import {
   getAccount,
@@ -270,7 +272,7 @@ export function jevKeySet(raw: Record<string, unknown>): boolean {
 
 export async function jevConfigFor(ctx: PluginContext, config: Pick<SocialConfig, "companyId" | "raw">): Promise<DecisionClientConfig | null> {
   try {
-    return await decisionConfig(new SecretResolver(ctx, config.companyId, config.raw), config.raw);
+    return await decisionConfig(new SecretResolver(ctx, config.companyId, config.raw), config.raw, decisionSpend(ctx, config.companyId, DECISIONS_GEMINI_CAPS));
   } catch (error) {
     ctx.logger.info("Jev settings could not be read", { companyId: config.companyId, error: error instanceof Error ? error.message : String(error) });
     return null;

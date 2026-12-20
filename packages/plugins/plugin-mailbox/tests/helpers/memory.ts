@@ -1082,7 +1082,7 @@ export function fakeHost(config: Record<string, unknown> = {}): FakeHost {
       get: async (key: { namespace?: string }) => {
         const stored = state.get(JSON.stringify(key));
         if (stored !== undefined) return stored;
-        return key.namespace === "mailbox-unsubscribe" ? null : "/_plugins/11111111-2222-3333-4444-555555555555/ui/";
+        return key.namespace === "mailbox-unsubscribe" || key.namespace === "gemini-decisions-spend" ? null : "/_plugins/11111111-2222-3333-4444-555555555555/ui/";
       },
       set: async (key: { namespace?: string }, value: unknown) => void state.set(JSON.stringify(key), JSON.parse(JSON.stringify(value))),
     },

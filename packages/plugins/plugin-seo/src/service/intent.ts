@@ -5,7 +5,8 @@
  * site name. Keywords go to Jev many to a request (kit `decideBatch`: the site name is sent once, a request holds up to 25
  * keywords) and every answer is logged in the plugin's `decisions` table.
  */
-import { decideBatch, decisionConfig, shouldAct, type JevQuestions } from "@partnersinbiz/pib-plugin-kit";
+import { DECISIONS_GEMINI_CAPS } from "../decisions-caps.js";
+import { decideBatch, decisionConfig, decisionSpend, shouldAct, type JevQuestions } from "@partnersinbiz/pib-plugin-kit";
 import { NAMESPACE } from "../namespace.js";
 import type { Intent } from "../integrations/autocomplete.js";
 import { loadSeoConfig } from "../config.js";
@@ -54,7 +55,7 @@ export async function classifyIntents(
   let config = null;
   try {
     const loaded = await loadSeoConfig(env.ctx, companyId);
-    config = await decisionConfig(loaded.secrets, loaded.raw);
+    config = await decisionConfig(loaded.secrets, loaded.raw, decisionSpend(env.ctx, companyId, DECISIONS_GEMINI_CAPS));
   } catch (error) {
     env.ctx.logger.info("Jev settings could not be read; using the intent rules", { companyId, error: error instanceof Error ? error.message : String(error) });
   }

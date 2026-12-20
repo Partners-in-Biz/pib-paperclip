@@ -117,7 +117,8 @@ export interface ExpenseDecision {
 /** Minimal state for Jev: named fields only (no file, exact amount bucketed). */
 export function expenseState(input: { vendor?: string | null; description: string; amountMinor: number; currency: string; vatMinor?: number | null; senderVatRegistered: boolean }) {
   return {
-    vendor: input.vendor ?? null,
+    // Clipped like the receipt reader clips it: a caller-supplied vendor is otherwise unbounded.
+    vendor: input.vendor == null ? null : input.vendor.slice(0, 200),
     description: input.description.slice(0, 200),
     amount: amountBucket(input.amountMinor),
     currency: input.currency,

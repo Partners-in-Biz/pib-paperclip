@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import type { PluginContext } from "@paperclipai/plugin-sdk";
+import { memorySpendState } from "@partnersinbiz/pib-plugin-kit/decisions-testing";
 import { qaStudioAsset } from "../src/qa.js";
 import type { PrivateBucket } from "../src/storage.js";
 
@@ -16,6 +17,7 @@ function fakeStudioCtx(asset: Record<string, unknown>, prompt: string | null = n
       }),
     },
     projects: { get: vi.fn(async () => null) },
+    state: memorySpendState().state,
     logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
   } as unknown as PluginContext;
 }
