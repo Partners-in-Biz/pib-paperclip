@@ -122,12 +122,12 @@ const plugin = definePlugin({
     });
     guard = g;
     const limitTool = async (name: string, params: unknown, run: ToolRunContext, check: AccessCheck) => {
-      const own = ownCompaniesOf(check);
+      const own = ownCompaniesOf(check, { ownWork: true });
       return own ? limitToOwnClients(e, run.companyId, own, `tool:${name}`, asParams(params)) : { params };
     };
-    registerSeoTools(ctx, g, SEO_TOOLS, (name, params, run, check) => runTool(e, name, params, run, ownCompaniesOf(check)), limitTool);
+    registerSeoTools(ctx, g, SEO_TOOLS, (name, params, run, check) => runTool(e, name, params, run, ownCompaniesOf(check, { ownWork: true })), limitTool);
     registerActions(e, g);
-    for (const routeKey of API_ROUTE_KEYS) g.apiRoute(routeKey, (input, check) => handleApiRoute(e, input, ownCompaniesOf(check)));
+    for (const routeKey of API_ROUTE_KEYS) g.apiRoute(routeKey, (input, check) => handleApiRoute(e, input, ownCompaniesOf(check, { ownWork: true })));
     ctx.jobs.register(DAILY_JOB_KEY, async (job) => {
       // Recorded for the Cockpit's job health (kit jobHealth).
       const result = await trackJob(ctx, DAILY_JOB_KEY, () => runDailyJob(e, { force: job.trigger === "manual" }));
@@ -328,6 +328,7 @@ async function toolActor(ctx: PluginContext, run: ToolRunContext): Promise<Actor
 
 /** `own`: the companies a limited person's call is limited to (stage B2-4), null for no limit. */
 async function runTool(e: Env, name: string, params: unknown, run: ToolRunContext, own: ReadonlySet<string> | null = null): Promise<ToolResult> {
+  let after: ((result: unknown) => unknown) | undefined;
   try {
     // Switched off in Setup: agents (and the SEO routines) get a clear refusal.
     if (!(await seoOn(e, run.companyId))) return toolFail(MODULE_OFF_MESSAGE);
@@ -338,11 +339,13 @@ async function runTool(e: Env, name: string, params: unknown, run: ToolRunContex
       const limited = await limitToOwnClients(e, run.companyId, own, `tool:${name}`, asParams(params));
       if ("refused" in limited) return toolFail(`Access refused: ${limited.refused}.`);
       params = limited.params;
+      after = limited.after;
     }
     // A paused or archived sprint goes fully still: an agent's call that would do work on it is refused (PAR-15785).
     const held = await heldSprintRefusal(e, run.companyId, name, asParams(params));
     if (held) return toolFail(held);
-    const data = await dispatch(e, run.companyId, await toolActor(e.ctx, run), name, params);
+    const raw = await dispatch(e, run.companyId, await toolActor(e.ctx, run), name, params);
+    const data = after ? after(raw) : raw;
     // MCP clients need structuredContent to be an object: never return null, arrays or bare values.
     return toolOk(toolSummary(name, data), data);
   } catch (error) {
@@ -376,7 +379,7 @@ function registerActions(e: Env, guard: AccessGuard) {
       const companyId = actionCompany(context);
       // Not awaited (PAR-11023); `soon` adds the 5-minute pause after a failed sync.
       void e.skills.soon(companyId);
-      const own = ownCompaniesOf(check);
+      const own = ownCompaniesOf(check, { ownWork: true });
       if (!own) return fn(companyId, actionActor(context), asParams(params));
       // A limited person (stage B2-4): his own companies' sprints only (`own-scope.ts`).
       const limited = await limitToOwnClients(e, companyId, own, key, asParams(params));
