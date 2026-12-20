@@ -14,7 +14,15 @@ function fakeCtx() {
   };
 }
 
-const config = { apiKey: "k", model: "gemini-decision-1", endpoint: "https://decisions.test/v1beta/decisions" };
+/** Test spend config: a no-op state and caps far above any test call (PAR-17829 T2b made `spend` required). */
+const TEST_SPEND = {
+  state: { state: { get: async () => null, set: async () => undefined, delete: async () => undefined } } as never,
+  companyId: "co-1",
+  caps: { monthCapMicroUsd: 1e12, dayCapMicroUsd: 1e12, companyShare: 1 },
+  namespace: "gemini-decisions-spend",
+};
+
+const config = { apiKey: "k", spend: TEST_SPEND, model: "gemini-decision-1", endpoint: "https://decisions.test/v1beta/decisions" };
 const questions: JevQuestions = { intent: { type: "choice", instructions: "Which bucket?", criteria: { a: "A", b: "B" } } };
 
 function jevFetch(handler: (body: { input: any; questions: Record<string, any> }) => Record<string, unknown> | "fail") {

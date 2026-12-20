@@ -10,6 +10,7 @@ import {
   DECISION_PRESETS,
   decisionMediaPart,
   isDecisionPresetName,
+  decisionSpend,
   jevEvaluate,
   scopeOfRow,
   summarizeQaAnswers,
@@ -21,6 +22,7 @@ import {
   type QaSummary,
 } from "@partnersinbiz/pib-plugin-kit";
 import { getAssetRow, type AssetRow } from "./assets.js";
+import { DECISIONS_GEMINI_CAPS } from "./decisions-caps.js";
 import { StudioConfig } from "./config.js";
 import { num, table } from "./db.js";
 import { StudioError } from "./errors.js";
@@ -174,7 +176,7 @@ export async function qaStudioAsset(
     ? [{ type: "text", text: briefText }, mediaPart]
     : [mediaPart];
 
-  const response = await jevEvaluate({ apiKey, timeoutMs: QA_TIMEOUT_MS }, input, questions, {
+  const response = await jevEvaluate({ apiKey, timeoutMs: QA_TIMEOUT_MS, spend: decisionSpend(ctx, companyId, DECISIONS_GEMINI_CAPS) }, input, questions, {
     fetchImpl: deps.fetchImpl,
     maxRetries: 2,
   });

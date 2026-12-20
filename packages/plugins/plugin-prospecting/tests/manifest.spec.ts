@@ -23,7 +23,7 @@ describe("Prospecting manifest 0.11.0", () => {
   it("is the kit's PIB_PLUGINS.prospecting, a guarded plugin, at one version everywhere", () => {
     expect(PLUGIN_ID).toBe(PIB_PLUGINS.prospecting);
     expect(isGuardedPlugin(PLUGIN_ID)).toBe(true);
-    expect([manifest.version, PLUGIN_VERSION, pkg.version]).toEqual(["0.11.0", "0.11.0", "0.11.0"]);
+    expect([manifest.version, PLUGIN_VERSION, pkg.version]).toEqual(["0.11.1", "0.11.1", "0.11.1"]);
   });
 
   it("declares exactly the wave 1 capabilities: outbound HTTP and secrets only for the scorer; no webhooks, routes, mail or CRM writes", () => {

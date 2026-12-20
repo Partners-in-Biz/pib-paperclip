@@ -3,7 +3,8 @@
  * sent. Without a key `decide` returns null and a person decides.
  */
 import type { PluginContext } from "@paperclipai/plugin-sdk";
-import { decisionConfig, readConfig, SecretResolver, type DecisionClientConfig, type JevQuestions } from "@partnersinbiz/pib-plugin-kit";
+import { decisionConfig, decisionSpend, readConfig, SecretResolver, type DecisionClientConfig, type JevQuestions } from "@partnersinbiz/pib-plugin-kit";
+import { DECISIONS_GEMINI_CAPS } from "./decisions-caps.js";
 
 const CACHE_MS = 5 * 60_000;
 const cache = new Map<string, { at: number; value: DecisionClientConfig | null }>();
@@ -15,7 +16,7 @@ export async function jevConfigFor(ctx: PluginContext, companyId: string): Promi
   let value: DecisionClientConfig | null = null;
   try {
     const config = await readConfig(ctx, companyId);
-    value = await decisionConfig(new SecretResolver(ctx, companyId, config), config);
+    value = await decisionConfig(new SecretResolver(ctx, companyId, config), config, decisionSpend(ctx, companyId, DECISIONS_GEMINI_CAPS));
   } catch (error) {
     ctx.logger.info("Jev settings could not be read; replies go to a person", { companyId, error: error instanceof Error ? error.message : String(error) });
   }

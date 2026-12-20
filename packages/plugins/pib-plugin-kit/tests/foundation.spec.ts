@@ -114,7 +114,7 @@ describe("decisions", () => {
       if (n === 1) return new Response("slow down", { status: 429, headers: { "retry-after": "0" } });
       return new Response(JSON.stringify(okResponse), { status: 200 });
     }) as unknown as typeof fetch;
-    const res = await jevEvaluate({ apiKey: "k", model: "jev-1.13.0" }, { text: "Help" }, questions, { fetchImpl });
+    const res = await jevEvaluate({ apiKey: "k", spend: TEST_SPEND, model: "jev-1.13.0" }, { text: "Help" }, questions, { fetchImpl });
     expect(res.answers.team).toMatchObject({ choice: "billing" });
     expect(res.model).toBe("gemini-decision-1");
     expect(res.usage?.input_tokens).toBe(120);
@@ -127,7 +127,7 @@ describe("decisions", () => {
 
   it("does not retry client errors", async () => {
     const fetchImpl = vi.fn(async () => new Response("bad", { status: 400 })) as unknown as typeof fetch;
-    await expect(jevEvaluate({ apiKey: "k" }, "x", questions, { fetchImpl })).rejects.toThrow("400");
+    await expect(jevEvaluate({ apiKey: "k", spend: TEST_SPEND }, "x", questions, { fetchImpl })).rejects.toThrow("400");
     expect(fetchImpl).toHaveBeenCalledTimes(1);
   });
 
@@ -144,13 +144,13 @@ describe("decisions", () => {
   it("logs answers, and returns null without a key or on failure", async () => {
     const { ctx, decisions } = memoryCtx();
     const fetchImpl = (async () => new Response(JSON.stringify(okResponse), { status: 200 })) as unknown as typeof fetch;
-    const result = await decide(ctx, "co", { config: { apiKey: "k" }, purpose: "mail.triage", subject: { kind: "message", id: "m1" }, state: "x", questions, acting: ["team"], fetchImpl });
+    const result = await decide(ctx, "co", { config: { apiKey: "k", spend: TEST_SPEND }, purpose: "mail.triage", subject: { kind: "message", id: "m1" }, state: "x", questions, acting: ["team"], fetchImpl });
     expect(result?.answers.urgent).toMatchObject({ noul: 0.95 });
     expect(decisions.map((d) => d.question)).toEqual(["urgent", "team"]);
     expect(decisions.find((d) => d.question === "team")!.acted).toBe(true);
     expect(await decide(ctx, "co", { config: null, purpose: "p", subject: { kind: "k", id: "1" }, state: "x", questions })).toBeNull();
     const failing = (async () => new Response("no", { status: 401 })) as unknown as typeof fetch;
-    expect(await decide(ctx, "co", { config: { apiKey: "k" }, purpose: "p", subject: { kind: "k", id: "1" }, state: "x", questions, fetchImpl: failing })).toBeNull();
+    expect(await decide(ctx, "co", { config: { apiKey: "k", spend: TEST_SPEND }, purpose: "p", subject: { kind: "k", id: "1" }, state: "x", questions, fetchImpl: failing })).toBeNull();
   });
 
   it("normalizes noul criteria to true_description/false_description and passes multimodal input arrays intact", async () => {
@@ -166,7 +166,7 @@ describe("decisions", () => {
       decisionMediaPart({ mimeType: "application/pdf", uri: "https://example.com/doc.pdf" }),
     ];
     await jevEvaluate(
-      { apiKey: "k" },
+      { apiKey: "k", spend: TEST_SPEND },
       parts,
       { visual_artifacts: { type: "noul", instructions: "Any defects?", criteria: { true: "Warped", false: "Clean" } } },
       { fetchImpl },
@@ -289,6 +289,14 @@ describe("pdf", () => {
 });
 
 import { moduleOfPlugin, setupProgress, settingsItem, isModuleEnabled } from "../src/setup.js";
+
+/** Test spend config: a no-op state and caps far above any test call (PAR-17829 T2b made `spend` required). */
+const TEST_SPEND = {
+  state: { state: { get: async () => null, set: async () => undefined, delete: async () => undefined } } as never,
+  companyId: "co-1",
+  caps: { monthCapMicroUsd: 1e12, dayCapMicroUsd: 1e12, companyShare: 1 },
+  namespace: "gemini-decisions-spend",
+};
 describe("setup", () => {
   it("maps plugins to modules and counts progress", async () => {
     expect(moduleOfPlugin("partnersinbiz.seo")).toBe("seo");

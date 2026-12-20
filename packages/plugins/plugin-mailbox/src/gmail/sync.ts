@@ -15,6 +15,7 @@ import {
   configSaved,
   createWorkIssue,
   decisionConfig,
+  decisionSpend,
   enqueue,
   HANDOFF_EVENTS,
   isModuleEnabled,
@@ -28,6 +29,7 @@ import {
   type ClientScope,
   type MailReceived,
 } from "@partnersinbiz/pib-plugin-kit";
+import { DECISIONS_GEMINI_CAPS } from "../decisions-caps.js";
 import { loadMailboxConfig, type LoadedConfig } from "../config.js";
 import { GmailUnavailable } from "../domain.js";
 import { PLUGIN_ID } from "../namespace.js";
@@ -810,7 +812,7 @@ export async function runSyncJob(env: Env): Promise<{ accounts: number; synced: 
 export async function triageRunFor(env: Env, loaded: LoadedConfig, limits: { maxNew?: number; triageLimit?: number } = {}): Promise<SyncRun> {
   let jev = null;
   try {
-    jev = await decisionConfig(loaded.secrets, loaded.raw);
+    jev = await decisionConfig(loaded.secrets, loaded.raw, decisionSpend(env.ctx, loaded.companyId, DECISIONS_GEMINI_CAPS));
   } catch (error) {
     env.ctx.logger.info("Jev settings unavailable; using rules", { companyId: loaded.companyId, error: errorMessage(error) });
   }

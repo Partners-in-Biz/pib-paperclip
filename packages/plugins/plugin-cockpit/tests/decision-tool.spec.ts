@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { PluginContext, ToolRunContext } from "@paperclipai/plugin-sdk";
+import { memorySpendState } from "@partnersinbiz/pib-plugin-kit/decisions-testing";
 import { runDecideTool } from "../src/decision-tool.js";
 import type { Env } from "../src/env.js";
 import { clearMemoryJevCache } from "../src/memory/jev.js";
@@ -8,6 +9,7 @@ function makeEnv(config: Record<string, unknown>, fetchImpl?: typeof fetch): Env
   const ctx = {
     config: { get: vi.fn(async () => config) },
     secrets: { resolve: vi.fn(async (ref: string) => ref) },
+    state: memorySpendState().state,
     logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
   } as unknown as PluginContext;
   return {

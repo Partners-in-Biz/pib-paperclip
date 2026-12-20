@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.6.2
+
+- Gemini Decisions spend cap (PAR-17829 T2b, PAR-21287) on the bank-line categoriser (Jev) and the PDF pre-read reader settings: USD 0.50 a UTC month and USD 0.05 a UTC day, kit counter `gemini-decisions-spend` in the plugin's own state, instance-wide. Every attempt reserves its worst case before the request and settles from `usage` after it. Over the cap there is no request, the caller keeps its existing fallback, and one warn line a UTC day says the cap refused a call. Caps only go down or are added; nothing here adds spend.
+
 ## 0.6.0
 
 - PDF pre-read (PAR-16199, T3a + T3b), per-company `pdfPreRead`, default off. One additive migration (`pdf_reads`). Rollback: switch `pdfPreRead` off.
