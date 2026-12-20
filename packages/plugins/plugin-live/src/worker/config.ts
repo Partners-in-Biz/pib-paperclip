@@ -1,0 +1,128 @@
+/**
+ * The company config the worker reads (plan PAR-21208 rev 5, Approach 4): the projects with `live` enabled and,
+ * per project, the preview profile. Owner-set in the plugin's company settings, never in the repo.
+ *
+ * The gateway validates the profile again (`services/pib-live-gateway/src/lifecycle/profile.mjs`); this parser
+ * refuses early with a plain message so the task card can say why nothing started.
+ */
+import type { PluginContext } from "@paperclipai/plugin-sdk";
+
+export interface LiveProfile {
+  name: string;
+  /** argv, no shell; "$PORT" is replaced by the gateway. */
+  command: string[];
+  /** Relative to the task's execution workspace, e.g. "ui". Empty: the workspace root. */
+  workdir: string;
+  env: Record<string, string>;
+  nodeEnv?: "development" | "production" | "test";
+}
+
+export interface LiveProjectConfig {
+  projectId: string;
+  profile: LiveProfile;
+}
+
+export interface LiveConfig {
+  projects: LiveProjectConfig[];
+  /** The raw `signingKey` value (a secret ref object); resolved only when a token is minted. */
+  signingKey: unknown;
+}
+
+const NAME_RE = /^[A-Za-z0-9._-]{1,64}$/;
+const ENV_NAME_RE = /^[A-Z_][A-Z0-9_]{0,63}$/;
+const NODE_ENVS = new Set(["development", "production", "test"]);
+
+export class LiveConfigError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "LiveConfigError";
+  }
+}
+
+const isRecord = (v: unknown): v is Record<string, unknown> => Boolean(v) && typeof v === "object" && !Array.isArray(v);
+
+/** A relative path inside the workspace: no leading slash, no `..`, no backslash. */
+export function safeWorkdir(value: unknown): string {
+  if (value === undefined || value === null || value === "") return "";
+  if (typeof value !== "string" || value.length > 256) throw new LiveConfigError("workdir must be a short relative path.");
+  const parts = value.split("/").filter((p) => p !== "" && p !== ".");
+  if (value.startsWith("/") || value.includes("\\") || value.includes("\0") || parts.includes("..")) {
+    throw new LiveConfigError("workdir must stay inside the task's workspace (relative, no '..').");
+  }
+  return parts.join("/");
+}
+
+export function parseProfile(raw: unknown): LiveProfile {
+  if (!isRecord(raw)) throw new LiveConfigError("The project has no preview profile.");
+  if (raw.egress !== undefined && raw.egress !== null && !(Array.isArray(raw.egress) && raw.egress.length === 0) && raw.egress !== false) {
+    throw new LiveConfigError("This profile declares network egress. Previews have no outbound network in wave 1, so it cannot start.");
+  }
+  if (typeof raw.name !== "string" || !NAME_RE.test(raw.name)) throw new LiveConfigError("Profile name is missing or invalid.");
+  const command = raw.command;
+  if (!Array.isArray(command) || command.length < 1 || command.length > 64 || !command.every((a) => typeof a === "string" && a.length > 0 && a.length <= 1024)) {
+    throw new LiveConfigError("Profile command must be a list of 1-64 arguments (no shell).");
+  }
+  const env: Record<string, string> = {};
+  if (raw.env !== undefined) {
+    if (!isRecord(raw.env)) throw new LiveConfigError("Profile env must be NAME: value pairs.");
+    for (const [name, value] of Object.entries(raw.env)) {
+      if (!ENV_NAME_RE.test(name) || typeof value !== "string") throw new LiveConfigError(`Profile env "${name}" is invalid.`);
+      env[name] = value;
+    }
+  }
+  const profile: LiveProfile = { name: raw.name, command: [...command] as string[], workdir: safeWorkdir(raw.workdir), env };
+  if (raw.nodeEnv !== undefined) {
+    if (typeof raw.nodeEnv !== "string" || !NODE_ENVS.has(raw.nodeEnv)) throw new LiveConfigError("Profile nodeEnv is invalid.");
+    profile.nodeEnv = raw.nodeEnv as LiveProfile["nodeEnv"];
+  }
+  return profile;
+}
+
+/** Parses the saved config. A malformed project entry is skipped here and refused by `projectConfig`. */
+export function parseConfig(raw: Record<string, unknown>): LiveConfig {
+  const projects: LiveProjectConfig[] = [];
+  for (const entry of Array.isArray(raw.projects) ? raw.projects : []) {
+    if (!isRecord(entry) || typeof entry.projectId !== "string" || !entry.projectId.trim()) continue;
+    projects.push({ projectId: entry.projectId.trim(), profile: entry.profile as LiveProfile });
+  }
+  return { projects, signingKey: raw.signingKey };
+}
+
+export async function readLiveConfig(ctx: PluginContext, companyId: string): Promise<LiveConfig> {
+  const raw = await ctx.config.get(companyId);
+  return parseConfig(isRecord(raw) ? raw : {});
+}
+
+/** The project's entry with a validated profile, or null when `live` is not enabled for it. Throws on a bad profile. */
+export function projectConfig(config: LiveConfig, projectId: string | null | undefined): LiveProjectConfig | null {
+  if (!projectId) return null;
+  const entry = config.projects.find((p) => p.projectId === projectId);
+  if (!entry) return null;
+  return { projectId: entry.projectId, profile: parseProfile(entry.profile) };
+}
+
+/** JSON schema of the `projects` setting. */
+export const projectsConfigField = {
+  type: "array",
+  title: "Projects with Live Build View",
+  description: "Each project gets one preview profile. The preview starts when an agent run starts on a task in the project.",
+  items: {
+    type: "object",
+    required: ["projectId", "profile"],
+    properties: {
+      projectId: { type: "string", title: "Project id" },
+      profile: {
+        type: "object",
+        title: "Preview profile",
+        required: ["name", "command"],
+        properties: {
+          name: { type: "string", title: "Profile name", description: "For example storybook or static-fixture." },
+          command: { type: "array", title: "Start command", description: "Arguments, no shell. $PORT is replaced by the gateway.", items: { type: "string" } },
+          workdir: { type: "string", title: "Folder", description: "Relative to the task's workspace, for example ui. Empty: the workspace root." },
+          env: { type: "object", title: "Environment", description: "Only these variables (plus PATH, HOME, NODE_ENV, PORT) reach the preview. No credentials.", additionalProperties: { type: "string" } },
+          nodeEnv: { type: "string", enum: ["development", "production", "test"], title: "NODE_ENV" },
+        },
+      },
+    },
+  },
+};

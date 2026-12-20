@@ -25,6 +25,8 @@ const manifest: PaperclipPluginManifestV1 = {
     "issue.attachments.write",
     "issues.read",
     "secrets.read-ref",
+    // T6b: the task's execution workspace path, where the preview starts (agent.run.started).
+    "execution.workspaces.read",
     // Tools (live_note, live_pending_pins, live_ack_pin).
     "agent.tools.register",
     // Slots: the task card (taskDetailView) and the Stage page.
