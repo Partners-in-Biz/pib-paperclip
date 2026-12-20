@@ -227,6 +227,15 @@ describe("PAR-21585: finance_events core read (Cockpit only)", () => {
     const cockpitWithTable = { file: FINANCE_EVENTS_READER_FILES["partnersinbiz.cockpit"]!, source: `database: { coreReadTables: ["issues", "finance_events"] }` };
     expect(financeEventsOutsideCockpit([...manifests, probe, cockpitWithTable])).toEqual([`${probe.file}: declares finance_events`]);
   });
+
+  it.each([
+    ["json manifest", "plugin-json/manifest.json", `{ "database": { "coreReadTables": ["finance_events"] } }`, "declares finance_events"],
+    ["single quotes", "plugin-sq/src/manifest.ts", `database: { coreReadTables: ['issues', 'finance_events'] }`, "declares finance_events"],
+    ["a list held in a variable", "plugin-var/src/manifest.ts", `database: { coreReadTables: TABLES }`, "coreReadTables is not a literal list"],
+    ["a second plugin dir under examples", path.join("examples", "plugin-x", "src", "manifest.ts"), `coreReadTables: ["finance_events"]`, "declares finance_events"],
+  ])("guard: refuses a non-Cockpit manifest that uses %s", (_label, file, source, reason) => {
+    expect(financeEventsOutsideCockpit([{ file, source }])).toEqual([`${file}: ${reason}`]);
+  });
 });
 
 describe("plugin core-read manifest tests run under CI", () => {
