@@ -5,7 +5,7 @@
  * Secrets are secret-refs resolved per call with the kit `SecretResolver`.
  */
 import type { JsonSchema, PluginContext } from "@paperclipai/plugin-sdk";
-import { isSecretRef, jevConfigSchema, oauthCallbackUrl, readConfig, secretField, SecretResolver } from "@partnersinbiz/pib-plugin-kit";
+import { decisionsRollupSettingSchema, isSecretRef, jevConfigSchema, oauthCallbackUrl, readConfig, secretField, SecretResolver } from "@partnersinbiz/pib-plugin-kit";
 import { readSesTopicConfirmed } from "./esp/topic-state.js";
 import { mailboxPrefs } from "./preferences.js";
 import { DEFAULT_STEADY_CAP } from "./esp/warmup.js";
@@ -68,6 +68,7 @@ export const instanceConfigSchema: JsonSchema = {
       },
     },
     jev: jevConfigSchema() as unknown as JsonSchema,
+    decisionsRollupEnabled: decisionsRollupSettingSchema(),
     labelPrefix: {
       type: "string",
       title: "Gmail label prefix",

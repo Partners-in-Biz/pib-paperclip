@@ -64,6 +64,13 @@ Listens to `plugin.<sender>.mail.send.requested` for every kit `MAIL_SENDERS` pl
 - A retry first looks the message up by its Message-ID, so an attempt Gmail accepted is not sent twice.
 - Over the rate, Gmail down or the account needs reconnecting: nothing is stored and the sender's outbox retries. No connected account, a bad address, an expired attachment link or a message Gmail refuses: `failed` with `permanent: true`. The Sent tab retries by hand.
 
+## 0.19.0: Gemini Decisions spend in the finance ledger (PAR-21590, PAR-21483 T3a)
+
+- New nightly job `decisions-spend-rollup` (`15 1 * * *`): the Mailbox's Gemini Decisions spend counter for each company and UTC day goes to the finance ledger as one `inference_charge` per change (key `decisions:partnersinbiz.mailbox:<company>:<day>:<seq>`, biller google, `estimated`). The amount is an upper bound: a call Google reports no usage for counts at its worst case.
+- Days are reported after 01:00 UTC the next day, for the last 3 days; the first run per company backfills from the 1st of the previous month.
+- New capability `finance.events.create` (stop-first release). New setting `decisionsRollupEnabled` (default on): off stops it at once. No migration.
+- Rollback: switch the setting off, then revert. Rows already written stay and are correct receipts.
+
 ## 0.18.0: a Google OAuth client per mailbox (PAR-21281, PAR-20329 T1)
 
 - Migration 015: `accounts.oauth_client` (`internal`, `agent`, or NULL = the legacy shared client), `accounts.last_good_sync_at`, `oauth_sessions.oauth_client`, and `handed_to_gmail` added to the message status list. Additive only.

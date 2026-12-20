@@ -26,9 +26,9 @@ describe("manifest 0.6", () => {
   });
 
   it("is version 0.8.8 everywhere", () => {
-    expect(manifest.version).toBe("0.50.2");
-    expect(PLUGIN_VERSION).toBe("0.50.2");
-    expect(pkg.version).toBe("0.50.2");
+    expect(manifest.version).toBe("0.51.0");
+    expect(PLUGIN_VERSION).toBe("0.51.0");
+    expect(pkg.version).toBe("0.51.0");
   });
 
   it("declares the activity.log.write capability", () => {
@@ -42,6 +42,7 @@ describe("manifest 0.6", () => {
     ]);
     expect(manifest.capabilities).toEqual(expect.arrayContaining(["webhooks.receive", "http.outbound", "projects.read", "projects.managed"]));
     expect(manifest.jobs?.map((job) => [job.jobKey, job.schedule])).toEqual([
+      ["decisions-spend-rollup", "15 1 * * *"],
       ["open-due-steps", "*/5 * * * *"],
       ["redeliver-mail", "*/5 * * * *"],
       ["poll-messaging", "*/10 * * * *"],
@@ -228,5 +229,14 @@ describe("migrations", () => {
       "013_campaigns.sql": "26c2095386695151fa743255ed7938cb16135e70cf87da4e6cb7029d29648fbd",
     };
     for (const [name, hash] of Object.entries(applied)) expect(createHash("sha256").update(readFileSync(new URL(`../migrations/${name}`, import.meta.url))).digest("hex"), `${name} was edited after it was applied: add 015 instead`).toBe(hash);
+  });
+});
+
+describe("Decisions spend rollup (PAR-21590)", () => {
+  it("declares finance.events.create, the nightly job and the kill switch setting", () => {
+    expect(manifest.capabilities).toContain("finance.events.create");
+    expect(manifest.jobs).toContainEqual(expect.objectContaining({ jobKey: "decisions-spend-rollup", schedule: "15 1 * * *" }));
+    const props = (manifest.instanceConfigSchema as { properties: Record<string, { type?: string; default?: unknown }> }).properties;
+    expect(props.decisionsRollupEnabled).toMatchObject({ type: "boolean", default: true });
   });
 });
