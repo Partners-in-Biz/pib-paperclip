@@ -165,6 +165,7 @@ export async function setAccessSwitch(
   action: { companyId?: string | null; actor?: ActorInput },
   rawMode: unknown,
   confirmNoAccess?: unknown,
+  installedPlugins?: unknown,
 ): Promise<SetAccessModeResult> {
   const companyId = typeof action.companyId === "string" ? action.companyId.trim() : "";
   if (!companyId) return { ok: false, error: "A company is required" };
@@ -191,7 +192,7 @@ export async function setAccessSwitch(
     } else {
       if (!(await configSaved(ctx, companyId))) return { ok: false, error: SWITCH_REFUSALS.noSettings };
       if (mode === "enforce") {
-        const unconfirmed = await unconfirmedPlugins(ctx, companyId, current.rev);
+        const unconfirmed = await unconfirmedPlugins(ctx, companyId, current.rev, Array.isArray(installedPlugins) ? new Set(installedPlugins.filter((x): x is string => typeof x === "string")) : null);
         if (unconfirmed.length) return { ok: false, error: `${SWITCH_REFUSALS.unconfirmed}. Not confirmed: ${unconfirmed.join(", ")}`, unconfirmed };
         let noAccess: NoAccessPerson[];
         try {
