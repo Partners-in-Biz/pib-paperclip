@@ -11,8 +11,8 @@ const migrationsDir = new URL("../migrations/", import.meta.url);
 const files = readdirSync(migrationsDir).filter((f) => f.endsWith(".sql")).sort();
 
 describe("migrations", () => {
-  it("keeps 001–010 untouched and adds 011–014", () => {
-    expect(files).toEqual(["001_mailbox.sql", "002_mailbox.sql", "003_gmail.sql", "004_crm_projection.sql", "005_decisions_inbox.sql", "006_bounces.sql", "007_suppressions_outbox.sql", "008_wave3_delegations_senders_domains.sql", "009_esp_send_only_accounts.sql", "010_client_messages_holds_tracking.sql", "011_ses.sql", "012_client_mail_count_only.sql", "013_crm_company_billing.sql", "014_mailbox_visibility.sql"]);
+  it("keeps 001–014 untouched and adds 015", () => {
+    expect(files).toEqual(["001_mailbox.sql", "002_mailbox.sql", "003_gmail.sql", "004_crm_projection.sql", "005_decisions_inbox.sql", "006_bounces.sql", "007_suppressions_outbox.sql", "008_wave3_delegations_senders_domains.sql", "009_esp_send_only_accounts.sql", "010_client_messages_holds_tracking.sql", "011_ses.sql", "012_client_mail_count_only.sql", "013_crm_company_billing.sql", "014_mailbox_visibility.sql", "015_oauth_client.sql"]);
   });
 
   it("011 adds one partial unique index for SES accounts and nothing else", () => {
@@ -22,7 +22,7 @@ describe("migrations", () => {
     for (const line of sql.split("\n").filter((l) => l.trim().startsWith("--"))) expect(line).not.toMatch(/['"]/);
   });
 
-  it("never edits a migration that has been applied (001–010 are live): each file still has the hash it was applied with", () => {
+  it("never edits a migration that has been applied (001–014 are live): each file still has the hash it was applied with", () => {
     const applied: Record<string, string> = {
       "001_mailbox.sql": "13599162008f53d0fd835d2f442e852edf091087c9921afa19364af9482bc68d",
       "002_mailbox.sql": "a99a3f9dfdf1c82324cd55230651d9a4478f610caee5f73e3929dfe76a94b85c",
@@ -34,8 +34,29 @@ describe("migrations", () => {
       "008_wave3_delegations_senders_domains.sql": "6685350caecdf073aabb8e18ebed473d027dc399023e4d7aac6e6ff5cd93fb47",
       "009_esp_send_only_accounts.sql": "907033f1be0f8e28dd73f4b27f946156a8ca30b118568d54fc082125fb20e35a",
       "010_client_messages_holds_tracking.sql": "5297e3f905b9660846d01069c720a3265896fce9ee7163ad78bf167f5b97076d",
+      "011_ses.sql": "ab432f20d77d19f2f1298505afc9609b56803b920945d13f76914f84e6f7c20f",
+      "012_client_mail_count_only.sql": "783958c769e19cf1b7eb84686679f9d60e8e170b9fb3b3619b11179eb0a7b7a2",
+      "013_crm_company_billing.sql": "6a970e0ce06dc7440e8d4db97b232596431d3ea530e2a016e38a7b0f1748dc3b",
+      "014_mailbox_visibility.sql": "3d1cb4e2f405f2fdd65cffb9178dbd60e853a7d40715c7a3c5840fef55de1e5c",
     };
-    for (const [file, hash] of Object.entries(applied)) expect(createHash("sha256").update(readFileSync(new URL(file, migrationsDir))).digest("hex"), `${file} was edited after it was applied: add 012 instead`).toBe(hash);
+    for (const [file, hash] of Object.entries(applied)) expect(createHash("sha256").update(readFileSync(new URL(file, migrationsDir))).digest("hex"), `${file} was edited after it was applied: add a new migration instead`).toBe(hash);
+  });
+
+  it("015 adds the OAuth client and last good sync columns, and widens the message status list, and nothing that could lose data (PAR-20329)", () => {
+    const sql = readFileSync(new URL("015_oauth_client.sql", migrationsDir), "utf8");
+    const statements = splitSqlStatements(sql.split("\n").filter((l) => !l.trim().startsWith("--")).join("\n")).map((statement) => statement.trim().replace(/\s+/g, " "));
+    expect(statements).toEqual([
+      `ALTER TABLE ${NAMESPACE}.accounts ADD COLUMN oauth_client text, ADD COLUMN last_good_sync_at timestamptz, ADD CONSTRAINT accounts_oauth_client CHECK (oauth_client IN ('internal', 'agent'))`,
+      `ALTER TABLE ${NAMESPACE}.oauth_sessions ADD COLUMN oauth_client text, ADD CONSTRAINT oauth_sessions_oauth_client CHECK (oauth_client IN ('internal', 'agent'))`,
+      `ALTER TABLE ${NAMESPACE}.messages DROP CONSTRAINT messages_status`,
+      `ALTER TABLE ${NAMESPACE}.messages ADD CONSTRAINT messages_status CHECK (status IN ('synced', 'draft', 'queued', 'sent', 'handed_to_gmail'))`,
+    ]);
+    // 001 keeps its list; 015 replaces it by dropping and re-adding the constraint. No secret column, no data change.
+    expect(readFileSync(new URL("001_mailbox.sql", migrationsDir), "utf8")).toContain("CHECK (status IN ('synced', 'draft', 'queued', 'sent'))");
+    expect(sql).not.toMatch(/\b(delete|truncate|update|drop column|drop table)\b/i);
+    expect(sql).not.toMatch(/\bsecret\b|\btoken\b/i);
+    for (const statement of splitSqlStatements(sql)) validateMigrationStatement(statement, NAMESPACE);
+    for (const line of sql.split("\n").filter((l) => l.trim().startsWith("--"))) expect(line).not.toMatch(/['"]/);
   });
 
   it("010 adds the reputation clearance, the tracking flags, the audit table and the index of client messages, and nothing that could lose data", () => {
@@ -165,7 +186,7 @@ describe("runtime SQL passes the host guard", () => {
     await s.findAccountByAddress(c, "x@y.co");
     await s.defaultAccount(c);
     await s.insertAccount({ id: "a", companyId: c, provider: "gmail", address: "x@y.co", ownerUserId: null, isDefault: true });
-    await s.updateAccount(c, "a", { status: "connected", token_sealed: "v1.x", token_expires_at: new Date().toISOString(), sync_stats: { a: 1 }, is_default: false, key_version: 1 });
+    await s.updateAccount(c, "a", { status: "connected", token_sealed: "v1.x", token_expires_at: new Date().toISOString(), sync_stats: { a: 1 }, is_default: false, key_version: 1, oauth_client: "internal", last_good_sync_at: new Date().toISOString() });
     await s.updateAccount(c, "a", {});
     await s.markNeedsReconnect(c, "a", "boom");
     await s.setDefaultAccount(c, "a");
@@ -210,6 +231,7 @@ describe("runtime SQL passes the host guard", () => {
     await s.setThreadIssue("a", "t", "issue-1");
     await s.threadIssueId("a", "t");
     await s.insertOAuthSession({ state: "st", companyId: c, createdByUserId: "u", returnTo: "/x", ttlSeconds: 900 });
+    await s.insertOAuthSession({ state: "st2", companyId: c, createdByUserId: "u", returnTo: null, ttlSeconds: 900, oauthClient: "agent" });
     await s.getOAuthSession("st");
     await s.deleteOAuthSession("st");
     await s.crmContactsByEmail(c, "a@b.co");

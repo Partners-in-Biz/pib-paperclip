@@ -57,6 +57,10 @@ export interface AccountRow {
   from_name: string | null;
   /** Where replies go when a request names none: a send-only account has no inbox of its own. */
   reply_to: string | null;
+  /** The Google OAuth client the mailbox was connected with (migration 015): null is the legacy shared client. */
+  oauth_client?: "internal" | "agent" | null;
+  /** When the last complete sync finished (migration 015). */
+  last_good_sync_at?: string | null;
   created_at: string;
 }
 
@@ -372,6 +376,8 @@ export interface OAuthSessionRow {
   createdByUserId: string | null;
   returnTo: string | null;
   expired: boolean;
+  /** The client chosen for the address at connect (null: legacy, routing off). The callback uses the same one. */
+  oauthClient?: "internal" | "agent" | null;
 }
 
 export interface InboxFilter {

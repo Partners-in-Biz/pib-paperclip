@@ -6,7 +6,7 @@
 import { randomUUID } from "node:crypto";
 import type { PluginApiRequestInput, PluginApiResponse } from "@paperclipai/plugin-sdk";
 import { LOCAL_BOARD_USER_ID, pluginUiBase, requirePublicBaseUrl, roleOf, TokenKeyError } from "@partnersinbiz/pib-plugin-kit";
-import { gmailRedirectUri, loadMailboxConfig } from "../config.js";
+import { classifyAddress, gmailRedirectUri, loadMailboxConfig, oauthClientId, oauthRoutingEnabled, OAuthRoutingError, type LoadedConfig, type OAuthClientKind } from "../config.js";
 import { ensureDefaultDelegations } from "../delegations.js";
 import { MailboxError } from "../domain.js";
 import { buildGoogleAuthorizeUrl, exchangeGoogleCode, getProfile, GMAIL_MODIFY_SCOPE, GmailApiError } from "./api.js";
@@ -22,18 +22,59 @@ function safeReturnTo(value: unknown): string | null {
   return path.startsWith("/") && !path.startsWith("//") && path.length <= 500 ? path : null;
 }
 
+/**
+ * Which OAuth client connects this address. Routing off (no internal or agent client id saved): the legacy client (null), as
+ * before. Routing on: the address's domain picks internal or agent, and the internal domains must be readable and non-empty,
+ * else this throws (fail closed: nothing ever defaults to the agent client). A class whose own client is not saved yet keeps
+ * the legacy client, so the two clients can go live one at a time; its callback is then not domain-checked, as before.
+ */
+export function routeOAuthClient(loaded: LoadedConfig, address: string | null): OAuthClientKind | null {
+  if (!oauthRoutingEnabled(loaded.raw)) return null;
+  if (!address) throw new OAuthRoutingError("Type the Gmail address you will connect first: it decides which Google sign-in is used.");
+  const kind = classifyAddress(loaded.raw, address);
+  return oauthClientId(loaded.raw, kind) ? kind : null;
+}
+
+/** The connected Google account belongs to the class its client was chosen for, else the connect is refused. */
+export function assertOAuthClass(loaded: LoadedConfig, kind: OAuthClientKind, emailClaim: string | null, profileAddress: string): void {
+  if (!emailClaim) throw new OAuthRoutingError("Google did not return the signed-in email address. Connect again.");
+  if (emailClaim.toLowerCase() !== profileAddress.trim().toLowerCase()) throw new OAuthRoutingError("The Google sign-in and the Gmail account are different addresses. Connect again with one account.");
+  const actual = classifyAddress(loaded.raw, emailClaim);
+  if (actual !== kind) {
+    throw new OAuthRoutingError(
+      kind === "internal"
+        ? `${emailClaim} is not on one of the company's own domains, so it cannot use the internal Google sign-in. Start again and type that address.`
+        : `${emailClaim} is on one of the company's own domains, so it must use the internal Google sign-in. Start again and type that address.`,
+    );
+  }
+}
+
+function addressParam(params: Record<string, unknown>): string | null {
+  for (const value of [params.address, params.loginHint]) {
+    if (typeof value === "string" && value.includes("@")) return value.trim();
+  }
+  return null;
+}
+
 export async function connectStart(env: Env, companyId: string, userId: string | null, params: Record<string, unknown>) {
   if (!userId) throw new MailboxError("A person must connect Gmail from the Mailbox page");
   const loaded = await loadMailboxConfig(env.ctx, companyId);
   const base = requirePublicBaseUrl(loaded.config.publicBaseUrl);
   await keyringFor(loaded);
-  await googleClient(loaded);
+  const loginHint = addressParam(params);
+  let oauthClient: OAuthClientKind | null;
+  try {
+    oauthClient = routeOAuthClient(loaded, loginHint);
+  } catch (error) {
+    if (error instanceof OAuthRoutingError) throw new MailboxError(error.message);
+    throw error;
+  }
+  const client = await googleClient(loaded, oauthClient);
   const redirectUri = gmailRedirectUri(base, await pluginUiBase(env.ctx));
   const state = randomUUID();
-  await env.store.insertOAuthSession({ state, companyId, createdByUserId: userId, returnTo: safeReturnTo(params.returnTo), ttlSeconds: SESSION_TTL_SECONDS });
-  const loginHint = typeof params.loginHint === "string" && params.loginHint.includes("@") ? params.loginHint.trim() : null;
+  await env.store.insertOAuthSession({ state, companyId, createdByUserId: userId, returnTo: safeReturnTo(params.returnTo), ttlSeconds: SESSION_TTL_SECONDS, oauthClient });
   return {
-    authorizeUrl: buildGoogleAuthorizeUrl({ clientId: loaded.config.googleClientId, redirectUri, state, loginHint }),
+    authorizeUrl: buildGoogleAuthorizeUrl({ clientId: client.clientId, redirectUri, state, loginHint }),
     state,
     redirectUri,
     expiresInSeconds: SESSION_TTL_SECONDS,
@@ -63,9 +104,10 @@ export async function oauthComplete(env: Env, input: PluginApiRequestInput): Pro
   try {
     const loaded = await loadMailboxConfig(env.ctx, session.companyId);
     const base = requirePublicBaseUrl(loaded.config.publicBaseUrl);
-    const client = await googleClient(loaded);
+    const oauthClient = session.oauthClient ?? null;
+    const client = await googleClient(loaded, oauthClient);
     const keyring = await keyringFor(loaded);
-    const tokens = await exchangeGoogleCode(env.fetch, { ...client, redirectUri: gmailRedirectUri(base, await pluginUiBase(env.ctx)), code }, env.now());
+    const { email: emailClaim, ...tokens } = await exchangeGoogleCode(env.fetch, { ...client, redirectUri: gmailRedirectUri(base, await pluginUiBase(env.ctx)), code }, env.now());
     if (!tokens.refreshToken) {
       return apiError(400, "Google did not return a refresh token. Remove this app at myaccount.google.com/permissions for that Google account, then connect again.");
     }
@@ -75,6 +117,8 @@ export async function oauthComplete(env: Env, input: PluginApiRequestInput): Pro
     }
     const profile = await getProfile(env.fetch, tokens.accessToken);
     if (!profile.emailAddress) return apiError(400, "Gmail did not return the account address");
+    // Nothing is stored until the account is proven to belong to the client it signed in with.
+    if (oauthClient) assertOAuthClass(loaded, oauthClient, emailClaim, profile.emailAddress);
     const { sealed, version } = sealTokens(tokens, keyring);
     const userId = input.actor.userId ?? input.actor.actorId;
     const existing = await env.store.findAccountByAddress(session.companyId, profile.emailAddress);
@@ -114,6 +158,8 @@ export async function oauthComplete(env: Env, input: PluginApiRequestInput): Pro
       token_expires_at: new Date(tokens.expiresAt).toISOString(),
       scopes: tokens.scope,
       key_version: version,
+      // The refresh token only works with the client that issued it.
+      oauth_client: oauthClient,
       // Keep the cursor on a reconnect so nothing between is missed; a new account starts with a 7-day resync.
       history_id: existing?.history_id ?? null,
       last_error: null,
@@ -128,7 +174,7 @@ export async function oauthComplete(env: Env, input: PluginApiRequestInput): Pro
     return { status: 200, body: { redirectTo: session.returnTo ?? "/", address: profile.emailAddress, accountId } };
   } catch (error) {
     const message =
-      error instanceof MailboxError || error instanceof GmailApiError || error instanceof TokenKeyError ? error.message : `Connection failed: ${errorMessage(error)}`;
+      error instanceof MailboxError || error instanceof GmailApiError || error instanceof TokenKeyError || error instanceof OAuthRoutingError ? error.message : `Connection failed: ${errorMessage(error)}`;
     return apiError(400, message);
   }
 }

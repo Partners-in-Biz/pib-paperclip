@@ -170,6 +170,8 @@ export class MemoryStore implements GmailStore {
       client_ref: null,
       from_name: null,
       reply_to: null,
+      oauth_client: null,
+      last_good_sync_at: null,
       created_at: nowIso(),
       ...partial,
     };
@@ -532,8 +534,8 @@ export class MemoryStore implements GmailStore {
     return this.threadIssues.get(`${accountId}:${threadId}`) ?? null;
   }
 
-  async insertOAuthSession(row: { state: string; companyId: string; createdByUserId: string | null; returnTo: string | null; ttlSeconds: number }) {
-    this.sessions.set(row.state, { state: row.state, companyId: row.companyId, createdByUserId: row.createdByUserId, returnTo: row.returnTo, expired: false, expiresAt: Date.now() + row.ttlSeconds * 1000 });
+  async insertOAuthSession(row: { state: string; companyId: string; createdByUserId: string | null; returnTo: string | null; ttlSeconds: number; oauthClient?: "internal" | "agent" | null }) {
+    this.sessions.set(row.state, { state: row.state, companyId: row.companyId, createdByUserId: row.createdByUserId, returnTo: row.returnTo, expired: false, expiresAt: Date.now() + row.ttlSeconds * 1000, oauthClient: row.oauthClient ?? null });
   }
   async getOAuthSession(state: string) {
     const row = this.sessions.get(state);

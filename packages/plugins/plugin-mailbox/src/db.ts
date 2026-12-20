@@ -86,6 +86,8 @@ export type AccountPatch = Partial<{
   visibility: AccountRow["visibility"];
   shared_with_user_ids: string[];
   auto_tasks_mode: AccountRow["auto_tasks_mode"];
+  oauth_client: "internal" | "agent" | null;
+  last_good_sync_at: string | null;
 }>;
 
 /** What can change on a provider domain after it exists. */
@@ -240,7 +242,7 @@ export interface GmailStore {
   setThreadIssue(accountId: string, threadId: string, issueId: string): Promise<void>;
   threadIssueId(accountId: string, threadId: string): Promise<string | null>;
   // OAuth sessions
-  insertOAuthSession(row: { state: string; companyId: string; createdByUserId: string | null; returnTo: string | null; ttlSeconds: number }): Promise<void>;
+  insertOAuthSession(row: { state: string; companyId: string; createdByUserId: string | null; returnTo: string | null; ttlSeconds: number; oauthClient?: "internal" | "agent" | null }): Promise<void>;
   getOAuthSession(state: string): Promise<OAuthSessionRow | null>;
   deleteOAuthSession(state: string): Promise<void>;
   // delegations
@@ -356,7 +358,7 @@ export interface GmailStore {
 }
 
 const ACCOUNT_COLUMNS =
-  "id, company_id, provider, address, status, token_sealed, token_expires_at, scopes, history_id, last_sync_at, last_error, sync_stats, connected_by_user_id, connected_at, alert_issue_id, is_default, label_ids, owner_user_id, visibility, shared_with_user_ids, auto_tasks_mode, client_kind, client_ref, from_name, reply_to, created_at";
+  "id, company_id, provider, address, status, token_sealed, token_expires_at, scopes, history_id, last_sync_at, last_error, sync_stats, connected_by_user_id, connected_at, alert_issue_id, is_default, label_ids, owner_user_id, visibility, shared_with_user_ids, auto_tasks_mode, client_kind, client_ref, from_name, reply_to, oauth_client, last_good_sync_at, created_at";
 
 const MESSAGE_COLUMNS =
   "id, company_id, account_id, subject, body, direction, status, created_at, read_at, gmail_message_id, gmail_thread_id, rfc_message_id, in_reply_to, refs, from_addr, to_addrs, cc_addrs, bcc_addrs, snippet, labels, attachments, bulk, received_at, triage, triaged_at, category, urgency, needs_reply, phishing, client_kind, client_ref, reply_to, sent_context, send_key, draft, send_error, bounce, reply_to_addr, map_state, map_id";
@@ -393,6 +395,8 @@ const ACCOUNT_PATCH_CASTS: Record<keyof AccountPatch, string> = {
   visibility: "",
   shared_with_user_ids: "::jsonb",
   auto_tasks_mode: "",
+  oauth_client: "",
+  last_good_sync_at: "::timestamptz",
 };
 
 const textArray = (n: number) => `ARRAY(SELECT jsonb_array_elements_text($${n}::jsonb))`;
@@ -433,6 +437,8 @@ function normaliseAccount(row: AccountRow): AccountRow {
     client_ref: row.client_ref ?? null,
     from_name: row.from_name ?? null,
     reply_to: row.reply_to ?? null,
+    oauth_client: row.oauth_client === "internal" || row.oauth_client === "agent" ? row.oauth_client : null,
+    last_good_sync_at: iso(row.last_good_sync_at),
   };
 }
 
@@ -1180,21 +1186,22 @@ export class SqlStore implements GmailStore {
 
   // ── OAuth sessions ──────────────────────────────────────────────────────
 
-  async insertOAuthSession(row: { state: string; companyId: string; createdByUserId: string | null; returnTo: string | null; ttlSeconds: number }): Promise<void> {
+  async insertOAuthSession(row: { state: string; companyId: string; createdByUserId: string | null; returnTo: string | null; ttlSeconds: number; oauthClient?: "internal" | "agent" | null }): Promise<void> {
     await this.db.execute(
-      `INSERT INTO ${this.t("oauth_sessions")} (state, company_id, created_by_user_id, return_to, expires_at)
-       VALUES ($1, $2, $3, $4, now() + make_interval(secs => $5::int))`,
-      [row.state, row.companyId, row.createdByUserId, row.returnTo, row.ttlSeconds],
+      `INSERT INTO ${this.t("oauth_sessions")} (state, company_id, created_by_user_id, return_to, expires_at, oauth_client)
+       VALUES ($1, $2, $3, $4, now() + make_interval(secs => $5::int), $6)`,
+      [row.state, row.companyId, row.createdByUserId, row.returnTo, row.ttlSeconds, row.oauthClient ?? null],
     );
   }
 
   async getOAuthSession(state: string): Promise<OAuthSessionRow | null> {
-    const rows = await this.db.query<{ state: string; company_id: string; created_by_user_id: string | null; return_to: string | null; expired: boolean }>(
-      `SELECT state, company_id, created_by_user_id, return_to, expires_at < now() AS expired FROM ${this.t("oauth_sessions")} WHERE state = $1`,
+    const rows = await this.db.query<{ state: string; company_id: string; created_by_user_id: string | null; return_to: string | null; expired: boolean; oauth_client: string | null }>(
+      `SELECT state, company_id, created_by_user_id, return_to, expires_at < now() AS expired, oauth_client FROM ${this.t("oauth_sessions")} WHERE state = $1`,
       [state],
     );
     const row = rows[0];
-    return row ? { state: row.state, companyId: row.company_id, createdByUserId: row.created_by_user_id, returnTo: row.return_to, expired: Boolean(row.expired) } : null;
+    return row ? { state: row.state, companyId: row.company_id, createdByUserId: row.created_by_user_id, returnTo: row.return_to, expired: Boolean(row.expired),
+          oauthClient: row.oauth_client === "internal" || row.oauth_client === "agent" ? row.oauth_client : null } : null;
   }
 
   async deleteOAuthSession(state: string): Promise<void> {
