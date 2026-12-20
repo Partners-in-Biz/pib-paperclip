@@ -3,6 +3,7 @@ import { preservedAccountRuntimeState } from "../agent-provider-rate-limits.js";
 import { readRuntimeAccountingTotals } from "../runtime-accounting-totals.js";
 import { conversationEventCondition, conversationEventColumns } from "./conversation-events.js";
 import { deriveTaskKey } from "./run-preparation.js";
+import { missingBillingType } from "../ledger-billing-type.js";
 import { retryIdempotentDatabaseOperation } from "../../database-retry.js";
 import { isConversation } from "../agent-conversations.js";
 import fs from "node:fs/promises";
@@ -482,8 +483,10 @@ export function summarizeHeartbeatRunListResultJson(input: {
   return Object.keys(summary).length > 0 ? summary : null;
 }
 
-export function normalizeLedgerBillingType(value: unknown): BillingType {
-  const raw = readNonEmptyString(value);
+/** Without a reported billing type, a known subscription-only provider still
+ * settles as subscription usage; anything else stays "unknown". */
+export function normalizeLedgerBillingType(value: unknown, provider?: unknown): BillingType {
+  const raw = readNonEmptyString(value) ?? missingBillingType(provider);
   switch (raw) {
     case "api":
     case "metered_api":

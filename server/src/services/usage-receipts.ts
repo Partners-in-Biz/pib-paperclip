@@ -23,6 +23,7 @@ import { logActivity, type ActivityPublication } from "./activity-log.js";
 import { createCostEventInTransaction } from "./costs.js";
 import { queueBudgetEvaluation } from "./budget-evaluation-work.js";
 import { crashPoint } from "@paperclipai/shared/crash-points";
+import { reportedOrDerivedBillingType } from "./ledger-billing-type.js";
 
 const token = z.number().int().nonnegative().max(2_147_483_647);
 const price = z.number().finite().nonnegative().nullable().optional();
@@ -193,7 +194,7 @@ export async function persistUsageReceiptInTransaction(tx: Db, raw: UsageReceipt
     return { reconciliationRequired: false };
   }
   const receipt = envelope.receipt;
-  const billingType = receipt.billingType === "api" ? "metered_api" : receipt.billingType === "subscription" ? "subscription_included" : receipt.billingType ?? "unknown";
+  const billingType = receipt.billingType === "api" ? "metered_api" : receipt.billingType === "subscription" ? "subscription_included" : reportedOrDerivedBillingType(receipt.billingType, receipt.provider);
   const oldProjection = previous.budgetExposure && typeof previous.budgetExposure === "object"
     ? previous.budgetExposure as Record<string, unknown> : {};
   const canonicalProjection = typeof oldProjection.sourceId === "string" && typeof oldProjection.sequence === "number";
@@ -254,7 +255,7 @@ function lateUsageGrowth(previous: Record<string, unknown>, late: UsageReceiptEn
   const receipt = priceAnthropicReceipt(priceCodexReceipt({ ...late.receipt, complete: true } as AdapterUsageCheckpoint)) as UsageReceiptEnvelope["receipt"];
   const accepted = (key: string) => typeof previous[key] === "number" ? previous[key] as number : 0;
   const billingType = receipt.billingType === "api" ? "metered_api"
-    : receipt.billingType === "subscription" ? "subscription_included" : receipt.billingType ?? "unknown";
+    : receipt.billingType === "subscription" ? "subscription_included" : reportedOrDerivedBillingType(receipt.billingType, receipt.provider);
   if (!receipt.usage || receipt.usageBasis === "session_cumulative" || receipt.usageByModel?.length
     || (Array.isArray(previous.usageByModel) && previous.usageByModel.length) || receipt.model !== event.model
     || receipt.provider !== event.provider || (receipt.biller ?? receipt.provider) !== event.biller || billingType !== event.billingType) return null;
@@ -322,7 +323,7 @@ export async function reconcileLateRunUsageReceiptInTransaction(tx: Db, run: typ
     Number(previous[key] ?? 0) - lateDeltas.tokens[key] === Number(receipt.usage?.[key] ?? 0));
   const authoritative = receipt?.pricingProvenance && !["rate_card", "unknown"].includes(receipt.pricingProvenance.source);
   const billingType = receipt?.billingType === "api" ? "metered_api"
-    : receipt?.billingType === "subscription" ? "subscription_included" : receipt?.billingType ?? "unknown";
+    : receipt?.billingType === "subscription" ? "subscription_included" : reportedOrDerivedBillingType(receipt?.billingType, receipt?.provider);
   const biller = receipt?.biller ?? receipt?.provider ?? "unknown";
   const qualified = late && receipt?.complete && receipt.usageBasis !== "session_cumulative"
     && late.sourceId === previous.accountingReceiptSourceId && sameTokens
@@ -402,7 +403,7 @@ export async function reconcileLateRunUsageReceiptInTransaction(tx: Db, run: typ
     sql`left(${costEvents.idempotencyKey}, length(${automaticCorrectionPrefix})) = ${automaticCorrectionPrefix}`));
   const correctedUnits = usdToUnits(rawAmount) + lateDeltas.units - lateCharges.reduce((sum, charge) => sum + centsToUnits(charge.exact), 0n);
   if (correctedUnits < 0n) { await updateDebtState(false); return false; }
-  const corrected = receipt.billingType === "subscription_included" || receipt.billingType === "subscription"
+  const corrected = billingType === "subscription_included"
     ? "0.0000000" : unitsToCents(correctedUnits);
   if (reviewedValuation) {
     if (compareCents(events[0].exact, corrected) !== 0) { await updateDebtState(false); return false; }
@@ -668,12 +669,12 @@ export async function createRunUsageRecorder(db: Db, input: { companyId: string;
     if (parts.length > 1) {
       let total = 0n, priced = true;
       for (const part of parts) {
-        const subscription = ["subscription", "subscription_included"].includes(part.billingType ?? "");
+        const subscription = ["subscription", "subscription_included"].includes(reportedOrDerivedBillingType(part.billingType, part.provider));
         const cost = subscription ? 0 : part.cacheAdjustedCostUsd ?? part.costUsdExact ?? part.costUsd;
         if (cost == null || (!subscription && part.costStatus === "unpriced")) priced = false;
         if (cost != null) total += usdToUnits(cost);
       }
-      if (new Set(parts.map(part => part.billingType ?? "unknown")).size > 1) receipt.billingType = "unknown";
+      if (new Set(parts.map(part => reportedOrDerivedBillingType(part.billingType, part.provider))).size > 1) receipt.billingType = "unknown";
       const decimal = `${total / 1_000_000_000n}.${String(total % 1_000_000_000n).padStart(9, "0")}`;
       receipt.costUsdExact = decimal;
       receipt.costUsd = Number(decimal);

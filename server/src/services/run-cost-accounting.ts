@@ -20,6 +20,7 @@ import { priceCodexReceipt } from "./codex-pricing.js";
 import type { AdapterUsageCheckpoint } from "@paperclipai/adapter-utils";
 import { replayUsageReceipts, indexPendingUsageReceipts, readPendingRunUsageReceipts, persistUsageReceiptInTransaction, reconcileLateRunUsageReceiptInTransaction, type UsageReceiptIndex } from "./usage-receipts.js";
 import { crashPoint } from "@paperclipai/shared/crash-points";
+import { missingBillingType } from "./ledger-billing-type.js";
 
 const terminalStatuses = ["succeeded", "failed", "timed_out", "cancelled", "interrupted"];
 const object = (value: unknown): Record<string, unknown> => value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : {};
@@ -335,7 +336,7 @@ export async function accountRunCost(db: Db, runId: string, hooks: BudgetService
     const knownCostUsd = observedCostUsd ?? reportedCostUsd;
     const lostReceiptEstimate = receiptUnavailable && knownCostUsd === null ? estimateLostReceipt(usage) : null;
     const costUsd = knownCostUsd ?? lostReceiptEstimate?.costUsdExact ?? null;
-    const billingType = text(usage.billingType) ?? "unknown";
+    const billingType = text(usage.billingType) ?? missingBillingType(usage.provider);
     // A lost receipt that already carries a provider-reported cost settles at
     // that cost, as an estimate marked as a lower bound, not as unpriced.
     const reportedLowerBound = receiptUnavailable && knownCostUsd !== null && billingType !== "subscription_included"
