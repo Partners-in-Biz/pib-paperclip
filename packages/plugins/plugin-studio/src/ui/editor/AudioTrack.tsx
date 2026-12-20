@@ -142,7 +142,7 @@ function WriteScript({ onWrite, onWritten }: { onWrite: (p: { brief: string; sec
         <button type="button" disabled={!ready} onClick={() => void write()} style={btn(ready)}>{working ? "Writing…" : "Write script"}</button>
         <button type="button" disabled={working} onClick={() => setOpen(false)} style={btn(!working)}>Cancel</button>
       </div>
-      <span style={{ fontSize: 12, opacity: 0.75, overflowWrap: "anywhere", color: chars > WRITE_BRIEF_MAX_CHARS ? "#e5484d" : undefined }}>{chars} / {WRITE_BRIEF_MAX_CHARS} · about 0.4 credits, counts against the USD 30 Gemini limit · replaces the script below</span>
+      <span style={{ fontSize: 12, opacity: 0.75, overflowWrap: "anywhere", color: chars > WRITE_BRIEF_MAX_CHARS ? "#e5484d" : undefined }}>{chars} / {WRITE_BRIEF_MAX_CHARS} · about 0.4 credits, counts against the USD 8 Gemini limit · replaces the script below</span>
       {problem ? <PageMessage tone="danger" message={problem} /> : null}
     </div>
   );
@@ -203,7 +203,7 @@ function VoiceoverDialog({ busy, at, options, onSpeak, onWrite, onClose }: {
           {onWrite ? <WriteScript onWrite={onWrite} onWritten={setText} /> : null}
           <Field label="Script"><textarea aria-label="Voiceover script" data-voiceover-text value={text} rows={6} onChange={(e) => setText(e.target.value)} style={{ ...input, resize: "vertical", font: "inherit" }} /></Field>
           <span data-voiceover-count style={{ fontSize: 12, opacity: 0.75, overflowWrap: "anywhere", color: chars > VOICEOVER_MAX_CHARS ? "#e5484d" : undefined }}>
-            {chars} / {VOICEOVER_MAX_CHARS} characters · about {voiceoverCredits(chars, provider)} credits{provider === "gemini" ? " · counts against the USD 30 Gemini limit" : ""}
+            {chars} / {VOICEOVER_MAX_CHARS} characters · about {voiceoverCredits(chars, provider)} credits{provider === "gemini" ? " · counts against the USD 8 Gemini limit" : ""}
           </span>
           {choices.length > 1 ? (
             <Field label="Provider">

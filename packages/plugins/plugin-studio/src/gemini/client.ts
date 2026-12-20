@@ -7,7 +7,7 @@
  * - `create` never throws for a provider answer. It returns a typed outcome, and the outcome is the only place that
  *   decides whether a failed call may be refunded: `charged: "no"` is a refusal Google did not bill (400, 401, 403,
  *   404, 429 on create); `"maybe"` is everything we cannot prove (5xx, timeout, network error, a 200 we can't use,
- *   `incomplete`, background `failed`/`cancelled`). "Maybe" keeps its Studio credits, so the USD 30 cap counts high.
+ *   `incomplete`, background `failed`/`cancelled`). "Maybe" keeps its Studio credits, so the USD 8 cap counts high.
  * - `get` throws on any error: a failed status read says nothing about the job, so the caller retries (generation.ts
  *   `poll()`).
  * - `remove` is best effort: it logs and returns, never throws.

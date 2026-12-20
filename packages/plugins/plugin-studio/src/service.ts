@@ -71,7 +71,7 @@ async function musicUsageView(ctx: PluginContext, period: string) {
   }
 }
 
-/** Gemini's shared USD 30 monthly cap (PAR-16129). Same rules as music: a failed read is "unknown" and hides nothing else. */
+/** Gemini's shared USD 8 monthly cap (PAR-16129). Same rules as music: a failed read is "unknown" and hides nothing else. */
 async function geminiUsageView(ctx: PluginContext, period: string) {
   try {
     const used = await geminiUsage(ctx, period);

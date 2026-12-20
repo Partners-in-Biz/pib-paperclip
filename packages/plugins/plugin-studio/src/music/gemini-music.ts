@@ -6,7 +6,7 @@
  *
  * `generate` never throws for a provider outcome. `charged` comes straight from the T1 outcome table (client.ts):
  * `"no"` only for a refusal Google did not bill (400, 401, 403, 404, 429); everything else is `"maybe"`, kept, and
- * counted by the USD 30 cap. A timeout (`GEMINI_MUSIC_TIMEOUT_MS`, well under the 10 min stale-row sweep) is `"maybe"`.
+ * counted by the USD 8 cap. A timeout (`GEMINI_MUSIC_TIMEOUT_MS`, well under the 10 min stale-row sweep) is `"maybe"`.
  */
 import { geminiOutput, geminiClient, type FetchLike, type GeminiClient, type GeminiLog } from "../gemini/client.js";
 import { GEMINI_MODELS, lyriaUsd } from "../gemini/price.js";

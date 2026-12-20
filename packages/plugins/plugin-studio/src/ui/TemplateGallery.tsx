@@ -131,7 +131,7 @@ function WriteWithGemini({ templateTitle, onWrite, onWritten }: { templateTitle:
       <div style={{ display: "flex", flexWrap: "wrap", gap: 8, alignItems: "center", minWidth: 0 }}>
         <button type="button" disabled={!ready} style={btn} onClick={() => void write()}>{working ? "Writing…" : "Write with Gemini"}</button>
         <span style={{ fontSize: 12, color: chars > WRITE_BRIEF_MAX ? tone("danger").solid : MUTED, overflowWrap: "anywhere", minWidth: 0 }}>
-          {chars} / {WRITE_BRIEF_MAX} · about 0.4 credits, counts against the USD 30 Gemini limit
+          {chars} / {WRITE_BRIEF_MAX} · about 0.4 credits, counts against the USD 8 Gemini limit
         </span>
       </div>
       {problem ? <div role="alert" style={{ fontSize: 13, color: tone("danger").solid, overflowWrap: "anywhere" }}>{problem}</div> : null}

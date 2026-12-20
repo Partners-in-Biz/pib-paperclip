@@ -78,7 +78,7 @@ The waveform call can run on Google Gemini Live (`models/gemini-4-live`) instead
 
 ### Budget counter
 
-- One counter for the whole instance: USD 5 a UTC day and USD 25 a UTC month (plugin state `live-spend`; raised from USD 1 / USD 5 in 0.3.3). Each slice reserves its cost up front: 5 minutes at USD 0.023 audio + thinking (LOW 0.003) + a worst-case context term of USD 0.096 a minute, so USD 0.61 a slice at LOW (8 slices, 40 minutes, a day), plus USD 0.004 a minute (0.02 a slice) when the company allows screen share. Over a cap, the call runs on Grok.
+- One counter for the whole instance: USD 2 a UTC day and USD 10 a UTC month (plugin state `live-spend`; raised from USD 1 / USD 5 in 0.3.3, lowered by PAR-17829 T1 in 0.5.5). Each slice reserves its cost up front: 5 minutes at USD 0.023 audio + thinking (LOW 0.003) + a worst-case context term of USD 0.096 a minute, so USD 0.61 a slice at LOW (3 slices, 15 minutes, a day; 16 slices a month), plus USD 0.004 a minute (0.02 a slice) when the company allows screen share. Over a cap, the call runs on Grok.
 - **Its limits.** It counts reserved slices at nominal rates; it is not a hard cap and does not read Google's bill. Someone who sends audio faster than real time, or more frames, can spend more than it counts inside one slice. Unused minutes are not refunded. The real backstops are Google's spend cap on the project and the Cloud Billing budget alert; Google's invoice is the true figure. Raising a cap is a money decision for PiB.
 
 ### Screen share (privacy)

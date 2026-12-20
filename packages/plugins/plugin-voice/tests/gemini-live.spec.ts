@@ -4,7 +4,7 @@ import type { PluginContext, PluginPerformActionContext } from "@paperclipai/plu
 import { liveSessionAction } from "../src/actions.js";
 import { settingsFrom } from "../src/config.js";
 import { GEMINI_LIVE_FIELD_MASK, GEMINI_LIVE_LOCKED_FIELDS, OPEN_IN_APP_DECLARATION, POST_TO_AGENT_DECLARATION } from "../src/gemini-live.js";
-import { LIVE_CONTEXT_MICRO_USD_PER_MIN, LIVE_SCREEN_MICRO_USD_PER_MIN, LIVE_SLICE_MINUTES, liveSliceMicroUsd } from "../src/live-price.js";
+import { LIVE_CONTEXT_MICRO_USD_PER_MIN, LIVE_DAY_CAP_MICRO_USD, LIVE_MONTH_CAP_MICRO_USD, LIVE_SCREEN_MICRO_USD_PER_MIN, LIVE_SLICE_MINUTES, liveSliceMicroUsd } from "../src/live-price.js";
 import { reserveLiveSlice } from "../src/spend.js";
 
 const COMPANY = "11111111-1111-4111-8111-111111111111";
@@ -12,9 +12,9 @@ const XAI_KEY = "xai-SECRETVALUE0000xai";
 const GEMINI_KEY = "AIzaSECRETVALUE1111gemini";
 const NOW = "2026-12-03T10:00:00.000Z";
 const LOW = 610_000;
-/** PAR-16828 caps: USD 5 a day, USD 25 a month. */
-const DAY_CAP = 5_000_000;
-const MONTH_CAP = 25_000_000;
+/** PAR-16828 caps: USD 2 a day, USD 10 a month. */
+const DAY_CAP = 2_000_000;
+const MONTH_CAP = 10_000_000;
 const MASK = "model,generationConfig,realtimeInputConfig,inputAudioTranscription,outputAudioTranscription,contextWindowCompression,proactivity,tools";
 const GEMINI_CFG = {
   xaiApiKey: { type: "secret_ref", secretId: "x" },
@@ -80,6 +80,11 @@ beforeEach(() => {
 afterEach(() => vi.useRealTimers());
 
 describe("live-price", () => {
+  it("caps are USD 10 a month and USD 2 a day (PAR-17829 T1)", () => {
+    expect(LIVE_MONTH_CAP_MICRO_USD).toBe(10_000_000);
+    expect(LIVE_DAY_CAP_MICRO_USD).toBe(2_000_000);
+  });
+
   it("pins the slice: 5 minutes, LOW at USD 0.61 (context 0.096/min), MINIMAL 0.595, HIGH 0.655", () => {
     expect(LIVE_SLICE_MINUTES).toBe(5);
     expect(LIVE_CONTEXT_MICRO_USD_PER_MIN).toBe(96_000);
@@ -88,11 +93,11 @@ describe("live-price", () => {
     expect(liveSliceMicroUsd("HIGH")).toBe(655_000);
   });
 
-  it("takes eight LOW slices (40 min) in one UTC day and refuses the ninth", async () => {
+  it("takes three LOW slices (15 min) in one UTC day and refuses the fourth", async () => {
     const h = host();
-    for (let i = 0; i < 8; i++) expect((await reserveLiveSlice(h.ctx, LOW)).ok).toBe(true);
+    for (let i = 0; i < 3; i++) expect((await reserveLiveSlice(h.ctx, LOW)).ok).toBe(true);
     expect(await reserveLiveSlice(h.ctx, LOW)).toEqual({ ok: false, reason: "budget_day" });
-    expect(h.store.get("day:2026-12-03")).toBe(8 * LOW);
+    expect(h.store.get("day:2026-12-03")).toBe(3 * LOW);
   });
 });
 

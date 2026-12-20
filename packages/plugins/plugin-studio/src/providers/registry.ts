@@ -40,7 +40,7 @@ const ELEVENLABS: ProviderEntry = { key: "elevenlabs", label: "ElevenLabs", secr
 const STABILITY: ProviderEntry = { key: "stability", label: "Stability AI (Stable Audio)", secret: "stability.apiKey" };
 /**
  * Google Gemini API (PAR-16129, plan PAR-16114 T1). Music (T2) and voiceover (T4, an option; xAI stays the default)
- * list it; the generation models (T3, T5) add it, each behind the USD 30 Gemini cap in `gemini/price.ts`.
+ * list it; the generation models (T3, T5) add it, each behind the USD 8 Gemini cap in `gemini/price.ts`.
  */
 export const GEMINI: ProviderEntry = { key: "gemini", label: "Google Gemini", secret: "gemini.apiKey" };
 
@@ -229,7 +229,7 @@ const VOICE_NOTES: Record<Capability, Record<string, { price: string; qualityNot
   },
   tts: { xai: { price: `${ttsCredits(1000)} credits per 1,000 characters`, qualityNote: `Grok voice, ${XAI_VOICES.length} voices.` },
     elevenlabs: { price: `${ttsCredits(1000, "elevenlabs")} credits per 1,000 characters`, qualityNote: `ElevenLabs Multilingual v2, ${ELEVENLABS_VOICES.length} premade voices.` },
-    gemini: { price: `About ${geminiTtsCredits(1000, new Date(TTS_PRICE_SWITCH - 1))} credits per 1,000 characters until 2026-12-31, ${geminiTtsCredits(1000, new Date(TTS_PRICE_SWITCH))} from 2027-01-01; counts against the USD 30 Gemini limit`, qualityNote: `Gemini 3.8 Flash TTS, ${GEMINI_TTS_VOICES.length} voices (default ${GEMINI_DEFAULT_VOICE}); may take over 12 s, then it lands in the Library.` },
+    gemini: { price: `About ${geminiTtsCredits(1000, new Date(TTS_PRICE_SWITCH - 1))} credits per 1,000 characters until 2026-12-31, ${geminiTtsCredits(1000, new Date(TTS_PRICE_SWITCH))} from 2027-01-01; counts against the USD 8 Gemini limit`, qualityNote: `Gemini 3.8 Flash TTS, ${GEMINI_TTS_VOICES.length} voices (default ${GEMINI_DEFAULT_VOICE}); may take over 12 s, then it lands in the Library.` },
   },
   music: {
     gemini: { price: `USD ${lyriaUsd(GEMINI_MODELS.musicClip).toFixed(2)} per track up to 30 s (Lyria 3 Clip), USD ${lyriaUsd(GEMINI_MODELS.musicFull).toFixed(2)} longer (Lyria 3.5), up to ${MUSIC_MAX_SECONDS} s`, qualityNote: "Google Lyria, instrumental music; every track carries a SynthID watermark" },
