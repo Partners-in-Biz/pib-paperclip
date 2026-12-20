@@ -5,12 +5,43 @@
  * grounding, OpenAI Responses with web_search_preview, Perplexity Sonar). Unconfigured
  * engines return `{ status: "unconfigured" }` and NEVER fabricate mentions or citations.
  */
+import type { PluginContext } from "@paperclipai/plugin-sdk";
+import { geminiReserveMicroUsd, geminiUsageMicroUsd, releaseGeminiSpend, reserveGeminiSpend, settleGeminiSpend, type GeminiRates } from "@partnersinbiz/pib-plugin-kit";
 import { mentionsBrand } from "../checks/geo.js";
 import type { AiEngine } from "../engine/geo.js";
 import type { FetchLike } from "./google.js";
 
 export type ProbeEngine = "gemini" | "openai" | "perplexity";
 export const PROBE_ENGINES: readonly ProbeEngine[] = ["gemini", "openai", "perplexity"] as const;
+
+/**
+ * Gemini probe spend cap (PAR-17829 T3), kit namespace `gemini-probe-spend`, instance-wide: USD 1 a UTC month and
+ * USD 0.40 a UTC day. gemini-2.5-flash paid-tier rates, Google's published price list: input USD 0.30 and output
+ * (thinking included) USD 2.50 per 1M tokens, grounded prompts USD 35 per 1,000. (ai.google.dev/gemini-api/docs/pricing
+ * no longer lists 2.5 Flash on 2026-12-20; these are the figures it carried.) Nothing here is billed to a client.
+ */
+export const PROBE_SPEND_NAMESPACE = "gemini-probe-spend";
+export const PROBE_MONTH_CAP_MICRO_USD = 1_000_000;
+export const PROBE_DAY_CAP_MICRO_USD = 400_000;
+export const GEMINI_FLASH_RATES: GeminiRates = { inputMicroUsdPerToken: 0.3, outputMicroUsdPerToken: 2.5 };
+/** USD 35 per 1,000 grounded prompts, counted on every call (the free daily allowance is not assumed). */
+export const GEMINI_GROUNDING_MICRO_USD = 35_000;
+/** No `maxOutputTokens` is sent, so the model's own ceiling is the worst case. */
+export const GEMINI_FLASH_MAX_OUTPUT_TOKENS = 65_536;
+
+/** Worst case for one probe: about queryChars/2 input tokens, the full output ceiling, and the grounding fee. */
+export const probeReserveMicroUsd = (query: string): number =>
+  geminiReserveMicroUsd(GEMINI_FLASH_RATES, Math.ceil(query.length / 2), GEMINI_FLASH_MAX_OUTPUT_TOKENS) + GEMINI_GROUNDING_MICRO_USD;
+
+/**
+ * What a probe needs to spend on Gemini. `refused` is shared by every call of one loop: once one Gemini query is
+ * refused, the rest of that loop's Gemini queries are refused without asking again.
+ */
+export interface ProbeSpend {
+  ctx: Pick<PluginContext, "state">;
+  companyId: string;
+  refused?: string;
+}
 
 export interface ProbeKeys {
   geminiApiKey?: string;
@@ -82,7 +113,13 @@ async function timedJson(fetchImpl: FetchLike, url: string, init: RequestInit, t
   }
 }
 
-export async function probeGemini(fetchImpl: FetchLike, apiKey: string, query: string): Promise<{ text: string; urls: string[] }> {
+export interface GeminiProbeUsage {
+  inputTokens: number;
+  outputTokens: number;
+  thoughtTokens: number;
+}
+
+export async function probeGemini(fetchImpl: FetchLike, apiKey: string, query: string): Promise<{ text: string; urls: string[]; usage: GeminiProbeUsage | null }> {
   const url = `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${encodeURIComponent(apiKey)}`;
   const res = await timedJson(fetchImpl, url, {
     method: "POST",
@@ -103,7 +140,12 @@ export async function probeGemini(fetchImpl: FetchLike, apiKey: string, query: s
   const groundedUrls = chunks
     .map((c) => ((c as { web?: { uri?: unknown } }).web?.uri ?? ""))
     .filter((u): u is string => typeof u === "string" && /^https?:\/\//i.test(u));
-  return { text, urls: [...new Set([...groundedUrls, ...extractUrlsFromText(text)])].slice(0, 15) };
+  const um = res.json.usageMetadata as Record<string, unknown> | undefined;
+  const usage: GeminiProbeUsage | null =
+    um && typeof um.promptTokenCount === "number" && typeof um.candidatesTokenCount === "number"
+      ? { inputTokens: um.promptTokenCount, outputTokens: um.candidatesTokenCount, thoughtTokens: typeof um.thoughtsTokenCount === "number" ? um.thoughtsTokenCount : 0 }
+      : null;
+  return { text, urls: [...new Set([...groundedUrls, ...extractUrlsFromText(text)])].slice(0, 15), usage };
 }
 
 export async function probeOpenAi(fetchImpl: FetchLike, apiKey: string, query: string): Promise<{ text: string; urls: string[] }> {
@@ -164,6 +206,7 @@ export async function runVisibilityProbe(
     brandNames: string[];
     knownCompetitors: string[];
     keys: ProbeKeys;
+    spend: ProbeSpend;
   },
 ): Promise<ProbeQueryResult> {
   const engine: AiEngine = input.provider === "openai" ? "chatgpt" : input.provider;
@@ -187,6 +230,41 @@ export async function runVisibilityProbe(
       evidence: null,
     };
   }
+  const failed = (message: string): ProbeQueryResult => ({
+    query: input.query,
+    engine,
+    provider: input.provider,
+    status: "error",
+    mentioned: false,
+    cited: false,
+    citedUrls: [],
+    uncitedSources: [],
+    competitors: [],
+    evidence: null,
+    error: message,
+  });
+  // Gemini only: reserve before the call, so a capped probe makes no request at all.
+  let reservation: Extract<Awaited<ReturnType<typeof reserveGeminiSpend>>, { ok: true }>["reservation"] | null = null;
+  if (input.provider === "gemini") {
+    if (input.spend.refused) return failed(input.spend.refused);
+    const reserved = await reserveGeminiSpend(input.spend.ctx, {
+      companyId: input.spend.companyId,
+      amount: probeReserveMicroUsd(input.query),
+      caps: { monthCapMicroUsd: PROBE_MONTH_CAP_MICRO_USD, dayCapMicroUsd: PROBE_DAY_CAP_MICRO_USD, companyShare: 1 },
+      namespace: PROBE_SPEND_NAMESPACE,
+    });
+    if (!reserved.ok) {
+      const message =
+        reserved.reason === "budget_month"
+          ? "Gemini probe budget used up (month)"
+          : reserved.reason === "budget_day" || reserved.reason === "budget_company"
+            ? "Gemini probe budget used up (day)"
+            : "Gemini probe budget unavailable";
+      input.spend.refused = message;
+      return failed(message);
+    }
+    reservation = reserved.reservation;
+  }
   try {
     const raw =
       input.provider === "gemini"
@@ -194,6 +272,11 @@ export async function runVisibilityProbe(
         : input.provider === "openai"
           ? await probeOpenAi(fetchImpl, apiKey, input.query)
           : await probePerplexity(fetchImpl, apiKey, input.query);
+    if (reservation && "usage" in raw && (raw.usage === null || typeof raw.usage === "object")) {
+      // Tokens x rate plus the grounding fee; no usageMetadata keeps the reservation.
+      const tokens = geminiUsageMicroUsd(GEMINI_FLASH_RATES, raw.usage as GeminiProbeUsage | null);
+      await settleGeminiSpend(input.spend.ctx, reservation, tokens === null ? null : tokens + GEMINI_GROUNDING_MICRO_USD);
+    }
     const mentioned = mentionsBrand(raw.text, input.brandNames);
     const ownUrls = raw.urls.filter((u) => {
       const h = hostOf(u);
@@ -215,18 +298,9 @@ export async function runVisibilityProbe(
       evidence: evidenceSnippet(raw.text, input.brandNames),
     };
   } catch (error) {
-    return {
-      query: input.query,
-      engine,
-      provider: input.provider,
-      status: "error",
-      mentioned: false,
-      cited: false,
-      citedUrls: [],
-      uncitedSources: [],
-      competitors: [],
-      evidence: null,
-      error: error instanceof Error ? error.message : String(error),
-    };
+    const message = error instanceof Error ? error.message : String(error);
+    // Give back only what Google did not bill (a refused key, a bad request, a rate limit); a timeout keeps it.
+    if (reservation && /^Gemini HTTP (400|401|403|429)\b/.test(message)) await releaseGeminiSpend(input.spend.ctx, reservation, { charged: "no" });
+    return failed(message);
   }
 }

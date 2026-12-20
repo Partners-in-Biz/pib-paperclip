@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import * as db from "../src/db.js";
 import { companyInfo } from "../src/service/common.js";
-import { auditSprint, ensureMonthlyGeoTask, geoAuditTool, geoForSnapshot, geoSummary, listAiMentionsTool, recordAiMentionsTool, scheduledGeo, SCHEDULED_AUDIT_DAYS, SNAPSHOT_REUSE_DAYS } from "../src/service/geo.js";
+import { auditSprint, ensureMonthlyGeoTask, geoAuditTool, geoForSnapshot, geoSummary, listAiMentionsTool, probeAiVisibilityTool, recordAiMentionsTool, scheduledGeo, SCHEDULED_AUDIT_DAYS, SNAPSHOT_REUSE_DAYS } from "../src/service/geo.js";
 import { recordCheckFindings } from "../src/service/checks.js";
 import { checkNeedsYouItem, needsYouResolveTool, onNeedsYouIssueUpdated, resolveNeedsYou } from "../src/service/needs-you.js";
 import { captureSnapshot } from "../src/service/snapshots.js";
@@ -525,5 +525,66 @@ describe("what the audit sends to a site", () => {
     const result = (await geoAuditTool(loose.env, "co-1", agent, { url: "https://acme.co.za" })) as Record<string, any>;
     expect(botCalls(other.calls)).toEqual([]);
     expect(result.serverProbes).toEqual([]);
+  });
+});
+
+describe("probe-ai-visibility Gemini spend cap (PAR-17829 T3)", () => {
+  const openAiAnswer = () => new Response(JSON.stringify({ output_text: "Acme Accounting is a firm in Durban." }), { status: 200 });
+  const geminiAnswer = () =>
+    new Response(JSON.stringify({ candidates: [{ content: { parts: [{ text: "Acme Accounting helps." }] } }], usageMetadata: { promptTokenCount: 10, candidatesTokenCount: 20, thoughtsTokenCount: 5 } }), { status: 200 });
+  type ProbeHost = ReturnType<typeof host> & { counter: (stateKey: string) => unknown };
+  function probeHost(keys: Record<string, string>) {
+    const h = host([], { google: (url) => (url.includes("api.openai.com") ? openAiAnswer() : url.includes("generativelanguage") ? geminiAnswer() : undefined) });
+    // The host's fake state keys on stateKey alone; the counter has an instance and a company slot per day, so key on the scope.
+    const slots = new Map<string, unknown>();
+    const slotKey = (k: { scopeKind: string; scopeId?: string; namespace?: string; stateKey: string }) => `${k.scopeKind}/${k.scopeId ?? ""}/${k.namespace ?? ""}/${k.stateKey}`;
+    (h.ctx.state as unknown as { get: unknown; set: unknown }).get = async (k: Parameters<typeof slotKey>[0]) => slots.get(slotKey(k)) ?? null;
+    (h.ctx.state as unknown as { get: unknown; set: unknown }).set = async (k: Parameters<typeof slotKey>[0], v: unknown) => void slots.set(slotKey(k), v);
+    (h as unknown as { counter: (stateKey: string) => unknown }).counter = (stateKey) => slots.get(`instance//gemini-probe-spend/${stateKey}`);
+    (h.ctx.config.get as unknown as { mockImplementation: (f: () => Promise<unknown>) => void }).mockImplementation(async () => ({ aiProbes: keys }));
+    return h as ProbeHost;
+  }
+  const geminiCalls = (h: ProbeHost) => h.googleCalls.filter((c) => c.url.includes("generativelanguage"));
+  // The kit counter reads the real clock, not the host's fixed one.
+  const DAY = `day:${new Date().toISOString().slice(0, 10)}`;
+  const MONTH = `month:${new Date().toISOString().slice(0, 7)}`;
+  const queries = Array.from({ length: 10 }, (_, i) => `best accountant durban ${i}`);
+
+  it("over the day cap: 0 Gemini fetches for 10 queries, Gemini rows are errors, OpenAI rows recorded, unconfigured and next unchanged", async () => {
+    const h = probeHost({ geminiApiKey: "g-key", openaiApiKey: "o-key" });
+    await h.ctx.state.set({ scopeKind: "instance", namespace: "gemini-probe-spend", stateKey: DAY }, 400_000);
+    const out = await probeAiVisibilityTool(h.env, "co-1", agent, { sprintId: "sp-1", queries, engines: ["gemini", "openai"] });
+    expect(geminiCalls(h)).toHaveLength(0);
+    const gemini = out.results.filter((r) => r.provider === "gemini");
+    expect(gemini).toHaveLength(10);
+    expect(gemini.every((r) => r.status === "error" && r.error === "Gemini probe budget used up (day)")).toBe(true);
+    expect(out.results.filter((r) => r.provider === "openai" && r.status === "ok")).toHaveLength(10);
+    expect(out.recorded).toBe(10);
+    expect(out.unconfigured).toEqual([]);
+    expect(out.next).toBe("Probes recorded. Review list-ai-mentions for trend and rival gaps.");
+    expect(executed(h, /INSERT INTO plugin_seo_8099f8879a\.ai_mentions/).every((e) => e.params.includes("api_probe:openai"))).toBe(true);
+  });
+
+  it("over the month cap says month; under the caps the call is made and settled from usageMetadata", async () => {
+    const m = probeHost({ geminiApiKey: "g-key" });
+    await m.ctx.state.set({ scopeKind: "instance", namespace: "gemini-probe-spend", stateKey: MONTH }, 1_000_000);
+    const refused = await probeAiVisibilityTool(m.env, "co-1", agent, { sprintId: "sp-1", queries: ["best accountant durban"], engines: ["gemini"] });
+    expect(refused.results[0]).toMatchObject({ status: "error", error: "Gemini probe budget used up (month)" });
+    expect(geminiCalls(m)).toHaveLength(0);
+
+    const ok = probeHost({ geminiApiKey: "g-key" });
+    const out = await probeAiVisibilityTool(ok.env, "co-1", agent, { sprintId: "sp-1", queries: ["best accountant durban"], engines: ["gemini"] });
+    expect(geminiCalls(ok)).toHaveLength(1);
+    expect(out.results[0]).toMatchObject({ status: "ok" });
+    // 10 x 0.3 + 25 x 2.5 = 65.5 -> 66, plus the 35,000 grounding fee.
+    expect(ok.counter(DAY)).toBe(35_066);
+    expect(ok.counter(MONTH)).toBe(35_066);
+  });
+
+  it("a key-less Gemini is still unconfigured and takes nothing from the budget", async () => {
+    const h = probeHost({ openaiApiKey: "o-key" });
+    const out = await probeAiVisibilityTool(h.env, "co-1", agent, { sprintId: "sp-1", queries: ["best accountant durban"], engines: ["gemini", "openai"] });
+    expect(out.unconfigured).toEqual(["gemini"]);
+    expect(h.counter(DAY)).toBeUndefined();
   });
 });

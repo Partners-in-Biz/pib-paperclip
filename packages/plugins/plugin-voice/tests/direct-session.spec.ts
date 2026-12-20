@@ -375,6 +375,17 @@ describe("DirectSession", () => {
     expect(ctx.onNotice.mock.calls.filter(([m]) => m === GEMINI_FALLBACK_NOTICE)).toHaveLength(1);
   });
 
+  it("Gemini TTS over its spend cap (budget): the whole reply plays on Grok, one notice (PAR-17829 T3)", async () => {
+    const ctx = await make({ provider: "gemini", speak: async (p) => (p.provider === "gemini" ? { error: "budget" } : okSpeak(p)) });
+    await turn(ctx);
+    ctx.fake.add(LONG_REPLY);
+    ctx.feed.emit("chat-1");
+    await vi.advanceTimersByTimeAsync(10_000);
+    const expected = chunk(toSpeech(LONG_REPLY));
+    expect(played(ctx.player)).toEqual(expected.map((t) => `grok:${t}`));
+    expect(ctx.onNotice.mock.calls.filter(([m]) => m === GEMINI_FALLBACK_NOTICE)).toHaveLength(1);
+  });
+
   it("barge-in by voice stops playback, drops the queue and the prefetched chunk", async () => {
     const ctx = await make();
     await turn(ctx);

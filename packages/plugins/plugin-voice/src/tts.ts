@@ -10,7 +10,7 @@ import {
 type FetchLike = typeof fetch;
 
 /** What one provider call came to. Never carries a provider error body: it can echo request detail. */
-export type TtsOutcome = "ok" | "not_configured" | "auth_failed" | "rate_limited" | "provider_error" | "timeout" | "daily_limit";
+export type TtsOutcome = "ok" | "not_configured" | "auth_failed" | "rate_limited" | "provider_error" | "timeout" | "daily_limit" | "budget";
 
 export type TtsResult = { outcome: "ok"; audio: string } | { outcome: Exclude<TtsOutcome, "ok"> };
 
