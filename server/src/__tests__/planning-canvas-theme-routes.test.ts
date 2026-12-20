@@ -24,7 +24,12 @@ import { memberRestrictionRouteGuard } from "../services/member-restriction/rout
 import { subscribeAllPlanningCanvasEvents, type PlanningCanvasEvent } from "../services/planning-canvas-events.js";
 import { getEmbeddedPostgresTestSupport, startEmbeddedPostgresTestDatabase } from "./helpers/embedded-postgres.js";
 
-/** PAR-21340 (Planning Canvas wave 4 / 8a core): board theme and company palette through the real routes. */
+/**
+ * PAR-21340 (Planning Canvas wave 4 / 8a core): board theme and company palette through the real routes.
+ * Routes (member-restriction table rows, `open`):
+ *   /api/companies/:companyId/planning-canvases/:boardId/theme
+ *   /api/companies/:companyId/planning-canvas-palette
+ */
 
 const support = await getEmbeddedPostgresTestSupport();
 const JWT_SECRET = "planning-canvas-theme-routes";

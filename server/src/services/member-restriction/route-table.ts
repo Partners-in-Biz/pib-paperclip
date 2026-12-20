@@ -645,12 +645,9 @@ export const MEMBER_RESTRICTION_ROUTE_TABLE: readonly MemberRestrictionRouteEntr
     ["POST", "/api/companies/:companyId/planning-canvases/from-blueprint"],
     // PAR-16414 (M5 partner Canvases): the partner-share routes are the board admin's (resolver `admin`),
     // widening the owner's alone. `shared-with-us` has its own row above the `:boardId` rows.
-    // PAR-21340 (wave 4 8a): board theme is edit access through the resolver; the company palette is read by every member,
-    // written by an unrestricted owner or admin (signed-in person) only.
+    // PAR-21340 (wave 4 8a): board theme is edit access through the resolver (the company palette has its own rows below).
     ["PUT", "/api/companies/:companyId/planning-canvases/:boardId/theme"],
     ["DELETE", "/api/companies/:companyId/planning-canvases/:boardId/theme"],
-    ["GET", "/api/companies/:companyId/planning-canvas-palette"],
-    ["PUT", "/api/companies/:companyId/planning-canvas-palette"],
     ["GET", "/api/companies/:companyId/planning-canvases/:boardId/partner-shares"],
     ["PUT", "/api/companies/:companyId/planning-canvases/:boardId/partner-shares/:partnerCompanyId"],
     ["DELETE", "/api/companies/:companyId/planning-canvases/:boardId/partner-shares/:partnerCompanyId"],
@@ -667,6 +664,11 @@ export const MEMBER_RESTRICTION_ROUTE_TABLE: readonly MemberRestrictionRouteEntr
     ["PATCH", "/api/companies/:companyId/planning-canvases/:boardId/sessions/:sessionId/attendees/:attendeeId/crm-link"],
     ["POST", "/api/companies/:companyId/planning-canvases/:boardId/sessions/:sessionId/recordings"],
   ] as const).map(([method, path]) => ({ method, path, class: "open" as const, test: PLANNING_CANVAS_TEST })),
+  // PAR-21340 (wave 4 8a): the company palette is read by every member and written by an unrestricted owner or admin (a signed-in person) only.
+  ...([
+    ["GET", "/api/companies/:companyId/planning-canvas-palette"],
+    ["PUT", "/api/companies/:companyId/planning-canvas-palette"],
+  ] as const).map(([method, path]) => ({ method, path, class: "open" as const, test: "server/src/__tests__/planning-canvas-theme-routes.test.ts" })),
   // Personal notes are strictly per-user (`req.actor.userId`) and private to each signed-in member.
   ...([
     ["GET", "/api/companies/:companyId/personal-notes"],

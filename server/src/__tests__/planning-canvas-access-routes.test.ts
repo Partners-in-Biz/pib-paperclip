@@ -195,7 +195,7 @@ const DENIAL_ROUTES: DenialRoute[] = [
   { method: "DELETE", path: `${P}/:boardId/agent-grants/:grantId`, url: (ctx) => `${board(ctx)}/agent-grants/${ctx.grantId}` },
   // "Allow again" (A3, PAR-15441).
   { method: "POST", path: `${P}/:boardId/agent-grants/:grantId/allow`, url: (ctx) => `${board(ctx)}/agent-grants/${ctx.grantId}/allow` },
-  // Board theme and company palette (PAR-21340).
+  // Board theme (PAR-21340): /api/companies/:companyId/planning-canvases/:boardId/theme. The palette is in planning-canvas-theme-routes.test.ts.
   { method: "PUT", path: `${P}/:boardId/theme`, url: (ctx) => `${board(ctx)}/theme`, body: { colors: { blue: "#112233" } } },
   { method: "DELETE", path: `${P}/:boardId/theme`, url: (ctx) => `${board(ctx)}/theme` },
   // C6 (PAR-13935). `grantId` doubles as the second path id.
