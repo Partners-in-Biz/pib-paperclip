@@ -1,7 +1,15 @@
 import { useState } from "react";
 import { AlertTriangle, RotateCcw } from "lucide-react";
-import { CANVAS_NODE_COLORS, parsePlanningCanvasTheme, type CanvasNodeColor, type PlanningCanvasTheme } from "@paperclipai/shared";
+import {
+  CANVAS_NODE_COLORS,
+  PLANNING_CANVAS_THEME_FONTS,
+  parsePlanningCanvasTheme,
+  type CanvasNodeColor,
+  type PlanningCanvasTheme,
+  type PlanningCanvasThemeFont,
+} from "@paperclipai/shared";
 import { Button } from "@/components/ui/button";
+import { CANVAS_FONT_LABELS } from "@/lib/planning-canvas-fonts";
 import { CANVAS_THEME_PICKER_FALLBACK, canvasColorLowContrast } from "@/lib/planning-canvas-theme";
 
 const HEX = /^#[0-9a-f]{6}$/i;
@@ -10,11 +18,16 @@ function draftOf(theme: PlanningCanvasTheme | null): Record<CanvasNodeColor, str
   return Object.fromEntries(CANVAS_NODE_COLORS.map((token) => [token, theme?.colors?.[token] ?? ""])) as Record<CanvasNodeColor, string>;
 }
 
+const FONT_SLOTS = [
+  { slot: "heading", label: "Heading font", hint: "Frames, titles and text" },
+  { slot: "body", label: "Body font", hint: "Stickies and notes" },
+] as const;
+
 interface PaletteEditorProps {
   /** Label prefix for accessibility, e.g. "Board" or "Company". */
   label: string;
   theme: PlanningCanvasTheme | null;
-  /** Saves the colours; fonts of `theme` are kept. Rejects with the server's message. */
+  /** Saves the colours and the two fonts. Rejects with the server's message. */
   onSave: (theme: PlanningCanvasTheme) => Promise<void>;
   /** The "reset to default" action: clears the whole theme. */
   onReset: () => Promise<void>;
@@ -24,6 +37,7 @@ interface PaletteEditorProps {
 /** Seven token swatches with a hex input each, a reset per token and one to clear the lot. */
 export function PaletteEditor({ label, theme, onSave, onReset, disabled = false }: PaletteEditorProps) {
   const [draft, setDraft] = useState(() => draftOf(theme));
+  const [fonts, setFonts] = useState<{ heading?: PlanningCanvasThemeFont; body?: PlanningCanvasThemeFont }>(() => ({ ...theme?.fonts }));
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const dark = typeof document !== "undefined" && document.documentElement.classList.contains("dark");
@@ -44,7 +58,7 @@ export function PaletteEditor({ label, theme, onSave, onReset, disabled = false 
 
   function save() {
     const colors = Object.fromEntries(CANVAS_NODE_COLORS.filter((t) => draft[t] !== "").map((t) => [t, draft[t]!.toLowerCase()]));
-    const next = { ...(theme?.fonts ? { fonts: theme.fonts } : {}), colors };
+    const next = { ...(Object.keys(fonts).length > 0 ? { fonts } : {}), colors };
     const parsed = parsePlanningCanvasTheme(next);
     if (!parsed.success) {
       setError(parsed.message);
@@ -106,9 +120,34 @@ export function PaletteEditor({ label, theme, onSave, onReset, disabled = false 
           );
         })}
       </ul>
+      <div className="grid min-w-0 gap-2 sm:grid-cols-2">
+        {FONT_SLOTS.map(({ slot, label: slotLabel, hint }) => (
+          <label key={slot} className="grid min-w-0 gap-1 text-xs text-muted-foreground">
+            <span>{slotLabel} <span className="opacity-70">({hint})</span></span>
+            <select
+              aria-label={`${label} ${slot} font`}
+              value={fonts[slot] ?? ""}
+              disabled={disabled || busy}
+              onChange={(e) => {
+                const value = e.target.value as PlanningCanvasThemeFont | "";
+                setFonts((f) => {
+                  const { [slot]: _dropped, ...rest } = f;
+                  return value === "" ? rest : { ...rest, [slot]: value };
+                });
+              }}
+              className="h-8 w-full min-w-0 rounded-md border border-border bg-background px-2 text-xs text-foreground outline-none focus:border-ring"
+            >
+              <option value="">Default</option>
+              {PLANNING_CANVAS_THEME_FONTS.map((id) => (
+                <option key={id} value={id}>{CANVAS_FONT_LABELS[id]}</option>
+              ))}
+            </select>
+          </label>
+        ))}
+      </div>
       {error ? <p role="alert" className="text-xs text-destructive">{error}</p> : null}
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <Button type="button" size="xs" variant="ghost" disabled={disabled || busy} onClick={() => void run(async () => { await onReset(); setDraft(draftOf(null)); })}>
+        <Button type="button" size="xs" variant="ghost" disabled={disabled || busy} onClick={() => void run(async () => { await onReset(); setDraft(draftOf(null)); setFonts({}); })}>
           Reset to default theme
         </Button>
         <Button type="button" size="xs" disabled={disabled || busy || anyInvalid} onClick={save}>
