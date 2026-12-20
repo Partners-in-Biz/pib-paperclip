@@ -259,7 +259,8 @@ export class Lifecycle {
       } catch {
         pids = [-1];
       }
-      if (pids === null || pids.length) return this.markLeaked(p, pids === null ? "leaf_missing" : "orphans_after_exit");
+      // A missing leaf (null) holds nothing: the leader is gone, so the preview simply exited.
+      if (pids !== null && pids.length) return this.markLeaked(p, "orphans_after_exit");
       this.cgroup.removeLeaf(id);
     }
     try {
@@ -283,6 +284,8 @@ export class Lifecycle {
       this.alert({ kind: "preview_leaked", preview: id, pid: preview.pid ?? null, reason: "stop_requested_on_leaked" });
       return preview;
     }
+    // Already ended on its own (or stopped before): nothing to kill, nothing to verify.
+    if (preview.status === "exited" || preview.status === "stopped") return preview;
     if (!preview.pid) return this.#markStopped(id, reason);
 
     let v = verifyIdentity(preview, this.procRoot);
@@ -305,6 +308,8 @@ export class Lifecycle {
         return this.registry.get(id);
       }
       if (leaf === null) {
+        // Leaf gone and pid gone: the child exited by itself. Only a live process is a leak.
+        if (v.result === "gone") return this.#markExited(id);
         this.markLeaked(preview, "leaf_missing");
         return this.registry.get(id);
       }
@@ -363,6 +368,42 @@ export class Lifecycle {
       v = verifyIdentity(record, this.procRoot);
     }
     return v;
+  }
+
+  #markExited(id) {
+    const p = this.registry.update(id, { status: "exited", upstreamPort: null, exitedAt: this.now() });
+    this.log({ event: "preview_exited", preview: id, reason: "gone_at_stop" });
+    return p;
+  }
+
+  /**
+   * Admin clear for a `leaked` entry: only when the recorded pid is verifiably gone and its leaf
+   * is empty or missing. A live or unverifiable process stays leaked (and keeps counting).
+   */
+  clearLeaked(id) {
+    const preview = this.registry.get(id);
+    if (!preview) return Promise.reject(new LifecycleError("not_found", 404, "No such preview."));
+    return this.exclusive(id, async () => {
+      const p = this.registry.get(id);
+      if (p.status !== LEAKED) return p;
+      if (p.pid) {
+        const v = verifyIdentity(p, this.procRoot);
+        if (v.result !== "gone") throw new LifecycleError("still_unverified", 409, `The process is ${v.result}; it cannot be cleared.`);
+      }
+      if (p.mode === "cgroup" && this.cgroup?.enabled) {
+        let pids;
+        try {
+          pids = this.cgroup.leafPids(id);
+        } catch {
+          pids = [-1];
+        }
+        if (pids && pids.length) throw new LifecycleError("still_unverified", 409, "Processes remain in the preview's cgroup leaf.");
+        if (pids) this.cgroup.removeLeaf(id);
+      }
+      const cleared = this.registry.update(id, { status: "exited", upstreamPort: null, exitedAt: this.now(), leakReason: null });
+      this.log({ event: "leak_cleared", preview: id });
+      return cleared;
+    });
   }
 
   #markStopped(id, reason) {

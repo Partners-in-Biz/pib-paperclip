@@ -11,6 +11,7 @@
 //   POST /previews/:id/start         {profile: {...}} -> spawns the child (T2; see lifecycle/)
 //   POST /previews/:id/run-ended     the agent run ended; idle stop 10 min later
 //   POST /previews/:id/stop          verified kill, or `leaked` when the process cannot be verified
+//   POST /previews/:id/clear-leaked  `leaked` -> `exited` only when the pid is gone and the leaf is empty
 //   POST /previews/:id/snapshot      {path?, width?, height?} -> {name, at, bytes} (T5; 15 s, one at a time)
 //   GET  /previews/:id/frames        -> {frames: [{name, at, bytes}]}, oldest first
 //   GET  /previews/:id/frames/:name  -> image/png
@@ -142,6 +143,11 @@ export function createAdminHandler({ config, registry, keyring, log, lifecycle =
         }
         const after = await lifecycle.stop(preview.id, "requested");
         return json(res, after.status === "leaked" ? 409 : 200, { id: preview.id, status: after.status, ...(after.leakReason ? { reason: after.leakReason } : {}) });
+      }
+      if (parts[2] === "clear-leaked") {
+        if (!lifecycle) return json(res, 501, { error: "lifecycle_disabled" });
+        const cleared = await lifecycle.clearLeaked(preview.id);
+        return json(res, 200, { id: cleared.id, status: cleared.status });
       }
       if (parts[2] === "start") {
         if (!lifecycle) return json(res, 501, { error: "lifecycle_disabled" });
