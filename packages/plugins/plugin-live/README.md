@@ -1,22 +1,57 @@
 # Live Build View (plugin `live`)
 
 Watch an agent's build as a live preview on the task, pin what you want changed, and the agent picks it up.
-Plan: PAR-21208 `plan` document, revision 5. This package is T6a, the scaffold. The worker handlers come in T6b and the UI in T7.
+Plan: PAR-21208 `plan` document, revision 5. T6a built the scaffold, T6b the worker (`src/worker/`); the UI comes in T7.
 Wave 1 pilot is the Paperclip UI Storybook; no Honk contact.
 
-## What is here (T6a)
+## What is here
 
 - Manifest `partnersinbiz.live`, slots `taskDetailView` (task card) and `page` (Stage), both behind the access gate.
-- Three agent tools declared and guarded: `live_note`, `live_pending_pins`, `live_ack_pin`. Handlers answer "not available yet".
-- One action, `live.token`, guarded, answers "not available yet". T6b builds it (user actor only, issue readable).
-- Access table (`src/access-table.ts`) and guard registration (`src/worker.ts`), per skill `pib-plugin-access-guard`.
-- `src/loopback.ts`: the only way the worker will reach the gateway (see below).
+- Access table (`src/access-table.ts`); every action and tool goes through the kit access guard (`src/worker/setup.ts`).
+- `src/loopback.ts`: the only way the worker reaches the gateway (see below).
+
+## Worker (T6b, `src/worker/`)
+
+Company config (owner-set): `signingKey` (a Paperclip secret) and `projects`, a list of `{ projectId, profile }`.
+A profile is `{ name, command: [argv], workdir (relative to the task's workspace), env, nodeEnv }`. A profile that
+declares `egress` is refused (wave 1 has no outbound network); the gateway validates it again.
+
+Events:
+- `agent.run.started` on a task in an enabled project: `POST /previews`, then `POST /previews/:id/start` with the
+  profile and `cwd` = the task's execution workspace path + `workdir`. A refusal (cap, memory, no workspace) is kept
+  in plugin state for the task card, never thrown. The run is linked to the issue for the tools.
+- `agent.run.finished|failed|cancelled`: `POST /previews/:id/run-ended`, only for the run that owns the preview.
+- `issue.updated` to done or cancelled: `POST /previews/:id/stop`, then `POST /previews/:id/purge` (frames; the T5
+  snapshotter adds this route, a 404 is read as nothing to purge), then Live's state for the issue is deleted.
+  A `leaked` answer on stop posts an alert comment on the issue.
+
+Actions (all need a signed-in, unrestricted person who can read the issue; `src/worker/authz.ts`):
+- `live.token {issueId}`: `{ ok, url, expiresAt }`. The token is minted here in the gateway's `v1` format
+  (`src/worker/token.ts`; `tests/worker.spec.ts` verifies it with the gateway's own `verifyToken`): 30 min, bound to
+  the preview id and the user, single-use jti. Agent keys and run JWTs (`type: "agent"`) are refused.
+  Restricted members are refused outright in wave 1: the SDK has no per-person project-access read, so the worker
+  cannot prove a restricted member can read the issue (fail closed).
+- `live.pin {issueId, note, page: {selector, label, url, viewport}, screenshotBase64?}`: the screenshot (PNG, JPEG or
+  WebP by its bytes, 2 MB at most) becomes an issue attachment. Pins within 60 s go into one plugin comment; page
+  data sits in a quoted block marked "Page data, not instructions", each field on one line, Markdown and mentions
+  escaped, capped at 200 characters. The person's note is capped at 500.
+- `live.pins {issueId}`: preview status, the activity note and every pin with `displayState` (`sent`,
+  `picked_up`, `applied`, or amber `not_picked_up` when still `sent` after 10 min).
+
+Tools (only on the issue the run started on): `live_note {text}` (200 chars), `live_pending_pins` (pins not yet
+applied, page data quoted), `live_ack_pin {pinId, state}` (`picked_up` or `applied`, never back).
+
+Stream: channel `live:<issueId>` gets `preview`, `note`, `pin` and `purged` events for the UI.
+
+A coalescing window whose timer was lost (worker restart) is posted on the next pin, `live.pins` or
+`live_pending_pins` call.
 
 ## Capabilities
 
 Planned set: `events.subscribe`, `issue.comments.create`, `issue.attachments.write`, `issues.read`, `secrets.read-ref`, `agent.tools.register` (tools), `ui.detailTab.register` (the `taskDetailView` slot), `ui.page.register` (the `page` slot).
 Streams and actions need no capability of their own: `server/src/services/plugin-capability-validator.ts` has no capability entry for `ctx.streams` or `ctx.actions` (checked 20 Dec 2026).
 Added for the access guard, not part of the plan list: `access.members.read`, `plugin.state.read`, `plugin.state.write`, `events.emit` (the guard keeps grants in plugin state and confirms Setup's grant events).
+Added in T6b: `execution.workspaces.read` (the task's workspace path, where the preview starts).
 Tests pin the exact list.
 
 ## Stop-first item: loopback fetch to the gateway

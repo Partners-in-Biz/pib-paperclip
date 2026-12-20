@@ -1,7 +1,8 @@
 import type { JsonSchema } from "@paperclipai/plugin-sdk";
 import { secretField } from "@partnersinbiz/pib-plugin-kit";
+import { projectsConfigField } from "./worker/config.js";
 
-/** T6a: the secret only. T6b adds the projects with `live` enabled and their profiles (owner-set, never in the repo). */
+/** The signing key and the projects with `live` enabled, each with its profile (owner-set, never in the repo). */
 export const instanceConfigSchema: JsonSchema = {
   type: "object",
   title: "Live Build View settings",
@@ -11,5 +12,6 @@ export const instanceConfigSchema: JsonSchema = {
       "Preview signing key",
       "Store it as a Paperclip secret. The worker signs preview tokens with it; the gateway holds the same value in its EnvironmentFile.",
     ),
+    projects: projectsConfigField,
   },
 };

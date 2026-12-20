@@ -22,6 +22,7 @@ describe("manifest", () => {
         "issue.attachments.write",
         "issues.read",
         "secrets.read-ref",
+        "execution.workspaces.read",
         "agent.tools.register",
         "ui.detailTab.register",
         "ui.page.register",
@@ -37,9 +38,10 @@ describe("manifest", () => {
     expect(manifest.tools?.map((t) => t.name)).toEqual(["live_note", "live_pending_pins", "live_ack_pin"]);
   });
 
-  it("keeps the signing key a secret ref", () => {
-    const props = (manifest.instanceConfigSchema as { properties: Record<string, { format?: string }> }).properties;
+  it("keeps the signing key a secret ref and has the projects setting", () => {
+    const props = (manifest.instanceConfigSchema as { properties: Record<string, { format?: string; type?: string }> }).properties;
     expect(props.signingKey!.format).toBe("secret-ref");
+    expect(props.projects!.type).toBe("array");
   });
 
   it("loads in the harness and registers its action and tools", async () => {
