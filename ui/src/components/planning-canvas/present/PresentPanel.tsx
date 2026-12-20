@@ -17,6 +17,8 @@ export function PresentPanel({ c }: { c: CanvasController }) {
       renderFrame={(frame, box, goToFrame) => {
         const scale = box.width > 0 && box.height > 0 ? Math.min(box.width / frame.width, box.height / frame.height) * 0.95 : 1;
         const inside = getNodesInsideFrame(frame, nodes);
+        // Above every node, so the link button gets the click, not the node under it.
+        const top = Math.max(0, ...inside.map((n) => n.zIndex)) + 1;
         const shown = [frame, ...inside].map((n) => ({ ...n, x: n.x - frame.x, y: n.y - frame.y }));
         return (
           <div
@@ -46,7 +48,7 @@ export function PresentPanel({ c }: { c: CanvasController }) {
                   data-missing={title === null ? "" : undefined}
                   aria-label={title === null ? "Linked frame is missing" : `Go to frame ${title || "Untitled frame"}`}
                   className="pointer-events-auto absolute cursor-pointer bg-transparent focus-visible:outline-2 focus-visible:outline-ring"
-                  style={{ left: n.x - frame.x, top: n.y - frame.y, width: n.width, height: n.height }}
+                  style={{ left: n.x - frame.x, top: n.y - frame.y, width: n.width, height: n.height, zIndex: top }}
                   onClick={() => {
                     if (title !== null) goToFrame(key);
                   }}

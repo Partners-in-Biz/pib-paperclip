@@ -203,7 +203,7 @@ const NodeView = memo(function NodeView({
         <Render node={node} isEditing={isEditing} theme={theme} linkedNote={linkedNote} c={latest.current} />
       )}
       <NodeLinks issueIds={extraLinks} />
-      {frameTitle !== undefined ? <div className="pointer-events-none absolute right-1 top-1 max-w-2/3"><FrameLinkBadge title={frameTitle} /></div> : null}
+      {frameTitle !== undefined ? <div className="pointer-events-none absolute bottom-full right-0 mb-0.5 max-w-2/3"><FrameLinkBadge title={frameTitle} /></div> : null}
       {RefRender && link?.refKind === "issue" && link.refId ? (
         <div className="pointer-events-auto absolute bottom-full right-0 mb-1"><MadeFromButton keys={madeFromKeys(made, link.refId)} label="from" /></div>
       ) : node.kind === "sticky" && link ? (

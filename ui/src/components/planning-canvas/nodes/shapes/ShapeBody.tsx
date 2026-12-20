@@ -87,10 +87,11 @@ export function ShapeBody({ node, isEditing, strokeHex, onTitleChange, onDone }:
         <span
           className={cn(
             "absolute inset-0 flex items-center justify-center px-3 text-center text-sm font-semibold text-foreground",
+            wireframe && "text-xs font-medium",
             node.shape === "bpmn_pool" && "pl-9",
           )}
         >
-          <span className="max-h-full min-w-0 max-w-full overflow-hidden wrap-anywhere">{node.title || "Shape"}</span>
+          <span className="max-h-full min-w-0 max-w-full overflow-hidden wrap-anywhere">{node.title || (wireframe ? "" : "Shape")}</span>
         </span>
       )}
     </div>

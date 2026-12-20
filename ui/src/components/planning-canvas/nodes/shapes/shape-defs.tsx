@@ -157,7 +157,7 @@ function wfNav(w: number, h: number) {
   return (
     <>
       {rr(w, h, 4)}
-      {[0.12, 0.24, 0.36].map((f) => line(w * f, h * 0.35, w * (f + 0.08), h * 0.35))}
+      {[0.72, 0.8, 0.88].map((f) => line(w * f, h * 0.5, w * (f + 0.05), h * 0.5))}
     </>
   );
 }
@@ -174,8 +174,8 @@ function wfList(w: number, h: number) {
 function wfTextBlock(w: number, h: number) {
   return (
     <>
-      {[0.2, 0.4, 0.6].map((f) => line(I, h * f, w - I, h * f))}
-      {line(I, h * 0.8, w * 0.6, h * 0.8)}
+      {[0.12, 0.27, 0.73].map((f) => line(I, h * f, w - I, h * f))}
+      {line(I, h * 0.88, w * 0.6, h * 0.88)}
     </>
   );
 }

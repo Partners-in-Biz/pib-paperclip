@@ -171,6 +171,7 @@ describe("PresentPanel frame links (PAR-21345)", () => {
     const btns = () => [...el.querySelectorAll<HTMLElement>('[data-testid="present-frame-link"]')];
     expect(el.querySelector('[data-testid="present-title"]')?.textContent).toBe("a");
     expect(btns().map((b) => b.dataset.missing !== undefined)).toEqual([false, true]);
+    expect(btns().every((b) => Number(b.style.zIndex) > 1)).toBe(true); // above the nodes (zIndex 1), so it gets the click
     act(() => btns()[1]!.click());
     expect(el.querySelector('[data-testid="present-title"]')?.textContent).toBe("a");
     act(() => btns()[0]!.click());
