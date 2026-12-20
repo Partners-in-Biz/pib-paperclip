@@ -208,7 +208,13 @@ describe("planning canvas blueprints database support", () => {
 
   it.each([...PLANNING_CANVAS_BLUEPRINT_IDS])("applies %s through the route: every item lands and each marked node is an issue", async (id) => {
     const blueprint = planningCanvasBlueprint(id)!;
-    const res = await apply(session(MEMBER), { blueprintId: id, idempotencyKey: `k-all-${id}`, parentIssue: true });
+    // A fresh caller per id: the 100-issues-per-hour cap is per caller, so adding built-ins must not trip it.
+    const caller = `apply-${randomUUID()}`;
+    const now = new Date();
+    await db.insert(authUsers).values({ id: caller, name: caller, email: `${caller}@example.test`, emailVerified: true, createdAt: now, updatedAt: now });
+    await db.insert(companyMemberships).values({ companyId: Y, principalType: "user", principalId: caller, status: "active", membershipRole: "operator" });
+    await db.insert(principalPermissionGrants).values({ companyId: Y, principalType: "user" as const, principalId: caller, permissionKey: "tasks:assign" });
+    const res = await apply(session(caller), { blueprintId: id, idempotencyKey: `k-all-${id}`, parentIssue: true });
     expect(res.status, res.text).toBe(201);
     const boardId = res.body.board.id as string;
     expect((await items(boardId)).length).toBe(blueprint.items.length);
