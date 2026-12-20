@@ -17,6 +17,7 @@ import {
   planningCanvasOpBatchSchema,
   planningCanvasOpSchema,
   planningCanvasReadQuerySchema,
+  planningCanvasThemeSchema,
   updatePlanningCanvasSharingSchema,
 } from "./planning-canvas.js";
 
@@ -41,6 +42,8 @@ const typedPayload: Partial<Record<PlanningCanvasNodeKind, Record<string, unknow
   file: { data: { assetId: UUID, name: "plan.pdf", mime: "application/pdf", size: 1024 } },
   chart: { data: { type: "bar", tableKey: "table_1", labelColumnId: "c1", valueColumnIds: ["c2"] } },
   flow: { data: { title: "Weekly", steps: ["Collect", "Report"] } },
+  poll: { data: { mode: "poll", question: "Ship it?", options: [{ id: "a", label: "Yes" }, { id: "b", label: "No" }] } },
+  timer: { data: { durationSec: 300 } },
   markdown: { data: { markdown: "# Plan\n\n```mermaid\nflowchart TD\nA-->B\n```" } },
 };
 
@@ -385,6 +388,62 @@ describe("file, chart and slideOrder (wave 2 / 0)", () => {
       expect(connector({ startEnd: "crow_one_many", endEnd: "diamond_filled" })).toBe(true);
       expect(connector({ endEnd: "square" })).toBe(false);
     });
+  });
+});
+
+describe("wave 4 seam (PAR-21336)", () => {
+  const ok = (item: Record<string, unknown>) => planningCanvasItemInputSchema.safeParse(item).success;
+  const pollItem = (data: Record<string, unknown>) => nodeItem("poll", { data });
+
+  it("poll: modes, option caps, optionKeys only for vote, scaleMax range", () => {
+    expect(ok(pollItem({ mode: "scale", question: "How?", scaleMax: 5, sessionId: UUID }))).toBe(true);
+    expect(ok(pollItem({ mode: "vote", question: "Pick", optionKeys: ["a", "b"] }))).toBe(true);
+    expect(ok(pollItem({ mode: "vote", question: "Pick", optionKeys: Array.from({ length: 50 }, (_, i) => `k${i}`) }))).toBe(true);
+    expect(ok(pollItem({ mode: "vote", question: "Pick", optionKeys: Array.from({ length: 51 }, (_, i) => `k${i}`) }))).toBe(false);
+    expect(ok(pollItem({ mode: "poll", question: "Pick", optionKeys: ["a"] }))).toBe(false);
+    expect(ok(pollItem({ mode: "vote", question: "Pick", optionKeys: ["a"], options: [{ id: "a", label: "A" }] }))).toBe(false);
+    expect(ok(pollItem({ mode: "poll", question: "q", options: Array.from({ length: 13 }, (_, i) => ({ id: `o${i}`, label: "x" })) }))).toBe(false);
+    expect(ok(pollItem({ mode: "poll", question: "q".repeat(301) }))).toBe(false);
+    expect(ok(pollItem({ mode: "poll", question: "q", options: [{ id: "a", label: "x".repeat(121) }] }))).toBe(false);
+    expect(ok(pollItem({ mode: "scale", question: "q", scaleMax: 2 }))).toBe(false);
+    expect(ok(pollItem({ mode: "scale", question: "q", scaleMax: 11 }))).toBe(false);
+    expect(ok(pollItem({ mode: "bingo", question: "q" }))).toBe(false);
+    expect(ok(pollItem({ mode: "poll", question: "q", totals: { a: 3 } }))).toBe(false);
+  });
+
+  it("timer: duration 10..7200", () => {
+    const timer = (data: Record<string, unknown>) => ok(nodeItem("timer", { data }));
+    expect(timer({ durationSec: 10 })).toBe(true);
+    expect(timer({ durationSec: 7200, startedAt: "2026-12-20T10:00:00.000Z", pausedRemainingSec: 30 })).toBe(true);
+    expect(timer({ durationSec: 9 })).toBe(false);
+    expect(timer({ durationSec: 7201 })).toBe(false);
+  });
+
+  it("wireframe stencil variants parse", () => {
+    for (const shape of ["wf_browser", "wf_phone", "wf_button", "wf_input", "wf_checkbox", "wf_toggle", "wf_dropdown", "wf_image", "wf_nav", "wf_card", "wf_list", "wf_text_block"]) {
+      expect(ok(nodeItem("shape", { shape })), shape).toBe(true);
+    }
+    expect(ok(nodeItem("shape", { shape: "wf_nope" }))).toBe(false);
+  });
+
+  it("frame link: one per node, next to issue links", () => {
+    const frame = { type: "frame", frameKey: "frame_1" };
+    const issue = { type: "issue", issueId: UUID };
+    expect(ok(nodeItem("sticky", { links: [issue, frame] }))).toBe(true);
+    expect(ok(nodeItem("sticky", { links: [frame, frame] }))).toBe(false);
+    expect(ok(nodeItem("sticky", { links: [frame, issue, { type: "frame", frameKey: "frame_2" }] }))).toBe(false);
+    expect(ok(nodeItem("sticky", { links: [{ type: "frame" }] }))).toBe(false);
+  });
+
+  it("theme: hex colours and the four fonts only", () => {
+    const parse = (theme: unknown) => planningCanvasThemeSchema.safeParse(theme).success;
+    expect(parse({ colors: { blue: "#0a1b2c" }, fonts: { heading: "poppins", body: "inter" } })).toBe(true);
+    expect(parse({})).toBe(true);
+    expect(parse({ colors: { blue: "#0A1B2C" } })).toBe(false);
+    expect(parse({ colors: { blue: "#fff" } })).toBe(false);
+    expect(parse({ colors: { blue: "blue" } })).toBe(false);
+    expect(parse({ colors: { teal: "#000000" } })).toBe(false);
+    expect(parse({ fonts: { body: "comic_sans" } })).toBe(false);
   });
 });
 

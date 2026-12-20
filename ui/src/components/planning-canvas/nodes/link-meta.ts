@@ -1,6 +1,6 @@
 import {
   PLANNING_CANVAS_REF_NODE_KINDS,
-  type PlanningCanvasIssueLink,
+  type PlanningCanvasLink,
   type PlanningCanvasRefNodeKind,
 } from "@paperclipai/shared";
 import type { StoreItem } from "@/components/planning-canvas/store/canvas-op-store";
@@ -26,7 +26,9 @@ export function linkMetaOf(item: StoreItem | undefined | null): NodeLinkMeta | n
   const kind = item.fields.kind as string | undefined;
   const refKind = kind && REF_KINDS.has(kind) ? (kind as PlanningCanvasRefNodeKind) : null;
   const refId = refKind ? ((item.fields.ref as { id?: string } | undefined)?.id ?? null) : null;
-  const links = ((item.fields.links as PlanningCanvasIssueLink[] | undefined) ?? []).map((link) => link.issueId);
+  const links = ((item.fields.links as PlanningCanvasLink[] | undefined) ?? [])
+    .filter((link) => link.type === "issue")
+    .map((link) => link.issueId);
   if (!refKind && links.length === 0) return null;
   return { refKind, refId, links };
 }

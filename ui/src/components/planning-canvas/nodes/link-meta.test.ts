@@ -25,6 +25,16 @@ describe("linkMetaOf", () => {
   });
 });
 
+describe("frame links (PAR-21336)", () => {
+  const frame = { type: "frame", frameKey: "f" };
+  it("a node with only a frame link has no link meta", () => {
+    expect(linkMetaOf(node({ links: [frame] }))).toBeNull();
+  });
+  it("keeps just the issue ids when a frame link sits beside them", () => {
+    expect(linkMetaOf(node({ links: [{ type: "issue", issueId: "a" }, frame] }))).toEqual({ refKind: null, refId: null, links: ["a"] });
+  });
+});
+
 describe("patchLinkMeta", () => {
   it("keeps identity when nothing changed and drops removed nodes", () => {
     const items = new Map<string, StoreItem>([["n1", node({ kind: "agent", ref: { id: "a1" } })]]);

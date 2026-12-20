@@ -4,7 +4,7 @@ import {
   PLANNING_CANVAS_LIMITS,
   extractAgentMentionIds,
   type PlanningCanvasComment,
-  type PlanningCanvasIssueLink,
+  type PlanningCanvasLink,
   type PlanningCanvasMentionState,
   type PlanningCanvasNodeFields,
 } from "@paperclipai/shared";
@@ -266,8 +266,8 @@ export function planningCanvasCommentsService(db: Db, deps: PlanningCanvasCommen
     for (let attempt = 0; attempt < 3; attempt += 1) {
       const item = await liveItem(board, itemKey);
       if (!item || item.itemType !== "node") return;
-      const links: PlanningCanvasIssueLink[] = (item.data as PlanningCanvasNodeFields).links ?? [];
-      if (links.some((link) => link.issueId === issueId)) return;
+      const links: PlanningCanvasLink[] = (item.data as PlanningCanvasNodeFields).links ?? [];
+      if (links.some((link) => link.type === "issue" && link.issueId === issueId)) return;
       if (links.length >= PLANNING_CANVAS_LIMITS.linksMax) return;
       const response = await ops.applyOps({
         companyId: board.companyId,

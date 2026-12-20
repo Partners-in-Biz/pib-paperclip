@@ -5,7 +5,7 @@ import {
   PLANNING_CANVAS_LIMITS,
   PLANNING_CANVAS_REF_NODE_KINDS,
   type PlanningCanvasHandoff,
-  type PlanningCanvasIssueLink,
+  type PlanningCanvasLink,
   type PlanningCanvasIssueQuery,
   type PlanningCanvasNodeFields,
   type PlanningCanvasRefNodeKind,
@@ -220,12 +220,12 @@ export function planningCanvasLinksService(db: Db, deps: PlanningCanvasLinksDeps
     let pending = links;
     for (let attempt = 0; attempt < 3 && pending.length > 0; attempt += 1) {
       const items = new Map((await liveNodes(board, [...new Set(pending.map((link) => link.itemKey))])).map((row) => [row.itemKey, row]));
-      const byKey = new Map<string, { version: number; links: PlanningCanvasIssueLink[] }>();
+      const byKey = new Map<string, { version: number; links: PlanningCanvasLink[] }>();
       for (const { itemKey, issueId } of pending) {
         const item = items.get(itemKey);
         if (!item) continue;
         const entry = byKey.get(itemKey) ?? { version: item.version, links: [...((item.data as PlanningCanvasNodeFields).links ?? [])] };
-        if (!entry.links.some((link) => link.issueId === issueId) && entry.links.length < PLANNING_CANVAS_LIMITS.linksMax) {
+        if (!entry.links.some((link) => link.type === "issue" && link.issueId === issueId) && entry.links.length < PLANNING_CANVAS_LIMITS.linksMax) {
           entry.links.push({ type: "issue", issueId });
         }
         byKey.set(itemKey, entry);

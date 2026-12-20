@@ -133,7 +133,7 @@ async function hydrateRefs(
     if (row.itemType !== "node") continue;
     const node = row.data as PlanningCanvasNodeFields;
     if (node.ref && node.kind in wanted) wanted[node.kind as keyof typeof wanted].add(node.ref.id);
-    for (const link of node.links ?? []) wanted.issue.add(link.issueId);
+    for (const link of node.links ?? []) if (link.type === "issue") wanted.issue.add(link.issueId);
   }
   const refs: PlanningCanvasRefMap = {};
   for (const ids of Object.values(wanted)) for (const id of ids) refs[id] = { hidden: true };
@@ -559,7 +559,7 @@ export async function rebuildPlanningCanvasLegacyBlobs(
         if (item.itemType !== "node") continue;
         const node = item.data as PlanningCanvasNodeFields;
         if (node.kind === "issue" && node.ref) issueIds.add(node.ref.id);
-        for (const link of node.links ?? []) issueIds.add(link.issueId);
+        for (const link of node.links ?? []) if (link.type === "issue") issueIds.add(link.issueId);
       }
       const refs: PlanningCanvasRefMap = {};
       for (const part of chunks([...issueIds].filter((issueId) => UUID.test(issueId)))) {

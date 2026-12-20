@@ -51,6 +51,19 @@ export const CANVAS_SHAPE_VARIANTS = [
   "erd_weak_entity",
   "erd_relationship",
   "erd_attribute",
+  // Wave 4 (PAR-21336): wireframe stencils. These names are the 11a contract.
+  "wf_browser",
+  "wf_phone",
+  "wf_button",
+  "wf_input",
+  "wf_checkbox",
+  "wf_toggle",
+  "wf_dropdown",
+  "wf_image",
+  "wf_nav",
+  "wf_card",
+  "wf_list",
+  "wf_text_block",
 ] as const;
 
 export type CanvasShapeVariant = (typeof CANVAS_SHAPE_VARIANTS)[number];
@@ -144,6 +157,9 @@ export const PLANNING_CANVAS_NODE_KINDS = [
   "file",
   "chart",
   "flow",
+  // Wave 4 (PAR-21336): live poll and shared timer. Totals are never stored in node data.
+  "poll",
+  "timer",
 ] as const;
 export type PlanningCanvasNodeKind = (typeof PLANNING_CANVAS_NODE_KINDS)[number];
 
@@ -244,6 +260,16 @@ export const PLANNING_CANVAS_LIMITS = {
   webLinkPreviewTitleMaxLength: 200,
   webLinkPreviewDescriptionMaxLength: 500,
   webLinkPreviewSiteNameMaxLength: 100,
+  /** Poll node (PAR-21336): question, option label, option count, vote-mode item keys, scale top. */
+  pollQuestionMaxLength: 300,
+  pollOptionLabelMaxLength: 120,
+  pollOptionsMax: 12,
+  pollOptionKeysMax: 50,
+  pollScaleMin: 3,
+  pollScaleMax: 10,
+  /** Timer node (PAR-21336): duration range in seconds. */
+  timerDurationMinSec: 10,
+  timerDurationMaxSec: 7200,
 } as const;
 
 export const PLANNING_CANVAS_BOARD_CAPS: Record<PlanningCanvasItemType, number> = {
@@ -255,6 +281,43 @@ export const PLANNING_CANVAS_BOARD_CAPS: Record<PlanningCanvasItemType, number> 
 export interface PlanningCanvasIssueLink {
   type: "issue";
   issueId: string;
+}
+
+/** Link from a node to a frame on the same board (PAR-21336). At most one per node. */
+export interface PlanningCanvasFrameLink {
+  type: "frame";
+  frameKey: string;
+}
+
+export type PlanningCanvasLink = PlanningCanvasIssueLink | PlanningCanvasFrameLink;
+
+export const PLANNING_CANVAS_POLL_MODES = ["vote", "poll", "scale", "ranking", "wordcloud"] as const;
+export type PlanningCanvasPollMode = (typeof PLANNING_CANVAS_POLL_MODES)[number];
+
+export interface PlanningCanvasPollData {
+  mode: PlanningCanvasPollMode;
+  question: string;
+  options?: Array<{ id: string; label: string }>;
+  /** Vote mode: the cards being voted on. */
+  optionKeys?: string[];
+  scaleMax?: number;
+  sessionId?: string;
+}
+
+export interface PlanningCanvasTimerData {
+  durationSec: number;
+  startedAt?: string;
+  pausedRemainingSec?: number;
+}
+
+/** Fonts a board or company theme may name (PAR-21336). */
+export const PLANNING_CANVAS_THEME_FONTS = ["inter", "merriweather", "poppins", "caveat"] as const;
+export type PlanningCanvasThemeFont = (typeof PLANNING_CANVAS_THEME_FONTS)[number];
+
+/** Board theme and company palette (PAR-21336). Colors are `#rrggbb`. */
+export interface PlanningCanvasTheme {
+  colors?: Partial<Record<CanvasNodeColor, string>>;
+  fonts?: { heading?: PlanningCanvasThemeFont; body?: PlanningCanvasThemeFont };
 }
 
 export interface PlanningCanvasRef {
@@ -474,7 +537,7 @@ export interface PlanningCanvasNodeFields {
   content: string;
   noteId?: string | null;
   shape?: CanvasShapeVariant;
-  links?: PlanningCanvasIssueLink[];
+  links?: PlanningCanvasLink[];
   ref?: PlanningCanvasRef;
   data?: PlanningCanvasTypedData;
   /** Slide position of a frame (0-based). Frames only. */

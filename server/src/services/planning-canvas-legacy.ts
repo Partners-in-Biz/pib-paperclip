@@ -12,7 +12,7 @@ import {
   planningCanvasLegacyElementFields,
   planningCanvasNodeFieldsSchema,
   planningCanvasStrokeFieldsSchema,
-  type PlanningCanvasIssueLink,
+  type PlanningCanvasLink,
   type PlanningCanvasItemFields,
   type PlanningCanvasItemType,
   type PlanningCanvasNodeFields,
@@ -254,7 +254,7 @@ export async function applyLegacyBlobInTx(
     const fields = planningCanvasLegacyElementFields(
       itemType,
       element as never,
-      itemType === "node" ? (before.links as PlanningCanvasIssueLink[] | undefined) : undefined,
+      itemType === "node" ? (before.links as PlanningCanvasLink[] | undefined) : undefined,
     );
     if (before.legacyId !== undefined) fields.legacyId = before.legacyId;
     const fieldNames = changedFieldNames(before, fields);

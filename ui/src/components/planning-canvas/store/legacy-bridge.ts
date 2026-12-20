@@ -6,7 +6,7 @@ import {
   type CanvasConnector,
   type CanvasNode,
   type CanvasStroke,
-  type PlanningCanvasIssueLink,
+  type PlanningCanvasLink,
   type PlanningCanvasItemType,
   type PlanningCanvasRefMap,
 } from "@paperclipai/shared";
@@ -42,7 +42,7 @@ export function elementToItem(itemType: PlanningCanvasItemType, element: CanvasE
     for (const field of editable) fields[field] = (element as CanvasNode)[field];
     return { itemType, fields };
   }
-  const mapped = planningCanvasLegacyElementFields(itemType, element, prevFields.links as PlanningCanvasIssueLink[] | undefined);
+  const mapped = planningCanvasLegacyElementFields(itemType, element, prevFields.links as PlanningCanvasLink[] | undefined);
   return { itemType, fields: defined({ ...prevFields, ...mapped }) };
 }
 
@@ -61,7 +61,8 @@ export function itemToElement(key: string, item: StoreItem, identifiers: Readonl
     return defined({ id: key, fromNodeId: fromKey, toNodeId: toKey, label, color, dashed, startEnd, endEnd }) as unknown as CanvasConnector;
   }
   const refs: PlanningCanvasRefMap = {};
-  for (const link of (item.fields.links as PlanningCanvasIssueLink[] | undefined) ?? []) {
+  for (const link of (item.fields.links as PlanningCanvasLink[] | undefined) ?? []) {
+    if (link.type !== "issue") continue;
     const identifier = identifiers.get(link.issueId);
     if (identifier) refs[link.issueId] = { label: identifier, identifier };
   }

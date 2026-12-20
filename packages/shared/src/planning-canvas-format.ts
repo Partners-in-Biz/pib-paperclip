@@ -12,6 +12,7 @@ import {
   type PlanningCanvasConnectorFields,
   type PlanningCanvasEmbedData,
   type PlanningCanvasIssueLink,
+  type PlanningCanvasLink,
   type PlanningCanvasItem,
   type PlanningCanvasItemType,
   type PlanningCanvasKanbanData,
@@ -167,8 +168,12 @@ function exportNodeLabel(node: PlanningCanvasNodeFields, refs: PlanningCanvasRef
   return planningCanvasNodeLabel(node, refs);
 }
 
-function linkLabels(links: PlanningCanvasIssueLink[] | undefined, refs: PlanningCanvasRefMap) {
-  return (links ?? []).map((link) => refLabel(refs[link.issueId]));
+function issueLinks(links: PlanningCanvasLink[] | undefined): PlanningCanvasIssueLink[] {
+  return (links ?? []).filter((link): link is PlanningCanvasIssueLink => link.type === "issue");
+}
+
+function linkLabels(links: PlanningCanvasLink[] | undefined, refs: PlanningCanvasRefMap) {
+  return issueLinks(links).map((link) => refLabel(refs[link.issueId]));
 }
 
 function issueQueryText(source: PlanningCanvasKanbanData["source"] | PlanningCanvasTimelineData["source"]) {
@@ -260,7 +265,7 @@ export function planningCanvasItemsToLegacyBlob(
 ): { nodes: CanvasNode[]; connectors: CanvasConnector[]; strokes: CanvasStroke[]; viewport: CanvasViewport } {
   const nodes = ofType(items, "node").sort(byDrawOrder).map((item): CanvasNode => {
     const fields = item.data as PlanningCanvasNodeFields;
-    const firstLink = fields.links?.[0];
+    const firstLink = issueLinks(fields.links)[0];
     const linked = firstLink ? options.refs[firstLink.issueId] : undefined;
     const legacy = isLegacyPlanningCanvasNodeKind(fields.kind);
     // A kind this build does not know passes through by name; the UI draws it as a placeholder card.
@@ -320,7 +325,7 @@ export function planningCanvasItemsToLegacyBlob(
 export function planningCanvasLegacyElementFields(
   itemType: PlanningCanvasItemType,
   element: CanvasNode | CanvasConnector | CanvasStroke,
-  existingLinks?: PlanningCanvasIssueLink[],
+  existingLinks?: PlanningCanvasLink[],
 ): Record<string, unknown> {
   if (itemType === "connector") {
     const { id: _id, fromNodeId, toNodeId, ...rest } = element as CanvasConnector;
@@ -333,10 +338,10 @@ export function planningCanvasLegacyElementFields(
   const { id: _id, handedOffIssueId, handedOffIssueIdentifier: _identifier, ...rest } = element as CanvasNode;
   const links = existingLinks ?? [];
   if (!handedOffIssueId) return links.length > 0 ? { ...rest, links } : rest;
-  if (links[0]?.issueId === handedOffIssueId) return { ...rest, links };
+  if (issueLinks(links)[0]?.issueId === handedOffIssueId) return { ...rest, links };
   return {
     ...rest,
-    links: [{ type: "issue", issueId: handedOffIssueId }, ...links.filter((link) => link.issueId !== handedOffIssueId)].slice(0, 50),
+    links: [{ type: "issue", issueId: handedOffIssueId }, ...links.filter((link) => link.type !== "issue" || link.issueId !== handedOffIssueId)].slice(0, 50),
   };
 }
 

@@ -5,6 +5,7 @@ import type {
   PlanningCanvasMemberAccess,
   PlanningCanvasPartnerProjectAccess,
   PlanningCanvasScope,
+  PlanningCanvasTheme,
 } from "@paperclipai/shared";
 import { agents } from "./agents.js";
 import { companies } from "./companies.js";
@@ -34,6 +35,8 @@ export const planningCanvases = pgTable(
      * Read only for `scope = 'project'`; inert until the Shared Projects resolver lands.
      */
     partnerProjectAccess: text("partner_project_access").$type<PlanningCanvasPartnerProjectAccess>().notNull().default("none"),
+    /** Board theme (PAR-21336, migration 0475). Null = the company palette, then the built-in look. */
+    theme: jsonb("theme").$type<PlanningCanvasTheme>(),
     revision: bigint("revision", { mode: "number" }).notNull().default(0),
     purgedThroughRevision: bigint("purged_through_revision", { mode: "number" }).notNull().default(0),
     archivedAt: timestamp("archived_at", { withTimezone: true }),
