@@ -410,6 +410,11 @@ export type LiveFallbackReason = "no_key" | "budget_day" | "budget_month" | "sta
  * `params.provider: "grok"` asks for Grok whatever the setting (the panel's restart after Gemini failed before
  * its first audio, plan T3a): no reservation, no Gemini mint.
  */
+/** The task issue id a panel sent with its call; anything but a non-empty string is no task. */
+function taskIssueIdOf(params: Record<string, unknown>): string | null {
+  return typeof params.issueId === "string" && params.issueId.trim() ? params.issueId.trim() : null;
+}
+
 export async function liveSessionAction(
   ctx: PluginContext,
   context: PluginPerformActionContext,
@@ -461,6 +466,7 @@ async function geminiLiveSession(
     companyId,
     userId,
     agentId: typeof params.agentId === "string" ? params.agentId : null,
+    issueId: taskIssueIdOf(params),
     category: "voice_live" as const,
     biller: "google" as const,
     provider: "gemini" as const,
@@ -520,6 +526,7 @@ async function grokLiveSession(
     companyId,
     userId,
     agentId: typeof params.agentId === "string" ? params.agentId : null,
+    issueId: taskIssueIdOf(params),
     category: "voice_live",
     direction: "debit",
     biller: "xai",
@@ -648,6 +655,7 @@ export async function speakAction(
       companyId,
       userId,
       agentId,
+      issueId: taskIssueIdOf(params),
       category: "voice_tts",
       direction: "debit",
       biller: provider === "gemini" ? "google" : "xai",

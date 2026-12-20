@@ -759,7 +759,7 @@ export class DirectSession {
       return null;
     }
     try {
-      const out = (await this.opts.speak({ agentId, text, provider })) as { audio?: unknown; sampleRate?: unknown; error?: unknown; providerMs?: unknown } | null;
+      const out = (await this.opts.speak({ agentId, text, provider, ...(this.opts.context.kind === "task" && this.opts.context.issueId ? { issueId: this.opts.context.issueId } : {}) })) as { audio?: unknown; sampleRate?: unknown; error?: unknown; providerMs?: unknown } | null;
       if (typeof out?.audio !== "string" || !out.audio) {
         this.speakFailure = `${provider} ${typeof out?.error === "string" ? out.error : "returned no audio"}`;
         return null;
