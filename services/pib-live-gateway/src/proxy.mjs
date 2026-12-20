@@ -5,7 +5,7 @@ import { request as httpRequest } from "node:http";
 import { connect } from "node:net";
 import { ACTIVE_STATUSES, ID_RE } from "./registry.mjs";
 import { rewriteRequestHeaders, rewriteResponseHeaders, securityHeaders } from "./headers.mjs";
-import { CLIENT_PATH, MAX_HTML_BYTES, PLACEHOLDER_CLIENT, decodeBody, injectClient, isHtml } from "./inject.mjs";
+import { CLIENT_PATH, MAX_HTML_BYTES, buildClient, decodeBody, injectClient, isHtml } from "./inject.mjs";
 import {
   TOKEN_PARAM,
   TokenError,
@@ -31,6 +31,7 @@ export function previewIdFromHost(hostHeader, suffix) {
 
 export function createPublicHandlers({ config, registry, keyring, bootTime, jtiStore, log, injectHtml = injectClient, now = Date.now }) {
   const sec = securityHeaders(config.frameAncestor);
+  const clientJs = buildClient(config.frameAncestor);
 
   function send(res, status, body, extra = {}) {
     res.writeHead(status, { ...sec, "content-type": "text/plain; charset=utf-8", "cache-control": "no-store", ...extra });
@@ -103,7 +104,7 @@ export function createPublicHandlers({ config, registry, keyring, bootTime, jtiS
 
     if (url.pathname === CLIENT_PATH) {
       finish(200, { preview: preview.id });
-      return send(res, 200, PLACEHOLDER_CLIENT, { "content-type": "text/javascript; charset=utf-8" });
+      return send(res, 200, clientJs, { "content-type": "text/javascript; charset=utf-8" });
     }
     if (!preview.upstreamPort) {
       finish(503, { preview: preview.id });
