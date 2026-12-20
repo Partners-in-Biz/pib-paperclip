@@ -476,6 +476,14 @@ export function createPlanningCanvasHub(db: Db, opts: PlanningCanvasHubOptions =
       for (const client of [...entry.clients]) void recheck(client);
       return;
     }
+    if (event.type === "engage.changed") {
+      // Members only: partners and guests cannot read engage results (PAR-21337).
+      const message = JSON.stringify(event.sessionId ? { type: "engage.changed", sessionId: event.sessionId } : { type: "engage.changed", itemKey: event.itemKey });
+      for (const client of readers(boardId)) {
+        if (client.partnerCompanyId === null && client.guest === null) send(client, message);
+      }
+      return;
+    }
     const message = opsMessage(event);
     let redacted: typeof event.items | null = null;
     for (const client of entry.clients) {

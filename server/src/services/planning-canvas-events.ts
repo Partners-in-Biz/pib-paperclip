@@ -39,7 +39,20 @@ export interface PlanningCanvasAccessChangedEvent {
   reason: "sharing" | "archived" | "restored" | "deleted" | "grant_revoked" | "grant_allowed" | "partner_share" | "invite_link";
 }
 
-export type PlanningCanvasEvent = PlanningCanvasOpsAppliedEvent | PlanningCanvasAccessChangedEvent;
+/**
+ * Engage results or reactions changed (PAR-21337, check 3, Q-4d): open boards
+ * fetch the results again. Coalesced to one per 3 s per session or item, and
+ * carries only the session id or the item key: no actor, answer, mode or count.
+ */
+export interface PlanningCanvasEngageChangedEvent {
+  type: "engage.changed";
+  companyId: string;
+  boardId: string;
+  sessionId?: string;
+  itemKey?: string;
+}
+
+export type PlanningCanvasEvent = PlanningCanvasOpsAppliedEvent | PlanningCanvasAccessChangedEvent | PlanningCanvasEngageChangedEvent;
 export type PlanningCanvasEventListener = (event: PlanningCanvasEvent) => void;
 
 const emitter = new EventEmitter();
