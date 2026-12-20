@@ -282,6 +282,15 @@ describe.skipIf(!available)("pen names: actions, tools, read-time author and pro
     await expect(act("pen-names.profile", { penNameId: p.id }, CO2)).rejects.toThrow(/pen_name_not_found/);
   });
 
+  it("create and update ignore the renderEnvironment the SDK host adds to every action (PAR-21461)", async () => {
+    const withEnv = { renderEnvironment: null };
+    const created = await act<{ id: string; name: string }>("create-pen-name", { name: "Render Env Pen", ...withEnv });
+    expect(created.name).toBe("Render Env Pen");
+    const updated = await act<{ tagline: string }>("update-pen-name", { penNameId: created.id, tagline: "Hi", ...withEnv });
+    expect(updated.tagline).toBe("Hi");
+    await expect(act("create-pen-name", { name: "Bad", bogus: 1, ...withEnv })).rejects.toThrow(/unknown_field/);
+  });
+
   it("the agent tools create, update, list and read a pen name, and books-create-book takes penNameId", async () => {
     const created = await tool("books-create-pen-name", { name: "Tool Pen", genres: ["Sci-fi"] });
     expect(created.error).toBeUndefined();
