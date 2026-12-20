@@ -31,7 +31,7 @@ import {
   heartbeatService,
   accessService,
 } from "../services/index.js";
-import { assertBoard, assertCompanyAccess, assertCompanyOwner, getAccessibleResource, getActorInfo } from "./authz.js";
+import { assertBoard, assertCompanyAccess, assertCompanyOwner, decideIssueAccessForActor, getAccessibleResource, getActorInfo } from "./authz.js";
 import { fetchCompanyQuotaWindows } from "../services/quota-windows.js";
 import { badRequest, forbidden, HttpError } from "../errors.js";
 import type { PluginWorkerManager } from "../services/plugin-worker-manager.js";
@@ -179,22 +179,11 @@ export function costRoutes(
     assigneeUserId: string | null;
     status: string;
   }) {
-    const decision = await access.decide({
-      actor: req.actor,
-      action: "issue:read",
-      resource: {
-        type: "issue",
-        companyId: issue.companyId,
-        issueId: issue.id,
-        projectId: issue.projectId,
-        parentIssueId: issue.parentId,
-        assigneeAgentId: issue.assigneeAgentId,
-        assigneeUserId: issue.assigneeUserId,
-        status: issue.status,
-      },
-    });
+    // Same decision as the issue read (resource and scope), and the same 404 on a
+    // denial, so a private issue's UUID cannot be confirmed through cost-summary.
+    const decision = await decideIssueAccessForActor(access, req.actor, issue, "issue:read");
     if (decision.allowed) return true;
-    res.status(403).json({ error: "Issue costs are outside this actor's authorization boundary" });
+    res.status(404).json({ error: "Issue not found" });
     return false;
   }
 

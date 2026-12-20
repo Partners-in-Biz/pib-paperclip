@@ -283,6 +283,42 @@ describe("cost routes", () => {
     });
   });
 
+  it("returns 404 (not 403) on cost-summary of a private flow-run issue the caller cannot see; owner gets 200", async () => {
+    const privateFlowIssue = {
+      id: "issue-flow-1",
+      companyId: "company-1",
+      identifier: "PC1A2-9",
+      projectId: null,
+      parentId: null,
+      assigneeAgentId: null,
+      assigneeUserId: "owner-user",
+      status: "in_progress",
+      originKind: "planning_canvas_flow",
+      visibility: "private",
+    };
+    mockIssueService.getById.mockResolvedValue(privateFlowIssue);
+    mockAccessService.decide.mockImplementation(async (input: any) => {
+      const allowed = input.actor.userId === "owner-user";
+      return { allowed, action: input.action, reason: allowed ? "allow_test" : "deny_issue_private", explanation: "test" };
+    });
+    const actorFor = (userId: string) => ({
+      type: "board",
+      userId,
+      source: "session",
+      isInstanceAdmin: false,
+      companyIds: ["company-1"],
+    });
+
+    const denied = await request(createAppWithActor(actorFor("other-user"))).get("/api/issues/issue-flow-1/cost-summary");
+    expect(denied.status).toBe(404);
+    expect(denied.body).toEqual({ error: "Issue not found" });
+    expect(mockCostService.issueTreeSummary).not.toHaveBeenCalled();
+
+    const allowed = await request(createAppWithActor(actorFor("owner-user"))).get("/api/issues/issue-flow-1/cost-summary");
+    expect(allowed.status).toBe(200);
+    expect(mockCostService.issueTreeSummary).toHaveBeenCalledWith("company-1", "issue-flow-1", { excludeRoot: false });
+  });
+
   it("returns 400 for invalid finance event list limits", async () => {
     const { parseCostLimit } = loadCostParsers();
     for (const limit of ["0", "25garbage", "1.5", ["25"], "501"]) expect(() => parseCostLimit({ limit })).toThrow(/invalid 'limit'/i);
