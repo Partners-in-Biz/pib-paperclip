@@ -3,7 +3,7 @@
  * the xAI and ElevenLabs path in voiceover.ts is untouched.
  *
  * Money rules (plan "Existing refund, retry and catch-all paths", AC4b), the same as Gemini music (music.ts):
- * - the USD 30 Gemini cap is checked and the reserve written under `provider:gemini`, a lock shared by every company,
+ * - the USD 8 Gemini cap is checked and the reserve written under `provider:gemini`, a lock shared by every company,
  *   nested inside the company lock (the music lock order); the row's provider is `gemini`;
  * - only a typed `charged: "no"` failure (400, 401, 403, 404, 429 on create) is refunded, and only by the call that
  *   moves the row out of `synthesizing`, so a race with the stale-row sweeper refunds at most once;

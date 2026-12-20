@@ -11,7 +11,7 @@
  * - inputs over 4,000 characters are refused before anything is written;
  * - one `generations` row, provider `gemini`, inserted as `synthesizing` (never a queue status: the generation queue
  *   would pick it up) with a 0.4-credit reserve (USD 0.025, the bound in the contract), under the company lock and then
- *   the shared `provider:gemini` lock, after the USD 30 Gemini cap, the company/client cap and the run limit;
+ *   the shared `provider:gemini` lock, after the USD 8 Gemini cap, the company/client cap and the run limit;
  * - settled `succeeded` with `asset_id` NULL (text is not a file) or `failed`; only a typed `charged:"no"` refusal is
  *   refunded, by the call that moves the row, so a race with the sweeper refunds at most once;
  * - a timeout (20 s), a network error, a 5xx, `incomplete` or an answer Studio can't use keeps the reserve; usage above

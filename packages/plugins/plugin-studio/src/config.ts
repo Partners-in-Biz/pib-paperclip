@@ -54,7 +54,7 @@ export function instanceConfigSchema(): JsonSchema {
         properties: {
           apiKey: secretField(
             "API key",
-            "Gemini API key (Paperclip Secret GEMINI_API_KEY) for Lyria music, Nano Banana images, Gemini voice, Omni video and Gemini 4 writing. Studio stops all Gemini use at USD 30 a month, across every company.",
+            "Gemini API key (Paperclip Secret GEMINI_API_KEY) for Lyria music, Nano Banana images, Gemini voice, Omni video and Gemini 4 writing. Studio stops all Gemini use at USD 8 a month, across every company.",
           ),
         },
       },

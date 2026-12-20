@@ -54,11 +54,11 @@ export const LIVE_SCREEN_MICRO_USD_PER_MIN = 4_000;
 
 /**
  * Instance-wide caps. Q1 set USD 1 a day and USD 5 a month: one slice is now USD 0.61 (LOW), so that was one 5-minute
- * slice a day. PAR-16828 (Gemini Live is the default conversation): USD 5 a UTC day (8 slices, 40 min nominal) and
- * USD 25 a UTC month (41 slices, about 3.4 h nominal; about R460). The counts are nominal worst cases.
+ * slice a day. PAR-16828 raised them to USD 5 a day and USD 25 a month; PAR-17829 T1 lowers them to USD 2 a UTC day (3 slices,
+ * 15 min nominal) and USD 10 a UTC month (16 slices, about 80 min nominal). The counts are nominal worst cases.
  */
-export const LIVE_DAY_CAP_MICRO_USD = 5_000_000;
-export const LIVE_MONTH_CAP_MICRO_USD = 25_000_000;
+export const LIVE_DAY_CAP_MICRO_USD = 2_000_000;
+export const LIVE_MONTH_CAP_MICRO_USD = 10_000_000;
 
 /**
  * What one slice reserves: LOW is 5 x (23,000 + 3,000 + 96,000) = 610,000 micro-USD (USD 0.61); with screen share

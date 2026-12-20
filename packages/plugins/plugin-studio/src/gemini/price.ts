@@ -1,5 +1,5 @@
 /**
- * Gemini API prices, the usage settle rule and the USD 30/month hard cap (PAR-16129, plan PAR-16114 T1 AC3-AC4).
+ * Gemini API prices, the usage settle rule and the USD 8/month hard cap (PAR-16129, plan PAR-16114 T1 AC3-AC4).
  * Owner: Ada; change by PR.
  *
  * Source: Google's pricing table, https://ai.google.dev/gemini-api/docs/pricing (served as
@@ -32,14 +32,14 @@ export const GEMINI_PRICING_URL = "https://ai.google.dev/gemini-api/docs/pricing
 export const GEMINI_PRICES_READ_ON = "2026-12-08";
 
 /**
- * USD 30 a month across every company: 480 credits. Peet approved USD 40 of Gemini credit a month (PAR-10142), and
- * PiB confirmed USD 30 for Studio (PAR-16128). The same USD 40 also pays the Voice plugin's Gemini TTS (its own key
+ * USD 8 a month across every company: 128 credits. Lowered from USD 30 by PAR-17829 T1 (PiB, plan rev 3 allocation
+ * table). Peet approved USD 40 of Gemini credit a month (PAR-10142); Studio was first set to USD 30 (PAR-16128). The same USD 40 also pays the Voice plugin's Gemini TTS (its own key
  * spend, which Studio cannot see), manual AI Studio use, a Google price change before a PR lands and two workers
  * passing the check at once during a rolling release (worst case about USD 3.25). A cap equal to the whole credit
- * would put the first overshoot on Peet's card; USD 30 keeps USD 10 headroom. Changing it needs a PR, like
+ * would put the first overshoot on Peet's card; the old USD 30 kept USD 10 headroom, USD 8 leaves more. Changing it needs a PR, like
  * STABLE_AUDIO_MONTHLY_USD_CAP.
  */
-export const GEMINI_MONTHLY_USD_CAP = 30;
+export const GEMINI_MONTHLY_USD_CAP = 8;
 
 export const GEMINI_MODELS = {
   musicClip: "lyria-3-clip-preview",
@@ -158,7 +158,7 @@ export function settleCredits(estimate: number, usageCredits: number | null): nu
   return Math.max(estimate, usageCredits);
 }
 
-/** The monthly cap in credits: 480. */
+/** The monthly cap in credits: 128. */
 export const geminiCapCredits = (): number => usdToCredits(GEMINI_MONTHLY_USD_CAP);
 
 /** Credits spent on Gemini this period, all companies, refunds and adjusts netted. */

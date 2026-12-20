@@ -1,7 +1,7 @@
 /**
  * Music (PAR-10256 T2, plan PAR-10138): a prompt becomes an MP3, a kind-audio Library asset, and, when it
  * is ready within MUSIC_WAIT_MS, an audio clip at `at`. One `synthesizing` row, one reserve.
- * Provider: Gemini Lyria (default, USD 30/month cap, PAR-16130) or Stable Audio (USD 25/month cap, Peet-approved
+ * Provider: Gemini Lyria (default, USD 8/month cap, PAR-16130) or Stable Audio (USD 25/month cap, Peet-approved
  * PAR-10127); one reserve per track at the provider's price. Money rules: the cap is checked and the reserve written under one
  * lock shared by every company; only `charged: "no"` outcomes are refunded, and only by the call that moves the row out
  * of `synthesizing` (so the stale-row sweeper cannot cause a double refund); `"maybe"` is never refunded.

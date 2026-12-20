@@ -1,4 +1,4 @@
-/** Gemini USD 30 monthly cap on a real Postgres (PAR-16129, plan PAR-16114 T1 AC4-AC5). */
+/** Gemini USD 8 monthly cap on a real Postgres (PAR-16129, plan PAR-16114 T1 AC4-AC5). */
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import type { PluginContext } from "@paperclipai/plugin-sdk";
 import { checkGeminiCap, geminiUsage } from "../src/gemini/price.js";
@@ -67,12 +67,12 @@ describe.skipIf(!available)("Gemini monthly cap (PAR-16129)", () => {
     expect(await geminiUsage(ctxOf(), PERIOD)).toBe(11.3706);
   });
 
-  it("at 479 a 1-credit job fits exactly; at 479.5 it is refused with provider_cap_reached", async () => {
-    await row("gemini", CO, "reserve", 300);
-    await row("gemini", OTHER, "reserve", 179);
-    await expect(checkGeminiCap(ctxOf(), PERIOD, 1)).resolves.toBe(479);
+  it("at 127 a 1-credit job fits exactly; at 127.5 it is refused with provider_cap_reached", async () => {
+    await row("gemini", CO, "reserve", 100);
+    await row("gemini", OTHER, "reserve", 27);
+    await expect(checkGeminiCap(ctxOf(), PERIOD, 1)).resolves.toBe(127);
     await row("gemini", OTHER, "reserve", 0.5);
-    await expect(checkGeminiCap(ctxOf(), PERIOD, 1)).rejects.toMatchObject({ code: "provider_cap_reached", message: expect.stringContaining("USD 30") });
+    await expect(checkGeminiCap(ctxOf(), PERIOD, 1)).rejects.toMatchObject({ code: "provider_cap_reached", message: expect.stringContaining("USD 8") });
   });
 
   it("a throwing usage read fails closed", async () => {
@@ -85,18 +85,18 @@ describe.skipIf(!available)("Gemini monthly cap (PAR-16129)", () => {
     await row("stability", CO, "reserve", 400);
     await row("higgsfield", CO, "reserve", 999);
     await row("xai", OTHER, "reserve", 5);
-    await row("gemini", CO, "reserve", 470, "2026-11");
+    await row("gemini", CO, "reserve", 100, "2026-11");
     expect(await geminiUsage(ctxOf(), PERIOD)).toBe(10);
-    await expect(checkGeminiCap(ctxOf(), PERIOD, 470)).resolves.toBe(10);
+    await expect(checkGeminiCap(ctxOf(), PERIOD, 100)).resolves.toBe(10);
   });
 
   it("overview shows Gemini USD spent and the cap, and unknown (with every other field) when the read throws", async () => {
     // overview reads the current month, so the rows are written for it.
-    await row("gemini", CO, "reserve", 96, currentPeriod());
-    await row("gemini", OTHER, "reserve", 64, currentPeriod());
+    await row("gemini", CO, "reserve", 64, currentPeriod());
+    await row("gemini", OTHER, "reserve", 32, currentPeriod());
     await row("stability", CO, "reserve", 160, currentPeriod());
     const ok = await overview(ctxOf(), CO, "unrestricted");
-    expect(ok.geminiUsage).toEqual({ status: "ok", provider: "gemini", period: currentPeriod(), usedUsd: 10, capUsd: 30, remainingUsd: 20 });
+    expect(ok.geminiUsage).toEqual({ status: "ok", provider: "gemini", period: currentPeriod(), usedUsd: 6, capUsd: 8, remainingUsd: 2 });
     expect(ok.musicUsage).toMatchObject({ status: "ok", usedUsd: 10, capUsd: 25 });
     const flaky = {
       ...pg.db,

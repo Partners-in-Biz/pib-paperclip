@@ -365,15 +365,15 @@ describe("AC3: prices", () => {
     expect(settleCredits(0.4, usageCost("gemini-4-hydrogen", "garbage"))).toBe(0.4);
   });
 
-  it("the cap is USD 30 = 480 credits; exactly 480 passes, more is refused", () => {
-    expect(GEMINI_MONTHLY_USD_CAP).toBe(30);
-    expect(geminiCapCredits()).toBe(480);
-    expect(() => assertGeminiCapFits(479, 1)).not.toThrow();
-    expect(() => assertGeminiCapFits(479.5, 1)).toThrow(expect.objectContaining({ code: "provider_cap_reached" }));
+  it("the cap is USD 8 = 128 credits; exactly 128 passes, more is refused", () => {
+    expect(GEMINI_MONTHLY_USD_CAP).toBe(8);
+    expect(geminiCapCredits()).toBe(128);
+    expect(() => assertGeminiCapFits(127, 1)).not.toThrow();
+    expect(() => assertGeminiCapFits(127.5, 1)).toThrow(expect.objectContaining({ code: "provider_cap_reached" }));
     try {
-      assertGeminiCapFits(479.5, 1);
+      assertGeminiCapFits(127.5, 1);
     } catch (e) {
-      expect((e as Error).message).toBe("Gemini's monthly limit of USD 30 is used up: USD 29.97 spent this month, this needs USD 0.06. Nothing was started. It resets on the 1st (UTC).");
+      expect((e as Error).message).toBe("Gemini's monthly limit of USD 8 is used up: USD 7.97 spent this month, this needs USD 0.06. Nothing was started. It resets on the 1st (UTC).");
     }
   });
 });
