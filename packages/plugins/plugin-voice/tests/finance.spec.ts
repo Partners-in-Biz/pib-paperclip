@@ -99,6 +99,29 @@ describe("Grok realtime", () => {
   });
 });
 
+describe("task issueId (PAR-21594)", () => {
+  const ISSUE = "3d4c1d69-a222-46f2-a276-6888d72669a7";
+
+  it("live: carries the task issueId, null without one, and never a projectId", async () => {
+    stubFetch(geminiMint);
+    const h = await setup();
+    await h.performAction("live-session", { agentId: AGENT, issueId: ISSUE }, user);
+    await h.performAction("live-session", { agentId: AGENT }, user);
+    expect(h.financeEvents[0]).toMatchObject({ issueId: ISSUE });
+    expect(h.financeEvents[0]).not.toHaveProperty("projectId");
+    expect(h.financeEvents[1]).toMatchObject({ issueId: null });
+  });
+
+  it("speak: carries the task issueId, null without one", async () => {
+    stubFetch(ttsOk);
+    const h = await setup();
+    await h.performAction("speak", { agentId: AGENT, text: "Hello there.", provider: "grok", issueId: ISSUE }, user);
+    await h.performAction("speak", { agentId: AGENT, text: "Hello there.", provider: "grok" }, user);
+    expect(h.financeEvents[0]).toMatchObject({ issueId: ISSUE });
+    expect(h.financeEvents[1]).toMatchObject({ issueId: null });
+  });
+});
+
 describe("TTS", () => {
   it.each([
     ["gemini", "google", "0.024"],

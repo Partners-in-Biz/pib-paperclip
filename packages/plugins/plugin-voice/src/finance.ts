@@ -41,6 +41,8 @@ export interface VoiceFinanceEvent {
   companyId: string;
   userId: string;
   agentId?: string | null;
+  /** The task the call was about (the briefing's `issueId`); null with no task. Never a `projectId`: the report finds the project through `issues`. */
+  issueId?: string | null;
   category: VoiceFinanceCategory;
   direction: "debit" | "credit";
   biller: "google" | "xai";
@@ -70,6 +72,7 @@ export async function recordVoiceFinance(ctx: PluginContext, e: VoiceFinanceEven
       occurredAt: new Date().toISOString(),
       responsibleUserId: e.userId,
       agentId: e.agentId ?? null,
+      issueId: e.issueId ?? null,
       billingCode: e.category,
       description: e.description,
       provider: e.provider,

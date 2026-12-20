@@ -745,6 +745,8 @@ export function LivePanel({
           return;
         }
         const agentId = agentIdRef.current;
+        // The task the call is about rides along so its spend lands on that task (PAR-21594).
+        const taskParam = callCtx.kind === "task" && callCtx.issueId ? { issueId: callCtx.issueId } : {};
         // The briefing (PAR-16828) loads while the token is minted; it waits at most BRIEFING_TIMEOUT_MS.
         const briefingLoad: Promise<BriefingInput | null> = liveGemini
           ? loadBriefing({ api: paperclipApi, companyId, context: callCtx, agents: agentsRef.current, companyName: null }).catch(() => null)
@@ -752,7 +754,7 @@ export function LivePanel({
         // The name only flavours the prompt.
         const nameLoad = paperclipApi.get<{ name?: string }>(`/companies/${companyId}`).then((c) => c.name ?? null, () => null);
         // Gemini or Grok per the company's `liveProvider`; Grok with a `fallbackReason` when Gemini is not available.
-        const [info, companyName, briefing] = await Promise.all([startLive({ agentId }) as Promise<LiveSessionInfo>, nameLoad, briefingLoad]);
+        const [info, companyName, briefing] = await Promise.all([startLive({ agentId, ...taskParam }) as Promise<LiveSessionInfo>, nameLoad, briefingLoad]);
         if (cancelled) return;
         const live = new LiveSession({
           ...shared,
@@ -768,9 +770,9 @@ export function LivePanel({
           },
           onAutoClose: () => onClose(),
           userId,
-          refreshInfo: () => startLive({ agentId }) as Promise<LiveSessionInfo>,
+          refreshInfo: () => startLive({ agentId, ...taskParam }) as Promise<LiveSessionInfo>,
           // A Gemini call that fails before its first audio restarts here, and stays on Grok.
-          grokInfo: () => startLive({ agentId, provider: "grok" }) as Promise<LiveSessionInfo>,
+          grokInfo: () => startLive({ agentId, provider: "grok", ...taskParam }) as Promise<LiveSessionInfo>,
           onScreenShare: (available: boolean) => {
             if (cancelled) return;
             setScreenAvailable(available);
