@@ -80,6 +80,20 @@ describe("the board card's Sticker preset", () => {
     expect(writes).toEqual([]);
   });
 
+  it("with no cut-out model, estimate and generate refuse before any write", async () => {
+    const { harness, writes, as } = await studio();
+    delete process.env.PIB_STUDIO_FAKE_PROVIDER;
+    process.env.PIB_STUDIO_MODELS_DIR = "/nonexistent-models";
+    try {
+      expect(await harness.performAction("estimate", card, as(MEMBER))).toEqual(refused("not_configured"));
+      expect(await harness.performAction("generate", card, as(MEMBER))).toEqual(refused("not_configured"));
+      expect(writes).toEqual([]);
+    } finally {
+      delete process.env.PIB_STUDIO_MODELS_DIR;
+      process.env.PIB_STUDIO_FAKE_PROVIDER = "1";
+    }
+  });
+
   it("a viewer can't price or make a sticker", async () => {
     const { harness, writes, as } = await studio();
     expect(await harness.performAction("generate", card, as(VIEWER))).toEqual(refused("forbidden"));
@@ -115,7 +129,7 @@ describe("matteSticker", () => {
     await expect(matteSticker(new Uint8Array([1, 2, 3, 4]), "g1", deps)).rejects.toMatchObject({ code: "unsupported_type" });
     expect(r.start).not.toHaveBeenCalled();
     const timeout = fakeRunner({ outcome: "timeout", exitCode: null }, null);
-    await expect(matteSticker(JPEG, "g1", { ...deps, startRunner: timeout.start })).rejects.toMatchObject({ code: "timeout" });
+    await expect(matteSticker(JPEG, "g1", { ...deps, startRunner: timeout.start })).rejects.toMatchObject({ code: "timeout", message: expect.stringMatching(/cut-out took too long/) });
     const flat = fakeRunner({}, png(2));
     await expect(matteSticker(JPEG, "g1", { ...deps, startRunner: flat.start })).rejects.toMatchObject({ code: "runner_failed" });
   });

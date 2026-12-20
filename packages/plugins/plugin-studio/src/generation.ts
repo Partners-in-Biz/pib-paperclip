@@ -32,7 +32,7 @@ import { adjust, assertFits, assertRunFits, capCheck, currentPeriod, refund, res
 import { DEFAULT_PRESET_MODEL, DEFAULT_PRESET_RATIO, PHOTO_PRESETS, buildPhotoPresetPrompt, getPhotoPreset } from "./presets.js";
 import { assertAudioCount, assertJobCeiling, assertReferenceCount, findModel, providerOf, referenceIds, type ModelProvider } from "./models.js";
 import { assertModel, FAKE_OUTPUT_PNG_BASE64, fakeProvider, fakeProviderOn, higgsfieldProvider, ProviderError, type GenerationProvider, type InlineImage } from "./provider.js";
-import { matteSticker, STICKER_PROMPT_SUFFIX, STICKER_TAG } from "./sticker.js";
+import { assertStickersReady, matteSticker, PERMANENT_STICKER_CODES, STICKER_PROMPT_SUFFIX, STICKER_TAG } from "./sticker.js";
 import { geminiClientFor } from "./gemini/client.js";
 import { assertGeminiParams, assertInlineReferenceRows, DEFAULT_DECOMPOSE_PROMPT, GEMINI_LICENCE, GEMINI_LOCK, geminiProvider, isNanoBanana3, isProviderMarker, nb3TaskOf, readReferenceImages } from "./gemini/media.js";
 import { checkGeminiCap, isTextRow, settleCredits } from "./gemini/price.js";
@@ -450,6 +450,7 @@ export async function estimateEach(provider: GenerationProvider, model: string, 
 export async function estimateGeneration(ctx: PluginContext, companyId: string, params: Record<string, unknown>, actor: Actor, runtime = defaultRuntime) {
   const { model, body, references, audio } = requestBody(params);
   const batch = batchSize(params);
+  if (params.sticker === true) assertStickersReady();
   const where = actor.scope ?? (await scopeForWork(ctx, companyId, scopeInput(params), actor.projectId ?? null));
   if (actor.restriction) assertOpenToPerson(where.scope, actor.restriction);
   const usedToday = await boardPrecheck(ctx, companyId, actor, where.scope, batch, runtime.now(), model);
@@ -480,6 +481,7 @@ function presetName(params: Record<string, unknown>, prompt: string): string {
 export async function requestGeneration(ctx: PluginContext, companyId: string, params: Record<string, unknown>, actor: Actor, runtime = defaultRuntime) {
   const { model, prompt, body, references, audio } = requestBody(params);
   const batch = batchSize(params);
+  if (params.sticker === true) assertStickersReady();
   const projectId = actor.projectId ?? null;
   const where: ResolvedScope = actor.scope ?? (await scopeForWork(ctx, companyId, scopeInput(params), projectId));
   if (actor.restriction) assertOpenToPerson(where.scope, actor.restriction);
@@ -902,6 +904,7 @@ async function store(ctx: PluginContext, runtime: Runtime, row: GenerationRow, c
     }
     const scope: ClientScope = scopeOfRow(row);
     const sticker = row.sticker === true;
+    let cutOutNote: string | null = null;
     const baseName = row.name ?? row.prompt.slice(0, 80);
     // The primary output uses `row.id`; companion outputs (e.g. SVG preview or decomposed layers) use deterministic
     // `${row.id}-p<i>` ids so retries after a restart land on the exact same rows and keys.
@@ -912,19 +915,31 @@ async function store(ctx: PluginContext, runtime: Runtime, row: GenerationRow, c
       const assetId = i === 0 ? row.id : `${row.id}-p${i}`;
       const name = items.length > 1 && item.label ? `${baseName} (${item.label})`.slice(0, 200) : baseName;
       if (sticker && i === 0) {
-        // The provider's picture is kept, archived and out of the library; the cut-out is the generation's asset.
-        const sourceId = `${row.id}-src`;
-        await storeAsset(ctx, config, {
-          id: sourceId, companyId: row.company_id, scope, clientName: row.client_name, projectId: row.project_id, issueId: row.issue_id, name: `${baseName} (source)`.slice(0, 200),
-          source: "generated", sourceRef: `generation:${row.id}:source`, agentId: row.agent_id, userId: row.user_id, bytes: item.bytes, mime,
-        });
-        await ctx.db.execute(`UPDATE ${table(ctx, "assets")} SET status = 'archived', updated_at = now() WHERE company_id = $1 AND id = $2`, [row.company_id, sourceId]);
-        const png = await (runtime.matte ?? matteSticker)(item.bytes, row.id);
-        await storeAsset(ctx, config, {
-          id: assetId, companyId: row.company_id, scope, clientName: row.client_name, projectId: row.project_id, issueId: row.issue_id, name,
-          source: "generated", sourceRef: `generation:${row.id}`, generationId: row.id, agentId: row.agent_id, userId: row.user_id, bytes: png, mime: "image/png", tags: [STICKER_TAG],
-        });
-        continue;
+        // Cut out first. A transient failure throws (the store retries); a permanent one keeps the provider's picture as
+        // the result, untagged and visible, with a message, so the person still has what they paid for.
+        let png: Uint8Array<ArrayBuffer> | null = null;
+        try {
+          png = await (runtime.matte ?? matteSticker)(item.bytes, row.id);
+        } catch (error) {
+          const code = (error as { code?: unknown })?.code;
+          if (typeof code !== "string" || !PERMANENT_STICKER_CODES.has(code)) throw error;
+          cutOutNote = `The cut-out failed: ${errorText(error)} Here is the original picture.`.slice(0, 500);
+          ctx.logger.warn("Studio sticker cut-out failed for good", { generationId: row.id, code });
+        }
+        if (png) {
+          // The provider's picture is kept, archived and out of the library; the cut-out is the generation's asset.
+          const sourceId = `${row.id}-src`;
+          await storeAsset(ctx, config, {
+            id: sourceId, companyId: row.company_id, scope, clientName: row.client_name, projectId: row.project_id, issueId: row.issue_id, name: `${baseName} (source)`.slice(0, 200),
+            source: "generated", sourceRef: `generation:${row.id}:source`, agentId: row.agent_id, userId: row.user_id, bytes: item.bytes, mime,
+          });
+          await ctx.db.execute(`UPDATE ${table(ctx, "assets")} SET status = 'archived', updated_at = now() WHERE company_id = $1 AND id = $2`, [row.company_id, sourceId]);
+          await storeAsset(ctx, config, {
+            id: assetId, companyId: row.company_id, scope, clientName: row.client_name, projectId: row.project_id, issueId: row.issue_id, name,
+            source: "generated", sourceRef: `generation:${row.id}`, generationId: row.id, agentId: row.agent_id, userId: row.user_id, bytes: png, mime: "image/png", tags: [STICKER_TAG],
+          });
+          continue;
+        }
       }
       await storeAsset(ctx, config, {
         id: assetId,
@@ -947,7 +962,7 @@ async function store(ctx: PluginContext, runtime: Runtime, row: GenerationRow, c
     if (row.link_target_type && row.link_target_id) await addLink(ctx, row.company_id, row.id, row.link_target_type, row.link_target_id);
     const actual = settledCredits(ctx, row);
     if (actual !== null && actual !== num(row.estimated_credits)) await adjust(ctx, target(row), credits(actual - num(row.estimated_credits)));
-    await update(ctx, row, { status: "succeeded", asset_id: row.id, finished_at: new Date(runtime.now()).toISOString(), error_message: null, error_code: null });
+    await update(ctx, row, { status: "succeeded", asset_id: row.id, finished_at: new Date(runtime.now()).toISOString(), error_message: cutOutNote, error_code: cutOutNote ? "sticker_cutout_failed" : null });
     await cleanupJob(ctx, provider, row);
     await reportIfGroupDone(ctx, row);
     return true;
