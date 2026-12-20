@@ -7,9 +7,13 @@ export type RelatedSource =
   | { kind: "embed"; key: string; plugin: string; type: string; assetId: string }
   | { kind: "issue"; key: string; issueId: string };
 
-/** Edit access may write; comment and view read. A personal board is its owner's, so edit. */
+/**
+ * Edit access may write; comment and view read. The viewer's own access (edit, admin) wins when the board read has it:
+ * an owner of a board shared at comment level is admin. Without it, a personal board is its owner's, so edit.
+ */
 export function canEditBoard(board: CanvasController["activeBoard"]): boolean {
   if (!board) return false;
+  if (board.access) return board.access === "edit" || board.access === "admin";
   const level = board.scope && board.scope !== "personal" ? (board.memberAccess ?? "view") : "edit";
   return level === "edit";
 }
