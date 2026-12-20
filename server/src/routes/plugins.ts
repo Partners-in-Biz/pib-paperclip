@@ -161,6 +161,8 @@ type PluginUiContribution = {
    * `/_plugins/${pluginId}/ui/${uiEntryFile}`.
    */
   uiEntryFile: string;
+  /** Declared capabilities, so the host can offer a capability-gated prop (PAR-21340). */
+  capabilities: string[];
   slots: PluginUiSlotDeclaration[];
   launchers: PluginLauncherDeclaration[];
 };
@@ -1081,6 +1083,7 @@ export function pluginRoutes(
           version: plugin.version,
           updatedAt: plugin.updatedAt.toISOString(),
           uiEntryFile: uiMetadata.uiEntryFile,
+          capabilities: [...manifest.capabilities] as string[],
           slots: uiMetadata.slots,
           launchers: uiMetadata.launchers,
         };

@@ -52,6 +52,8 @@ export type PluginUiContribution = {
    * `/_plugins/${pluginId}/ui/${uiEntryFile}`.
    */
   uiEntryFile: string;
+  /** Declared capabilities; absent from an older server. */
+  capabilities?: string[];
   slots: PluginUiSlotDeclaration[];
   launchers: PluginLauncherDeclaration[];
 };

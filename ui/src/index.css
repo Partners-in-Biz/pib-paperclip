@@ -5505,3 +5505,61 @@ html:has(.design-proposal-theme) .agent-markdown-name-field [data-slot="input"],
   }
 }
 .agent-contact-pin-row[data-has-unread="true"] .agent-pin-text { mask-image: none; }
+
+/* Planning Canvas board theme (PAR-21340): the board root sets --canvas-<token> and data-canvas-themed for the tokens a theme overrides. */
+[data-canvas-themed~="yellow"] [data-canvas-color="yellow"] {
+  background-color: color-mix(in oklab, var(--canvas-yellow) 24%, var(--background));
+  border-color: var(--canvas-yellow);
+  color: var(--foreground);
+}
+[data-canvas-themed~="yellow"] [data-canvas-color="yellow"][data-canvas-kind="frame"] {
+  background-color: color-mix(in oklab, var(--canvas-yellow) 8%, transparent);
+}
+[data-canvas-themed~="amber"] [data-canvas-color="amber"] {
+  background-color: color-mix(in oklab, var(--canvas-amber) 24%, var(--background));
+  border-color: var(--canvas-amber);
+  color: var(--foreground);
+}
+[data-canvas-themed~="amber"] [data-canvas-color="amber"][data-canvas-kind="frame"] {
+  background-color: color-mix(in oklab, var(--canvas-amber) 8%, transparent);
+}
+[data-canvas-themed~="blue"] [data-canvas-color="blue"] {
+  background-color: color-mix(in oklab, var(--canvas-blue) 24%, var(--background));
+  border-color: var(--canvas-blue);
+  color: var(--foreground);
+}
+[data-canvas-themed~="blue"] [data-canvas-color="blue"][data-canvas-kind="frame"] {
+  background-color: color-mix(in oklab, var(--canvas-blue) 8%, transparent);
+}
+[data-canvas-themed~="emerald"] [data-canvas-color="emerald"] {
+  background-color: color-mix(in oklab, var(--canvas-emerald) 24%, var(--background));
+  border-color: var(--canvas-emerald);
+  color: var(--foreground);
+}
+[data-canvas-themed~="emerald"] [data-canvas-color="emerald"][data-canvas-kind="frame"] {
+  background-color: color-mix(in oklab, var(--canvas-emerald) 8%, transparent);
+}
+[data-canvas-themed~="rose"] [data-canvas-color="rose"] {
+  background-color: color-mix(in oklab, var(--canvas-rose) 24%, var(--background));
+  border-color: var(--canvas-rose);
+  color: var(--foreground);
+}
+[data-canvas-themed~="rose"] [data-canvas-color="rose"][data-canvas-kind="frame"] {
+  background-color: color-mix(in oklab, var(--canvas-rose) 8%, transparent);
+}
+[data-canvas-themed~="violet"] [data-canvas-color="violet"] {
+  background-color: color-mix(in oklab, var(--canvas-violet) 24%, var(--background));
+  border-color: var(--canvas-violet);
+  color: var(--foreground);
+}
+[data-canvas-themed~="violet"] [data-canvas-color="violet"][data-canvas-kind="frame"] {
+  background-color: color-mix(in oklab, var(--canvas-violet) 8%, transparent);
+}
+[data-canvas-themed~="slate"] [data-canvas-color="slate"] {
+  background-color: color-mix(in oklab, var(--canvas-slate) 24%, var(--background));
+  border-color: var(--canvas-slate);
+  color: var(--foreground);
+}
+[data-canvas-themed~="slate"] [data-canvas-color="slate"][data-canvas-kind="frame"] {
+  background-color: color-mix(in oklab, var(--canvas-slate) 8%, transparent);
+}

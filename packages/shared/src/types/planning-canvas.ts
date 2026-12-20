@@ -320,6 +320,12 @@ export interface PlanningCanvasTheme {
   fonts?: { heading?: PlanningCanvasThemeFont; body?: PlanningCanvasThemeFont };
 }
 
+/** A theme or palette PUT body may not exceed this many bytes of JSON (PAR-21340, Q-10). */
+export const PLANNING_CANVAS_THEME_BODY_MAX_BYTES = 2048;
+
+/** Who wrote a board theme, as the activity row records it: the settings UI or a plugin panel (Q-11). */
+export type PlanningCanvasThemeSource = "settings" | `plugin:${string}`;
+
 export interface PlanningCanvasRef {
   id: string;
 }

@@ -9,6 +9,8 @@ import { queryKeys } from "@/lib/queryKeys";
 import { _resetPluginModuleLoader, registerPluginReactComponent } from "@/plugins/slots";
 import { PluginCanvasPanels } from "./PluginCanvasPanels";
 
+const hex = (digits: string) => `#${digits}`;
+
 vi.mock("@/context/CompanyContext", () => ({ useCompany: () => ({ selectedCompany: null }) }));
 
 const contribution: PluginUiContribution = {
@@ -92,4 +94,57 @@ it("collapses and expands the side panel on desktop/tablet and persists the choi
   await act(async () => expandBtn!.click());
   expect(aside()?.classList.contains("md:hidden")).toBe(false);
   expect(localStorage.getItem("paperclip.canvas.pluginPanelsCollapsed")).toBe("0");
+});
+
+// PAR-21340 (Q-11): setBoardTheme only at edit level AND for a plugin that declares canvas.theme.write.
+const themed = (capabilities: string[]): PluginUiContribution => ({ ...contribution, capabilities });
+const editController = { ...controller, activeBoard: { id: "b1", scope: "project", projectId: "p1", memberAccess: "edit" } };
+
+async function renderWith(c: unknown) {
+  await act(async () => root.render(
+    <QueryClientProvider client={client}><MemoryRouter><PluginCanvasPanels c={c as never} /></MemoryRouter></QueryClientProvider>,
+  ));
+}
+function probe() {
+  registerPluginReactComponent("fixture.canvas", "Panel", (p: Record<string, unknown>) => (
+    <button data-testid="panel" data-theme-prop={typeof p.setBoardTheme} onClick={() => void (p.setBoardTheme as ((t: unknown) => Promise<void>) | undefined)?.({ colors: { blue: hex("112233") } })} />
+  ));
+}
+
+it("passes setBoardTheme at edit level to a plugin that declares canvas.theme.write", async () => {
+  client.setQueryData(queryKeys.plugins.uiContributions, [themed(["ui.sidebar.register", "canvas.theme.write"])]);
+  probe();
+  await renderWith(editController);
+  expect(container.querySelector('[data-testid="panel"]')?.getAttribute("data-theme-prop")).toBe("function");
+});
+
+it("leaves setBoardTheme undefined below edit, and for a plugin without the capability", async () => {
+  client.setQueryData(queryKeys.plugins.uiContributions, [themed(["canvas.theme.write"])]);
+  probe();
+  await renderWith(controller);
+  expect(container.querySelector('[data-testid="panel"]')?.getAttribute("data-theme-prop")).toBe("undefined");
+  client.setQueryData(queryKeys.plugins.uiContributions, [themed(["ui.sidebar.register"])]);
+  await renderWith(editController);
+  expect(container.querySelector('[data-testid="panel"]')?.getAttribute("data-theme-prop")).toBe("undefined");
+  client.setQueryData(queryKeys.plugins.uiContributions, [contribution]);
+  await renderWith(editController);
+  expect(container.querySelector('[data-testid="panel"]')?.getAttribute("data-theme-prop")).toBe("undefined");
+});
+
+it("a setBoardTheme call PUTs the theme for the host's board with the plugin as source", async () => {
+  const fetchMock = vi.fn((input: RequestInfo | URL, init?: RequestInit) =>
+    String(input).endsWith("/theme")
+      ? Promise.resolve(new Response(JSON.stringify({ theme: { colors: { blue: hex("112233") } }, palette: null }), { status: 200, headers: { "Content-Type": "application/json" } }))
+      : new Promise<Response>(() => {}),
+  );
+  vi.stubGlobal("fetch", fetchMock);
+  client.setQueryData(queryKeys.plugins.uiContributions, [themed(["canvas.theme.write"])]);
+  probe();
+  await renderWith(editController);
+  await act(async () => { (container.querySelector('[data-testid="panel"]') as HTMLButtonElement).click(); });
+  const call = fetchMock.mock.calls.find(([url]) => String(url).endsWith("/theme"))!;
+  expect(String(call[0])).toBe("/api/companies/c1/planning-canvases/b1/theme");
+  expect(call[1]?.method).toBe("PUT");
+  expect(new Headers(call[1]?.headers).get("x-canvas-theme-source")).toBe("plugin:fixture.canvas");
+  expect(JSON.parse(String(call[1]?.body))).toEqual({ colors: { blue: hex("112233") } });
 });

@@ -154,6 +154,8 @@ const NodeView = memo(function NodeView({
     <div
       data-canvas-item={node.id}
       data-canvas-lod="full"
+      data-canvas-color={node.color}
+      data-canvas-kind={node.kind}
       {...nodeA11y(node, isSelected)}
       {...menu}
       onPointerDown={(e) => latest.current.handleNodePointerDown(e, node)}

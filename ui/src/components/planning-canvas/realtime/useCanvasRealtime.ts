@@ -4,6 +4,8 @@ import type { PlanningCanvasBoard } from "@paperclipai/shared";
 import { accessApi } from "@/api/access";
 import { buildCompanyUserProfileMap } from "@/lib/company-members";
 import { queryKeys } from "@/lib/queryKeys";
+import { withBoardTheme } from "@/lib/planning-canvas-theme";
+import type { PlanningCanvasBoardWithItems } from "@/api/planningCanvases";
 import { buildSameOriginWebSocketUrl } from "@/lib/websocket-url";
 import { CanvasRealtimeClient, type RealtimeStatus } from "@/components/planning-canvas/realtime/canvas-realtime-client";
 import type {
@@ -67,6 +69,11 @@ export function useCanvasRealtime(ctx: CanvasData & CanvasState & CanvasBoard) {
           }
         } else if (message.type === "resync") {
           if (opStore.loaded) opStore.applyRemote(message.revision);
+        } else if (message.type === "theme.changed") {
+          latest.current.queryClient.setQueryData<PlanningCanvasBoardWithItems>(
+            queryKeys.planningCanvases.detail(companyId, boardId),
+            (board) => withBoardTheme(board, message.theme, message.palette),
+          );
         } else if (message.type === "access.revoked") {
           setRevokedBoardId(boardId);
         } else if (message.type === "engage.changed") {

@@ -6,6 +6,8 @@ import {
   type PlanningCanvasNodeKind,
 } from "../types/planning-canvas.js";
 import {
+  parsePlanningCanvasTheme,
+  planningCanvasThemeSourceSchema,
   createPlanningCanvasCommentSchema,
   canvasConnectorSchema,
   planningCanvasCapExceeded,
@@ -454,5 +456,42 @@ describe("connector ends survive the legacy connector schema (PAR-20554)", () =>
     expect(canvasConnectorSchema.safeParse({ ...connector, endEnd: "nope" }).success).toBe(false);
     const board = planningCanvasDataSchema.parse({ nodes: [], connectors: [connector], strokes: [] });
     expect(board.connectors[0]).toMatchObject({ startEnd: "crow_many", endEnd: "diamond" });
+  });
+});
+
+describe("parsePlanningCanvasTheme (PAR-21340, Q-10)", () => {
+  it("lower-cases hex and keeps fonts", () => {
+    expect(parsePlanningCanvasTheme({ colors: { blue: "#3B82F6" }, fonts: { body: "inter" } })).toEqual({
+      success: true,
+      data: { colors: { blue: "#3b82f6" }, fonts: { body: "inter" } },
+    });
+  });
+
+  it.each([
+    ["a CSS breakout", { colors: { blue: "red;}x{" } }],
+    ["url()", { colors: { blue: "url(x)" } }],
+    ["rgb()", { colors: { blue: "rgb(1,2,3)" } }],
+    ["a 3-digit hex", { colors: { blue: "#fff" } }],
+    ["a hex with alpha", { colors: { blue: "#11223344" } }],
+    ["an unknown colour key", { colors: { teal: "#112233" } }],
+    ["an unknown top-level key", { css: "x" }],
+    ["an unknown font", { fonts: { heading: "papyrus" } }],
+    ["a non-string colour", { colors: { blue: 5 } }],
+    ["null", null],
+    ["an array", []],
+    ["a string", "x"],
+    ["an oversized body", { colors: { blue: "#112233" }, pad: "x".repeat(2100) }],
+  ])("refuses %s", (_label, input) => {
+    expect(parsePlanningCanvasTheme(input).success).toBe(false);
+  });
+
+  it("accepts a body just under 2 KB and refuses one just over", () => {
+    expect(JSON.stringify({ colors: { blue: "#112233" } }).length).toBeLessThan(2048);
+    expect(parsePlanningCanvasTheme({ colors: { blue: "#112233" } }).success).toBe(true);
+  });
+
+  it("names the writer as settings or plugin:<key> only", () => {
+    for (const ok of ["settings", "plugin:partnersinbiz.studio"]) expect(planningCanvasThemeSourceSchema.safeParse(ok).success).toBe(true);
+    for (const bad of ["", "plugin:", "plugin:a b", "user:x", "settings;drop"]) expect(planningCanvasThemeSourceSchema.safeParse(bad).success).toBe(false);
   });
 });

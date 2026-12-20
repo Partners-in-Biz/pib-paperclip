@@ -104,6 +104,7 @@ export const apiPrefixes: Record<string, string> = {
   "planning-canvas-guest.ts": "/api/canvas-guest",
   "planning-canvas-templates.ts": "/api",
   "planning-canvas-sidekicks.ts": "/api",
+  "planning-canvas-theme.ts": "/api",
   "projects.ts": "/api",
   "primary-agent.ts": "/api",
   "public-mcp.ts": "/api",

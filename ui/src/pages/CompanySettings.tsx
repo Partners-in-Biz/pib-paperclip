@@ -19,6 +19,7 @@ import { assetsApi } from "../api/assets";
 import { describeError } from "@/api/errors";
 import { queryKeys } from "../lib/queryKeys";
 import { Button } from "@/components/ui/button";
+import { CompanyPaletteSection } from "@/components/planning-canvas/panels/theme/CompanyPaletteSection";
 import { SlidersHorizontal } from "lucide-react";
 import {
   InteractionGovernancePanel,
@@ -401,6 +402,8 @@ export function CompanySettings() {
       />
 
       <AgentObservabilitySettingsSection companyId={selectedCompanyId!} />
+
+      <CompanyPaletteSection companyId={selectedCompanyId!} />
 
       <InstanceGeneralSettings embedded />
 
