@@ -500,6 +500,10 @@ byte-range responses retain their original representation. This reduces initial
 page downloads through bandwidth-limited HTTPS tunnels such as Tailscale Funnel.
 API responses and MCP transports keep their existing compression behavior.
 
+## Planning Canvas Engage voter secret
+
+Engage sessions (`PLANNING_CANVAS_ENGAGE=on`) key every answer by an HMAC under `PAPERCLIP_ENGAGE_VOTER_SECRET`. Set it to a random value of at least 32 bytes (for example `openssl rand -hex 32`). With the secret missing, short, a known dev default or unreadable, creating or answering a session returns `503` `Engage voter secret not configured` (code `canvas_engage_voter_secret_not_configured`). Rotating it lets everyone answer again and loses `mine` on open sessions.
+
 ## Storybook
 
 The board UI Storybook keeps stories and Storybook config under `ui/storybook/` so component review files stay out of the app source routes.

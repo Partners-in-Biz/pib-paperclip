@@ -47,6 +47,8 @@ export const PLANNING_CANVAS_ENGAGE_ERROR_CODES = {
   invalidRequest: "canvas_engage_invalid_request",
   reactionLimit: "canvas_engage_reaction_limit",
   rateLimited: "canvas_engage_rate_limited",
+  /** `PAPERCLIP_ENGAGE_VOTER_SECRET` is missing, short, a dev default or unreadable. */
+  secretNotConfigured: "canvas_engage_voter_secret_not_configured",
 } as const;
 
 export interface PlanningCanvasEngageOption {

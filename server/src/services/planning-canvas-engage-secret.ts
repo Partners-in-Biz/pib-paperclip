@@ -9,7 +9,7 @@ import { createHash, createHmac } from "node:crypto";
  *
  * Fails closed: a missing secret, one shorter than 32 bytes, a known dev
  * default, or a read that throws all throw `PlanningCanvasEngageSecretError`
- * (routes answer a generic 500). Never a fallback to the raw user id or a
+ * (routes answer 503 with a clear message). Never a fallback to the raw user id or a
  * constant. Rotating the secret lets every person answer again and loses
  * `mine` on open sessions. The secret value is never logged.
  */

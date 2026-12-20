@@ -435,15 +435,15 @@ describe("planning canvas engage database support", () => {
       ["dev default", () => vi.stubEnv(PLANNING_CANVAS_ENGAGE_VOTER_SECRET_ENV, "replace-me-with-a-long-random-secret-value")],
       ["one repeated character", () => vi.stubEnv(PLANNING_CANVAS_ENGAGE_VOTER_SECRET_ENV, "a".repeat(64))],
       ["read throws", () => { fixture.secretThrows = true; }],
-    ])("%s: create and answer refuse with a generic 500 and write nothing", async (_label, breakSecret) => {
+    ])("%s: create and answer refuse with a clear 503 and write nothing", async (_label, breakSecret) => {
       const board = await makeBoard();
       const sessionId = await openSession(board.id);
       breakSecret();
       const created = await create(session(OWNER), board.id, { itemKey: "p2", mode: "wordcloud", options: undefined });
       const answered = await answer(session(EDITOR), board.id, sessionId, "a");
       for (const res of [created, answered]) {
-        expect(res.status).toBe(500);
-        expect(res.body).toEqual({ error: "Internal server error" });
+        expect(res.status).toBe(503);
+        expect(res.body).toMatchObject({ error: "Engage voter secret not configured", details: { code: "canvas_engage_voter_secret_not_configured" } });
       }
       expect(await answersOf(sessionId)).toHaveLength(0);
       expect(await db.select().from(planningCanvasEngageSessions).where(eq(planningCanvasEngageSessions.boardId, board.id))).toHaveLength(1);
