@@ -1,0 +1,14 @@
+{
+  "name": "@pib/live-gateway",
+  "private": true,
+  "version": "0.1.0",
+  "description": "Live Build View gateway: private preview hosts behind Caddy (PAR-21208)",
+  "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "start": "node src/main.mjs",
+    "test": "node --test --test-concurrency=1 \"test/*.test.mjs\""
+  }
+}
