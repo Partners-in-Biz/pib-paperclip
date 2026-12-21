@@ -4,6 +4,14 @@ Lead sourcing for Campaigns: ideal customer profiles (ICPs), source runs and the
 
 It can be uninstalled alone: no other plugin reads its tables or waits on it. Campaigns will call it only from the Leads tab (W1-20), which must show an "ask the owner" state when the plugin is missing or the person has no grant (W1-02 finding).
 
+## 0.19.0 (W2-16, PAR-21563): STOP-FIRST, migration 005 (pilot spend counter and manual ledger)
+
+- **Ledger** `src/spend.ts`, tables `spend_ledger` and `spend_caps` (one counter per company, key `pilot`; monthly caps are cut). Gross ZAR cents; a USD price is converted at the day's rate plus 10%, rounded up.
+- **Reserve** before a paid call: (a) INSERT a `reserved` row, (b) conditional counter UPDATE `WHERE spent_cents + $r <= cap_cents`; accepted on `rowCount = 1`, else the row is `refused`. No counter row is a cap of 0. A run with `source_runs.cap_cents` is checked first. **Settle** at most the reserve; **release** when nothing was charged. Job `sweep-spend-reservations` (every 5 min) releases rows reserved over 15 min; the counter gives back only ids it holds in `open_ids`.
+- **Actions** `prospecting.set-spend-cap` (`{capCents}`; the company owner only, the role read fails closed) and `prospecting.record-spend` (`{sourceKey, amountMinor, note, currency?, zarPerUsd?, fxDate?, units?}`; a signed-in person; a purchase already paid counts at once, also above the cap). The cap stays 0 until PAR-21502 (H-N1) has Peet's answer.
+- `adapter_settings` (vendor slot for W2-18, every row off). No paid call site exists yet.
+- **Proof:** `tests/spend.pg.spec.ts`, `tests/schema.pg.spec.ts`, `server/src/__tests__/prospecting-spend-real-route.test.ts`.
+
 ## 0.14.0 (W2-07, PAR-21558): polite fetcher and the nativeDiscovery gate (G5)
 
 - **Fetcher** `fetchPage` (`src/fetcher.ts`): the only way a native source reaches the network. Gate, then per hop (at most 3 redirects): URL (http/https, port 80/443 for its scheme, no IP literal), source policy (the run's source and the host's own source), robots.txt, per-host rate (conditional `next_allowed_at` UPDATE). Pages over 2 MB dropped. Refusals are `FetchRefusedError` codes.

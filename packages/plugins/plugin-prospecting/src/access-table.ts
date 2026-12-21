@@ -52,4 +52,8 @@ export const PROSPECTING_ACCESS_TABLE: AccessTable = Object.freeze({
   "prospecting.set-native-discovery": settings("edit"),
   // The s18 notice window (W2-15): a signed-in person only, and only lower (the worker refuses every agent as well).
   "prospecting.set-notice-window": settings("edit"),
+  // The pilot spend cap (W2-16): the company owner only (the worker reads the role and refuses everyone else, every agent too).
+  "prospecting.set-spend-cap": settings("edit"),
+  // A person's manual ledger entry, a purchase already paid (W2-16): a signed-in person only (the worker refuses every agent as well).
+  "prospecting.record-spend": settings("edit"),
 });
