@@ -1,5 +1,13 @@
 # Prospecting changelog
 
+## 0.17.0 (W2-09, PAR-21561: SEC EDGAR connector into org_prospects)
+
+- `src/adapters/native/edgar.ts` and `native:sec-edgar` as a `run-source` adapter (queued, like Companies House; `terms` or the ICP keywords, optional 4-digit `sicCodes`; an ICP whose markets leave out US is refused). One tickers file read per run, matched on company names, then one `data.sec.gov` submissions file per match. No key.
+- Company facts only (name, CIK as `register_id`, SIC and its text, state of incorporation, entity type, tickers, business city/region/postcode). No officer or other person name is read; fields not on that list are never read. Every row's provenance holds the filing URL (latest 10-K, else latest filing; accession and document pass a strict pattern; no filing, no row). Text goes through `cleanText`.
+- Every request goes through `fetchPage`: `USER_AGENT` now carries the contact page (`PartnersInBizBot/1.0 (+https://partnersinbiz.online/book-a-call)`), the policy interval (seed 200 ms, so at most 5 a second; the fetcher keeps at least 1 s per host), robots.txt, the `nativeDiscovery` gate and `assertSourceAllowed` (refused, unknown, terms unchecked or older than 180 days: the run is refused before any call).
+- `native-runs.ts`: the page fetch and its refusal handling moved into one `get` shared by both connectors.
+- No migration, no new action. Rollback: reinstall 0.16.0; `native:sec-edgar` rows in `org_prospects` stay until retention purges them.
+
 ## 0.16.0 (W2-08, PAR-21560: queued native runs with a lease; Companies House into `org_prospects`)
 
 - `run-source` takes `adapter: native:companies-house` (with optional `terms` and `sicCodes`; default terms are the ICP keywords). It only writes the run `queued` with its query and returns: nothing is fetched in the 30 s tool call. A limit outside 1 to `MAX_RUN_ROWS`, an ICP whose markets leave out GB, or nothing to search is written `refused`. New read-only tool `get-source-run` (leads view).
