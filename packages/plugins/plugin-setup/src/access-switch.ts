@@ -52,14 +52,14 @@ export const SWITCH_REFUSALS = {
   notUndone: "The switch was changed but could not be recorded in the audit log, and it could not be undone. Check the switch and try again",
 } as const;
 
-async function auditSwitch(ctx: PluginContext, companyId: string, by: string, before: AccessMode, after: AccessMode, rev: number): Promise<boolean> {
+async function auditSwitch(ctx: PluginContext, companyId: string, by: string, before: AccessMode, after: AccessMode, rev: number, excused?: string[]): Promise<boolean> {
   try {
     await ctx.activity.log({
       companyId,
       message: `Access switch changed from ${before} to ${after}`,
       entityType: "plugin_access",
       entityId: companyId,
-      metadata: { changedBy: by, before: { mode: before }, after: { mode: after }, rev },
+      metadata: { changedBy: by, before: { mode: before }, after: { mode: after }, rev, ...(after === "enforce" ? { excused: excused ?? [] } : {}) },
     });
     return true;
   } catch (error) {
@@ -165,6 +165,7 @@ export async function setAccessSwitch(
   action: { companyId?: string | null; actor?: ActorInput },
   rawMode: unknown,
   confirmNoAccess?: unknown,
+  installedPlugins?: unknown,
 ): Promise<SetAccessModeResult> {
   const companyId = typeof action.companyId === "string" ? action.companyId.trim() : "";
   if (!companyId) return { ok: false, error: "A company is required" };
@@ -185,13 +186,16 @@ export async function setAccessSwitch(
   if (current.mode === mode) return { ok: true, mode, rev: current.rev, changed: false, sent: false };
 
   let rev: number | null;
+  let excused: string[] = [];
   try {
     if (mode === "off") {
       rev = await setAccessMode(ctx, companyId, mode, by, new Date().toISOString());
     } else {
       if (!(await configSaved(ctx, companyId))) return { ok: false, error: SWITCH_REFUSALS.noSettings };
       if (mode === "enforce") {
-        const unconfirmed = await unconfirmedPlugins(ctx, companyId, current.rev);
+        const checked = await unconfirmedPlugins(ctx, companyId, current.rev, Array.isArray(installedPlugins) ? new Set(installedPlugins.filter((x): x is string => typeof x === "string")) : null);
+        const { unconfirmed } = checked;
+        excused = checked.excused;
         if (unconfirmed.length) return { ok: false, error: `${SWITCH_REFUSALS.unconfirmed}. Not confirmed: ${unconfirmed.join(", ")}`, unconfirmed };
         let noAccess: NoAccessPerson[];
         try {
@@ -211,7 +215,7 @@ export async function setAccessSwitch(
     return { ok: false, error: "Could not change the access switch. Try again" };
   }
 
-  if (!(await auditSwitch(ctx, companyId, by, current.mode, mode, rev))) {
+  if (!(await auditSwitch(ctx, companyId, by, current.mode, mode, rev, excused))) {
     return { ok: false, error: await undoSwitch(ctx, companyId, by, mode, current.mode) };
   }
   return { ok: true, mode, rev, changed: true, sent: await send(ctx, companyId) };

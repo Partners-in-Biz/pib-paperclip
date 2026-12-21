@@ -6,6 +6,7 @@ import { MAX_RUN_ROWS, runSource, RunSourceError } from "./run-source.js";
 import { MAX_SCORE_ROWS, scoreCandidates, ScoreError } from "./score.js";
 import { CAMPAIGNS_ROUTE_EVENTS } from "@partnersinbiz/pib-plugin-kit";
 import { campaignsClient } from "./campaigns-client.js";
+import { listSourcePolicies, SourceRefusedError, TERMS_MAX_AGE_DAYS } from "./policy.js";
 import { exportPersonData, exportTombstones, purgeCandidates, RetentionError, RETENTION_DAYS } from "./retention.js";
 
 const str = (description: string): JsonSchema => ({ type: "string", description });
@@ -112,7 +113,13 @@ export const PROSPECTING_TOOLS: PluginToolDeclaration[] = [
     name: "export-person-data",
     displayName: "Export one person's lead data",
     description: "Everything the candidate pool holds about one email address, for a data subject access request: their candidate rows (with where they were found), whether only a tombstone hash is left, and whether the address is on the do-not-contact list. The CRM and Campaigns have their own export-person-data.",
-    parametersSchema: schema(["email"], { email: str("The person's email address.") }),
+    parametersSchema: schema(["email"], { email: str("The person's email address."), name: str("Optional: the person's full name, to include pool rows with no email at the address's domain (only rows with this name are handed out).") }),
+  },
+  {
+    name: "list-source-policies",
+    displayName: "List source policies",
+    description: `Every lead source and what this company may do with it (default deny): status allowed, limited or refused, why, the interval, page cap, fields that may be stored and the age of the terms check. A source with no row, a refused one, and one whose terms were not checked in the last ${TERMS_MAX_AGE_DAYS} days is refused, and a company row only ever narrows the global one. If the policy cannot be read this answers an error, never an empty list. Read only: only a signed-in person changes a policy.`,
+    parametersSchema: schema([], {}),
   },
 ];
 
@@ -192,11 +199,13 @@ export async function runProspectingTool(ctx: PluginContext, name: string, param
         return { content: name, data: await exportTombstones(ctx, companyId, body) };
       case "export-person-data":
         return { content: name, data: await exportPersonData(ctx, companyId, body) };
+      case "list-source-policies":
+        return { content: name, data: { policies: await listSourcePolicies(ctx, companyId), termsMaxAgeDays: TERMS_MAX_AGE_DAYS } };
       default:
         return { error: `Unknown tool ${name}` };
     }
   } catch (error) {
-    if (error instanceof IcpError || error instanceof RunSourceError || error instanceof ScoreError || error instanceof RetentionError) return { error: error.message };
+    if (error instanceof IcpError || error instanceof RunSourceError || error instanceof ScoreError || error instanceof RetentionError || error instanceof SourceRefusedError) return { error: error.message };
     ctx.logger.error("Prospecting tool failed", { tool: name, error: error instanceof Error ? error.message : String(error) });
     return { error: "Prospecting tool failed" };
   }

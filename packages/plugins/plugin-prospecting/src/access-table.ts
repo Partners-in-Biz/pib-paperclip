@@ -11,6 +11,7 @@
  */
 import type { AccessTable, AccessTableEntry, PermissionAction } from "@partnersinbiz/pib-plugin-kit";
 
+const settings = (action: PermissionAction): AccessTableEntry => ({ resource: "prospecting.settings", action });
 const leads = (action: PermissionAction): AccessTableEntry => ({ resource: "prospecting.leads", action });
 
 export const PROSPECTING_ACCESS_TABLE: AccessTable = Object.freeze({
@@ -38,4 +39,9 @@ export const PROSPECTING_ACCESS_TABLE: AccessTable = Object.freeze({
   "prospecting.leads-list": leads("view"),
   "prospecting.leads-reject": leads("edit"),
   "prospecting.leads-accept": leads("approve"),
+  // The migration 003 rollback executor (W2-05): it hands rows out, then deletes them; the worker also refuses every agent.
+  "prospecting.prepare-rollback": leads("delete"),
+  // Source policy (W2-06): reading is view; the write is a signed-in person only (the worker refuses every agent as well).
+  "tool:list-source-policies": settings("view"),
+  "prospecting.set-source-policy": settings("edit"),
 });

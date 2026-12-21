@@ -60,7 +60,8 @@ export function hostOf(value: string | null | undefined): string | null {
   return v.includes(".") ? v : null;
 }
 
-export function emailHost(email: string): string | null {
+export function emailHost(email: string | null | undefined): string | null {
+  if (!email) return null;
   const at = email.lastIndexOf("@");
   return at > 0 ? hostOf(email.slice(at + 1)) : null;
 }
@@ -71,7 +72,7 @@ export function domainCovers(domain: string, host: string): boolean {
 }
 
 /** The hosts a candidate's company is known by: its company domain, and its email domain unless that is free mail. */
-export function companyHosts(email: string, orgDomain: string | null): string[] {
+export function companyHosts(email: string | null, orgDomain: string | null): string[] {
   const hosts = new Set<string>();
   const org = hostOf(orgDomain);
   if (org && !FREE_MAIL.has(org)) hosts.add(org);
@@ -99,8 +100,9 @@ export interface ClientMatch {
   contacts: CrmContactFacts[];
 }
 
-export function matchClient(candidate: { email: string; orgDomain: string | null }, facts: ClientFacts): ClientMatch {
-  const contacts = facts.contactsByEmail.get(candidate.email.trim().toLowerCase()) ?? [];
+export function matchClient(candidate: { email: string | null; orgDomain: string | null }, facts: ClientFacts): ClientMatch {
+  // No email yet (migration 003): only the company domain can match a client.
+  const contacts = candidate.email ? facts.contactsByEmail.get(candidate.email.trim().toLowerCase()) ?? [] : [];
   if (contacts.some((contact) => contactIsClient(contact, facts.companies))) return { client: true, contacts };
   const hosts = companyHosts(candidate.email, candidate.orgDomain);
   if (hosts.length > 0) {

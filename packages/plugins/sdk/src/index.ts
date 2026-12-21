@@ -475,6 +475,10 @@ export {
   PRINCIPAL_TYPES,
 } from "@paperclipai/shared";
 
+// Board-bound canvas panel actions (PAR-21341).
+export { CANVAS_BOARD_ACTION_PERSON_ONLY_CODE, planningCanvasThemeHex } from "@paperclipai/shared";
+export type { CanvasBoardActionBoard } from "@paperclipai/shared";
+
 export { PluginEnvironmentCreationCleanupError, environmentCreationCleanupErrorData, readEnvironmentCreationCleanupError, readEnvironmentAcquisitionDiagnostic, ENVIRONMENT_ACQUISITION_PROVIDER_STATES } from "./environment-creation-cleanup.js";
 export type { PluginEnvironmentCreationCleanup, PluginEnvironmentAcquisitionDiagnostic, PluginEnvironmentAcquisitionProviderState } from "./environment-creation-cleanup.js";
 export { preserveEnvironmentSyncErrorDiagnostic, environmentSyncErrorData, readEnvironmentSyncErrorDiagnostic, withEnvironmentSyncErrorCapture, withEnvironmentSyncTransferStep, recordEnvironmentSyncError } from "./environment-sync-error.js";

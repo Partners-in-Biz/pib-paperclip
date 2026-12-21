@@ -188,7 +188,7 @@ export async function loadRawData(companyId: string, loadAction: LoadAction, lig
     const b = await base();
     if (b.load.scoped) return rawFrom(b);
     const live = await shared(liveCache, companyId, BASE_TTL_MS, now, fresh, async () => {
-      const keys = await livePluginKeys(b);
+      const keys = await livePluginKeys(b, () => fetchUiContributions(companyId));
       return Object.fromEntries(await Promise.all(keys.map(async (key) => [key, await fetchLiveSnapshot(key, companyId)] as const)));
     });
     return rawFrom(b, { live });
@@ -196,7 +196,7 @@ export async function loadRawData(companyId: string, loadAction: LoadAction, lig
   return shared(fullCache, companyId, FULL_TTL_MS, now, fresh, async () => {
     const b = await base();
     if (b.load.scoped) return rawFrom(b);
-    const keys = await livePluginKeys(b);
+    const keys = await livePluginKeys(b, () => fetchUiContributions(companyId));
     const [liveList, agents, hostActivity, runs, backup] = await Promise.all([
       Promise.all(keys.map(async (key) => [key, await fetchLiveSnapshot(key, companyId)] as const)),
       fetchAgents(companyId),

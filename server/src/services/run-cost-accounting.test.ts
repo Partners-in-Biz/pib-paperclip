@@ -180,6 +180,56 @@ const support = await getEmbeddedPostgresTestSupport();
     expect((await db.select().from(heartbeatRuns).where(eq(heartbeatRuns.id, owner.runId)))[0].costAccountingPending).toBe(false);
   });
 
+  // Shape of a real Hermes receipt from a failed run (PAR-21586): the adapter
+  // only sets billingType when it parsed usage, so the receipt has none.
+  function hermesReceiptWithoutBillingType(owner: { companyId: string; runId: string }, sourceId: string, provider?: string): UsageReceiptEnvelope {
+    return { schema: "paperclip/accounting-receipt/v1", ...owner, id: randomUUID(), sourceId, sequence: 1,
+      adapterType: "hermes_local", receivedAt: new Date().toISOString(),
+      receipt: { complete: true, model: "claude-sonnet-5-5", usage: { inputTokens: 0, outputTokens: 0, cachedInputTokens: 0 },
+        ...(provider ? { provider } : {}), pricingProvenance: { source: "unknown", version: "accounting-receipt/v1" } } };
+  }
+
+  it("settles a subscription provider's receipt without billingType as subscription_included", async () => {
+    const sourceId = randomUUID();
+    const owner = await seed({ status: "failed", usageJson: { accountingReceiptSourceId: sourceId, accountingReceiptSequence: 0 } });
+    await db.update(agents).set({ adapterType: "hermes_local" }).where(eq(agents.id, owner.agentId));
+    await persistUsageReceipt(db, hermesReceiptWithoutBillingType(owner, sourceId, "claude-subscription-directsdk-experimental"));
+    expect(await accountRunCost(db, owner.runId)).toBe(true);
+    const events = await db.select().from(costEvents).where(eq(costEvents.heartbeatRunId, owner.runId));
+    expect(events).toHaveLength(1);
+    expect(events[0]).toMatchObject({ provider: "claude-subscription-directsdk-experimental", billingType: "subscription_included", costCents: 0 });
+    expect(events[0].costStatus).not.toBe("unpriced");
+  });
+
+  it("books late growth from an untyped subscription receipt as subscription_included", async () => {
+    const sourceId = randomUUID();
+    const owner = await seed({ usageJson: { accountingReceiptSourceId: sourceId, accountingReceiptSequence: 0 } });
+    const untyped = (sequence: number, inputTokens: number) => {
+      const item = hermesReceiptWithoutBillingType(owner, sourceId, "claude-subscription-directsdk-experimental");
+      return { ...item, sequence, receipt: { ...item.receipt, usageBasis: "per_run" as const, usage: { inputTokens, cachedInputTokens: 0, outputTokens: 2 } } };
+    };
+    await persistUsageReceipt(db, untyped(1, 100));
+    await accountRunCost(db, owner.runId);
+    await persistUsageReceipt(db, untyped(2, 120));
+    for (let attempt = 0; attempt < 2; attempt++) await accountRunCost(db, owner.runId);
+    const charges = await db.select().from(costEvents).where(eq(costEvents.heartbeatRunId, owner.runId));
+    expect(charges.reduce((sum, charge) => sum + charge.inputTokens, 0)).toBe(120);
+    expect(charges.every(charge => charge.billingType === "subscription_included" && Number(charge.costCents) === 0)).toBe(true);
+    const [run] = await db.select().from(heartbeatRuns).where(eq(heartbeatRuns.id, owner.runId));
+    expect(run.accountingLastError).toBeNull();
+  });
+
+  it("keeps billing unknown for a receipt with no billingType and no provider", async () => {
+    const sourceId = randomUUID();
+    const owner = await seed({ status: "failed", usageJson: { accountingReceiptSourceId: sourceId, accountingReceiptSequence: 0 } });
+    await db.update(agents).set({ adapterType: "hermes_local" }).where(eq(agents.id, owner.agentId));
+    await persistUsageReceipt(db, hermesReceiptWithoutBillingType(owner, sourceId));
+    expect(await accountRunCost(db, owner.runId)).toBe(true);
+    const events = await db.select().from(costEvents).where(eq(costEvents.heartbeatRunId, owner.runId));
+    expect(events).toHaveLength(1);
+    expect(events[0]).toMatchObject({ provider: "unknown", billingType: "unknown" });
+  });
+
   it("commits conflicting native late evidence and keeps its debt quiet", async () => {
     const sourceId = randomUUID();
     const owner = await seed({ usageJson: { accountingReceiptSourceId: sourceId, accountingReceiptSequence: 0 } });

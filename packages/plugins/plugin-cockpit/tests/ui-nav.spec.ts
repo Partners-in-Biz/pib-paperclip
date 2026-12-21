@@ -152,11 +152,11 @@ describe("grouped sidebar", () => {
       calls += 1;
       return new Response(JSON.stringify([COCKPIT_WITH_GROUPS]), { status: 200 });
     }) as unknown as typeof fetch;
-    const [a, b] = await Promise.all([fetchUiContributions(fake), fetchUiContributions(fake)]);
+    const [a, b] = await Promise.all([fetchUiContributions(null, fake), fetchUiContributions(null, fake)]);
     expect(calls).toBe(1);
     expect(a).toEqual(b);
     delete (globalThis as Record<string, unknown>).__pibUiContributions;
-    const failed = await fetchUiContributions((async () => new Response("no", { status: 500 })) as unknown as typeof fetch);
+    const failed = await fetchUiContributions(null, (async () => new Response("no", { status: 500 })) as unknown as typeof fetch);
     expect(failed).toBeNull();
   });
 

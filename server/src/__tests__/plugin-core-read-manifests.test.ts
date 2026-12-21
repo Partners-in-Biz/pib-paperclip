@@ -1,6 +1,7 @@
 // PAR-12828 (chat privacy CP-4c, AC-P15): each plugin that declares issues or issue_comments, run through the
 // host's query path with its real manifest and its real migrations, gets no chat and no chat message.
 // F10 guard: no plugin manifest may declare issue_documents while plugin_core_read has no issue_documents view.
+// PAR-21585 guard: only Cockpit may declare finance_events.
 import { randomUUID } from "node:crypto";
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import path from "node:path";
@@ -8,9 +9,10 @@ import { fileURLToPath } from "node:url";
 import { sql } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { createDb, plugins } from "@paperclipai/db";
-import type { PaperclipPluginManifestV1 } from "@paperclipai/shared";
+import { pluginManifestV1Schema, type PaperclipPluginManifestV1 } from "@paperclipai/shared";
 import { getEmbeddedPostgresTestSupport, startEmbeddedPostgresTestDatabase } from "./helpers/embedded-postgres.js";
-import { pluginDatabaseService } from "../services/plugin-database.js";
+import { pluginDatabaseService, validatePluginRuntimeQuery } from "../services/plugin-database.js";
+import { COSTS_BY_USER_PLUGIN_KEYS } from "../services/plugin-host-services.js";
 // Real manifests by relative path, as bundled-plugin-package.test.ts does: server/package.json does not change.
 import accounting from "../../../packages/plugins/plugin-accounting/src/manifest.js";
 import billing from "../../../packages/plugins/plugin-billing/src/manifest.js";
@@ -56,6 +58,25 @@ function issueDocumentsWithoutView(manifests: Array<{ file: string; source: stri
       // A list the scan cannot read is refused too, so the guard never passes by not seeing a declaration.
       if (!match[1]) offenders.push(`${file}: coreReadTables is not a literal list`);
       else if (/["']issue_documents["']/.test(match[1]) && !viewExists) offenders.push(`${file}: declares issue_documents`);
+    }
+  }
+  return offenders;
+}
+
+/**
+ * PAR-21585: the manifests other than Cockpit that list finance_events. Why only Cockpit: every finance_events row
+ * carries responsible_user_id, so reading the table gives spend per member. The host gates per-member spend to
+ * COSTS_BY_USER_PLUGIN_KEYS (plugin-host-services.ts, Cockpit only); the core-read allowlist has no such gate and
+ * would hand that data to any plugin that lists the table. Keyed by manifest file, as the scan reads source.
+ */
+const FINANCE_EVENTS_READER_FILES: Record<string, string> = { "partnersinbiz.cockpit": path.join("plugin-cockpit", "src", "manifest.ts") };
+function financeEventsOutsideCockpit(manifests: Array<{ file: string; source: string }>): string[] {
+  const allowed = new Set(Object.values(FINANCE_EVENTS_READER_FILES));
+  const offenders: string[] = [];
+  for (const { file, source } of manifests) {
+    for (const match of source.matchAll(/coreReadTables"?\s*:\s*(\[[^\]]*\])?/g)) {
+      if (!match[1]) offenders.push(`${file}: coreReadTables is not a literal list`);
+      else if (/["']finance_events["']/.test(match[1]) && !allowed.has(file)) offenders.push(`${file}: declares finance_events`);
     }
   }
   return offenders;
@@ -171,6 +192,49 @@ describeEmbeddedPostgres("AC-P15: each plugin's real manifest gets no chat", () 
     const probe = { file: "plugin-probe/src/manifest.ts", source: `database: { coreReadTables: ["issues", "issue_documents"] }` };
     expect(exists).toBe(false);
     expect(issueDocumentsWithoutView([...manifests, probe], exists)).toEqual(["plugin-probe/src/manifest.ts: declares issue_documents"]);
+  });
+});
+
+describe("PAR-21585: finance_events core read (Cockpit only)", () => {
+  const NS = "plugin_cockpit_0123456789";
+  const SELECT_FINANCE = "SELECT fe.project_id, fe.amount_cents FROM public.finance_events fe WHERE fe.company_id = $1";
+
+  it("the reader list is exactly COSTS_BY_USER_PLUGIN_KEYS and points at Cockpit's manifest", () => {
+    expect(Object.keys(FINANCE_EVENTS_READER_FILES).sort()).toEqual([...COSTS_BY_USER_PLUGIN_KEYS].sort());
+    expect(cockpit.id).toBe("partnersinbiz.cockpit");
+  });
+
+  it("a manifest listing finance_events validates, and a company-scoped select passes the runtime guard", () => {
+    const manifest = { ...cockpit, database: { ...cockpit.database!, coreReadTables: [...cockpit.database!.coreReadTables!, "finance_events"] } };
+    expect(pluginManifestV1Schema.safeParse(manifest).success).toBe(true);
+    expect(() => validatePluginRuntimeQuery(SELECT_FINANCE, NS, ["finance_events"])).not.toThrow();
+  });
+
+  it("finance_events is refused when the manifest does not list it, and an unlisted table still throws", () => {
+    expect(() => validatePluginRuntimeQuery(SELECT_FINANCE, NS, ["issues"])).toThrow(/public\.finance_events.*not whitelisted/);
+    expect(() => validatePluginRuntimeQuery("SELECT id FROM public.routine_runs WHERE company_id = $1", NS, ["finance_events"])).toThrow(/public\.routine_runs.*not whitelisted/);
+    const unlisted = { ...cockpit, database: { ...cockpit.database!, coreReadTables: ["routine_runs"] } };
+    expect(pluginManifestV1Schema.safeParse(unlisted).success).toBe(false);
+  });
+
+  it("guard: no repo manifest other than Cockpit declares finance_events", () => {
+    const manifests = repoManifestSources();
+    expect(manifests.length).toBeGreaterThanOrEqual(seven.length);
+    expect(financeEventsOutsideCockpit(manifests)).toEqual([]);
+
+    // The same guard fails on a probe manifest that is not Cockpit, and lets Cockpit's own file through.
+    const probe = { file: path.join("plugin-probe", "src", "manifest.ts"), source: `database: { coreReadTables: ["issues", "finance_events"] }` };
+    const cockpitWithTable = { file: FINANCE_EVENTS_READER_FILES["partnersinbiz.cockpit"]!, source: `database: { coreReadTables: ["issues", "finance_events"] }` };
+    expect(financeEventsOutsideCockpit([...manifests, probe, cockpitWithTable])).toEqual([`${probe.file}: declares finance_events`]);
+  });
+
+  it.each([
+    ["json manifest", "plugin-json/manifest.json", `{ "database": { "coreReadTables": ["finance_events"] } }`, "declares finance_events"],
+    ["single quotes", "plugin-sq/src/manifest.ts", `database: { coreReadTables: ['issues', 'finance_events'] }`, "declares finance_events"],
+    ["a list held in a variable", "plugin-var/src/manifest.ts", `database: { coreReadTables: TABLES }`, "coreReadTables is not a literal list"],
+    ["a second plugin dir under examples", path.join("examples", "plugin-x", "src", "manifest.ts"), `coreReadTables: ["finance_events"]`, "declares finance_events"],
+  ])("guard: refuses a non-Cockpit manifest that uses %s", (_label, file, source, reason) => {
+    expect(financeEventsOutsideCockpit([{ file, source }])).toEqual([`${file}: ${reason}`]);
   });
 });
 

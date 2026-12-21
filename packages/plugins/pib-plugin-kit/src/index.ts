@@ -24,6 +24,7 @@ export * from "./partner-approvals.js";
 export * from "./outbox.js";
 export * from "./finance-outbox.js";
 export * from "./decisions.js";
+export * from "./decisions-rollup.js";
 export * from "./experiments.js";
 export * from "./growth/ports.js";
 export * from "./growth/store.js";

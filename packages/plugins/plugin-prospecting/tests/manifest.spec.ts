@@ -14,7 +14,7 @@ async function hostManifestSchema(): Promise<SafeParse> {
   return ((await import(/* @vite-ignore */ url)) as { pluginManifestV1Schema: SafeParse }).pluginManifestV1Schema;
 }
 
-describe("Prospecting manifest 0.11.0", () => {
+describe("Prospecting manifest 0.13.0", () => {
   it("passes the host manifest validator", async () => {
     const result = (await hostManifestSchema()).safeParse(manifest);
     expect(result.success ? [] : result.error.issues.map((i) => `${i.path.join(".")}: ${i.message}`)).toEqual([]);
@@ -23,7 +23,7 @@ describe("Prospecting manifest 0.11.0", () => {
   it("is the kit's PIB_PLUGINS.prospecting, a guarded plugin, at one version everywhere", () => {
     expect(PLUGIN_ID).toBe(PIB_PLUGINS.prospecting);
     expect(isGuardedPlugin(PLUGIN_ID)).toBe(true);
-    expect([manifest.version, PLUGIN_VERSION, pkg.version]).toEqual(["0.11.1", "0.11.1", "0.11.1"]);
+    expect([manifest.version, PLUGIN_VERSION, pkg.version]).toEqual(["0.13.0", "0.13.0", "0.13.0"]);
   });
 
   it("declares exactly the wave 1 capabilities: outbound HTTP and secrets only for the scorer; no webhooks, routes, mail or CRM writes", () => {
@@ -35,7 +35,7 @@ describe("Prospecting manifest 0.11.0", () => {
   it("every migration statement passes the host's migration guard and stays in the namespace", () => {
     const dir = new URL("../migrations/", import.meta.url);
     const files = readdirSync(dir).sort();
-    expect(files).toEqual(["001_prospecting.sql", "002_prospecting.sql"]);
+    expect(files).toEqual(["001_prospecting.sql", "002_prospecting.sql", "003_prospecting.sql", "004_prospecting.sql"]);
     for (const file of files) {
       const sql = readFileSync(new URL(file, dir), "utf8");
       for (const statement of splitSqlStatements(sql)) validateMigrationStatement(statement, NAMESPACE);

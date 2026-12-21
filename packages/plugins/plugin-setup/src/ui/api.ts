@@ -39,6 +39,20 @@ function errorFrom(body: unknown, fallback: string): Error {
   return new Error(fallback);
 }
 
+/** Every installed plugin key the host lists (all states), or null when the list cannot be read. Sent with the enforce switch. */
+export async function fetchInstalledPluginKeys(): Promise<string[] | null> {
+  try {
+    const res = await fetch("/api/plugins", { credentials: "include", headers: { accept: "application/json" } });
+    if (!res.ok) return null;
+    const body = await readJson(res);
+    const list = Array.isArray(body) ? body : Array.isArray((body as { data?: unknown })?.data) ? (body as { data: unknown[] }).data : null;
+    if (!list) return null;
+    return list.flatMap((raw) => (raw && typeof raw === "object" && typeof (raw as { pluginKey?: unknown }).pluginKey === "string" ? [(raw as { pluginKey: string }).pluginKey] : []));
+  } catch {
+    return null;
+  }
+}
+
 /** Installed PiB plugins by key (every install state, not only ready). */
 export async function fetchInstalledPlugins(): Promise<Record<string, PluginRecordLite>> {
   const res = await fetch("/api/plugins", { credentials: "include", headers: { accept: "application/json" } });

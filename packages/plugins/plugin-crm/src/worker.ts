@@ -192,6 +192,7 @@ import {
   wakeCauseOf,
 } from "./domain.js";
 import { PLUGIN_ID } from "./namespace.js";
+import { registerDecisionsRollupJob } from "@partnersinbiz/pib-plugin-kit";
 import { crmCardKinds } from "./canvas-cards.js";
 import { CRM_TOOLS } from "./tools.js";
 import { SKILLS } from "./skills.js";
@@ -516,6 +517,7 @@ const plugin = definePlugin({
     });
     registerHireWatch(ctx, Object.values(CRM_HIRE_ROLES).map((role) => ({ role, onLinked: onRoleLinked(ctx, syncSkills, role) })));
 
+    registerDecisionsRollupJob(ctx, PLUGIN_ID);
     ctx.jobs.register("open-due-steps", () => trackJob(ctx, "open-due-steps", () => openDueSteps(ctx)));
     ctx.jobs.register("redeliver-mail", async () => {
       await trackJob(ctx, "redeliver-mail", async () => {

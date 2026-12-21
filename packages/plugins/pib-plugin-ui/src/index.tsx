@@ -436,7 +436,7 @@ type LinkPropsFn = (to: string) => { href?: string; onClick: (event: ReactMouseE
  * plugin's page, so the links carry the client param across plugins.
  * Pass the host's `useHostNavigation().linkProps`.
  */
-export function ClientWorkspaceBar({ client, active, linkProps, ownPath, ownLabel, actions }: {
+export function ClientWorkspaceBar({ client, active, linkProps, ownPath, ownLabel, actions, companyId }: {
   client: { kind: "company" | "contact"; id: string; name: string; detail?: string | null };
   active: ClientWorkspaceTab;
   linkProps: LinkPropsFn;
@@ -448,12 +448,14 @@ export function ClientWorkspaceBar({ client, active, linkProps, ownPath, ownLabe
   /** Back link text; defaults to "All clients" on the CRM and "Our own <module>" elsewhere. */
   ownLabel?: string;
   actions?: ReactNode;
+  /** The host's `companyId`, so the tabs show the plugins installed for this company. */
+  companyId?: string | null;
 }) {
   const workspaceAccent = useResolvedAccent();
   const param = encodeURIComponent(`${client.kind}:${client.id}`);
   const activePath = CLIENT_WORKSPACE_TABS.find((tab) => tab.id === active)?.path ?? "/crm";
   const own = ownPath === null ? null : linkProps(ownPath ?? (active === "overview" ? "/crm" : activePath));
-  const contributions = useUiContributions();
+  const contributions = useUiContributions(companyId);
   const tabs = installedWorkspaceTabs(contributions, active);
   const activeLabel = CLIENT_WORKSPACE_TABS.find((tab) => tab.id === active)?.label ?? "work";
   const backLabel = ownLabel ?? (active === "overview" ? "All clients" : `Our own ${activeLabel}`);

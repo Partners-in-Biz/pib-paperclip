@@ -5,7 +5,8 @@
  * - A `source_runs` row is written for every call, refused ones too. A `limit` over `MAX_RUN_ROWS` (or under 1) is refused
  *   before the adapter is built or called.
  * - Every row goes through `normalizeCandidate` (S7, B4): text is inert data, a row without a provenance URL is skipped,
- *   `basis_proposed` is `none`. A person already in the pool for this ICP (same address, any case) is skipped.
+ *   `basis_proposed` is `none`. A person already in the pool for this ICP (same address, any case; or, with no address,
+ *   the same name at the same org domain) is skipped: the insert has no conflict target, so every unique index counts.
  * - A stored row starts as `excluded` with reason `unfiltered`; the filter chain (W1-18, `filter.ts`) then makes it `new`
  *   (passed, with a proposed basis) or gives it its reason. So `new` always means "passed the filter", even when the
  *   run stops half-way; the next `filter-candidates` takes the `unfiltered` rows. The scorer is W1-19. Nothing here
@@ -99,7 +100,7 @@ export async function runSource(ctx: PluginContext, companyId: string, actor: st
       const res = await ctx.db.execute(
         `INSERT INTO ${NAMESPACE}.candidates (id, company_id, icp_id, run_id, person_name, title, email, email_status, org_name, org_domain, org_size, industry, country, entity_type, basis_proposed, provenance, status, excluded_reason)
          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16::jsonb, 'excluded', 'unfiltered')
-         ON CONFLICT (icp_id, lower(email)) DO NOTHING`,
+         ON CONFLICT DO NOTHING`,
         [id, companyId, icp.id, runId, c.personName, c.title, c.email, c.emailStatus, c.orgName, c.orgDomain, c.orgSize, c.industry, c.country, c.entityType, c.basisProposed, JSON.stringify(c.provenance)],
       );
       if (res.rowCount) {

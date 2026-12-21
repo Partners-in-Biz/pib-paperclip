@@ -77,6 +77,7 @@ const payload = {
   paperclipApiUrl: process.env.PAPERCLIP_API_URL || null,
   paperclipApiKey: process.env.PAPERCLIP_API_KEY || null,
   paperclipApiBridgeMode: process.env.PAPERCLIP_API_BRIDGE_MODE || null,
+  claudeAiConnectorsEnv: process.env.ENABLE_CLAUDEAI_MCP_SERVERS ?? null,
 };
 if (capturePath) {
   fs.writeFileSync(capturePath, JSON.stringify(payload), "utf8");
@@ -446,7 +447,7 @@ describe("claude execute", () => {
     }
   });
 
-  it("uses a strict per-agent MCP config only when managed servers are present", async () => {
+  it("always runs strict MCP and keeps claude.ai account connectors off (PAR-21616)", async () => {
     const root = await fs.mkdtemp(path.join(os.tmpdir(), "paperclip-claude-mcp-config-"));
     const { workspace, commandPath, capturePath, restore } = await setupExecuteEnv(root);
     try {
@@ -459,7 +460,8 @@ describe("claude execute", () => {
             engine: "cli",
             command: commandPath,
             cwd: workspace,
-            env: { PAPERCLIP_TEST_CAPTURE_PATH: capturePath },
+            // Config env cannot switch the account connectors back on.
+            env: { PAPERCLIP_TEST_CAPTURE_PATH: capturePath, ENABLE_CLAUDEAI_MCP_SERVERS: "true" },
             promptTemplate: "Do work.",
           },
           runtimeMcp: { getServers: () => servers },
@@ -489,7 +491,9 @@ describe("claude execute", () => {
         },
       });
       expect(zero.argv).not.toContain("--mcp-config");
-      expect(zero.argv).not.toContain("--strict-mcp-config");
+      expect(zero.argv).toContain("--strict-mcp-config");
+      expect(alpha.claudeAiConnectorsEnv).toBe("false");
+      expect(zero.claudeAiConnectorsEnv).toBe("false");
       expect(zero.mcpConfigPath).toBeNull();
       expect(zero.mcpConfigContents).toBeNull();
       expect(alpha.mcpConfigPath).toContain("/agents/agent-alpha/");

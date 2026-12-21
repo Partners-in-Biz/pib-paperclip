@@ -672,13 +672,14 @@ export function createHeartbeatRunCompletion(db: Db, dependencies: HeartbeatRunC
       pricingProvenance: adapterResult.pricingProvenance,
       costStatus: adapterResult.costStatus ?? resolveLedgerCostStatus({
         costUsd: cacheAdjustedCostUsd ?? (adapterResult.costUsdExact != null ? Number(adapterResult.costUsdExact) : null),
-        billingType: normalizeLedgerBillingType(adapterResult.billingType),
+        billingType: normalizeLedgerBillingType(adapterResult.billingType, adapterResult.provider),
         inputTokens: normalizedUsage?.inputTokens ?? 0,
         cachedInputTokens: normalizedUsage?.cachedInputTokens ?? 0,
         outputTokens: normalizedUsage?.outputTokens ?? 0,
       }),
       billingType: normalizeLedgerBillingType(
         adapterResult.billingType,
+        adapterResult.provider,
       ),
     };
 

@@ -1511,6 +1511,10 @@ export const PLUGIN_DATABASE_CORE_READ_TABLES = [
   "approvals",
   "issue_approvals",
   "budget_incidents",
+  // Cockpit's project cost report (PAR-21483). Rows carry responsible_user_id,
+  // so only Cockpit (COSTS_BY_USER_PLUGIN_KEYS) may list it: guarded in
+  // server/src/__tests__/plugin-core-read-manifests.test.ts.
+  "finance_events",
 ] as const;
 export type PluginDatabaseCoreReadTable = (typeof PLUGIN_DATABASE_CORE_READ_TABLES)[number];
 

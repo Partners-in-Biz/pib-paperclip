@@ -6,7 +6,7 @@ import { STUDIO_TOOLS } from "./tools.js";
 const manifest: PaperclipPluginManifestV1 = {
   id: PLUGIN_ID,
   apiVersion: 1,
-  version: "0.1.118",
+  version: "0.1.119",
   displayName: "Studio",
   description: "Creative assets and image and video generation for people and agents. Every file is saved to private storage and tied to a company, client, project and task. Credits are tracked per client, under monthly caps a company owner sets.",
   author: "Partners in Biz",
@@ -40,6 +40,8 @@ const manifest: PaperclipPluginManifestV1 = {
     "ui.page.register",
     "ui.sidebar.register",
     "ui.detailTab.register",
+    // PAR-21341: the brand palette panel applies the board's client colours as the board theme (core PAR-21340).
+    "canvas.theme.write",
   ],
   entrypoints: { worker: "./dist/worker.js", ui: "./dist/ui" },
   database: {
@@ -89,6 +91,8 @@ const manifest: PaperclipPluginManifestV1 = {
       { type: "canvasNode", id: STUDIO_CANVAS_CARD, displayName: "Studio canvas", exportName: "StudioBoardCard", entityCard: { kind: "studio", search: true, related: false } },
       { type: "canvasNode", id: STUDIO_EDIT_CARD, displayName: "Video edit", exportName: "StudioVideoEditCard", entityCard: { kind: "edit", search: true, related: false } },
       { type: "canvasPanel", id: "studio-board-library", displayName: "Studio library", exportName: "StudioBoardLibrary" },
+      // PAR-21341: the board's client colours as the board theme. Core resolves the board for `board-brand-palette`.
+      { type: "canvasPanel", id: "studio-brand-palette", displayName: "Brand colours", exportName: "StudioBrandPalette", boardActions: ["board-brand-palette"] },
       {
         type: "taskSidePanelTab",
         id: "studio-task-library",

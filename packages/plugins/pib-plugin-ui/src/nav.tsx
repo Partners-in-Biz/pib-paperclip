@@ -102,14 +102,20 @@ const CACHE_MS = 60_000;
 type CacheEntry = { at: number; promise: Promise<UiContribution[] | null> };
 
 /**
+ * `entry` is the call without a company (older bundles on the page still read
+ * and write it); `byCompany` holds one entry per company id.
+ */
+type CacheSlot = { entry?: CacheEntry; byCompany?: Record<string, CacheEntry> };
+
+/**
  * One shared request for every PiB plugin bundle on the page (each bundle has
  * its own copy of this module, so the cache lives on `window`).
  */
-function cacheSlot(): { entry?: CacheEntry } {
+function cacheSlot(): CacheSlot {
   const g = (typeof window !== "undefined" ? window : globalThis) as unknown as Record<string, unknown>;
   const key = "__pibUiContributions";
   if (!g[key]) g[key] = {};
-  return g[key] as { entry?: CacheEntry };
+  return g[key] as CacheSlot;
 }
 
 export function parseContributions(body: unknown): UiContribution[] | null {
@@ -120,28 +126,41 @@ export function parseContributions(body: unknown): UiContribution[] | null {
     .map((c) => ({ pluginKey: String(c.pluginKey), slots: Array.isArray(c.slots) ? (c.slots as UiContribution["slots"]) : [] }));
 }
 
-export function fetchUiContributions(fetchImpl: typeof fetch = fetch): Promise<UiContribution[] | null> {
+/**
+ * The host's ready plugins with a page or slot. Pass the host's `companyId`
+ * (plugin host context): the host then answers for that company only, not the
+ * intersection of every company the viewer belongs to (PAR-21651). Without a
+ * company it makes the old company-less call. Cached per company for 60 s.
+ */
+export function fetchUiContributions(companyId?: string | null, fetchImpl: typeof fetch = fetch): Promise<UiContribution[] | null> {
   const slot = cacheSlot();
-  if (slot.entry && Date.now() - slot.entry.at < CACHE_MS) return slot.entry.promise;
-  const promise = fetchImpl("/api/plugins/ui-contributions", { credentials: "include" })
+  const company = companyId || null;
+  const hit = company ? slot.byCompany?.[company] : slot.entry;
+  if (hit && Date.now() - hit.at < CACHE_MS) return hit.promise;
+  const url = company ? `/api/plugins/ui-contributions?companyId=${encodeURIComponent(company)}` : "/api/plugins/ui-contributions";
+  const promise = fetchImpl(url, { credentials: "include" })
     .then(async (res) => (res.ok ? parseContributions(await res.json()) : null))
     .catch(() => null);
-  slot.entry = { at: Date.now(), promise };
+  const entry = { at: Date.now(), promise };
+  if (company) slot.byCompany = { ...slot.byCompany, [company]: entry };
+  else slot.entry = entry;
   return promise;
 }
 
-/** `undefined` while loading, `null` when it could not be read. */
-export function useUiContributions(): UiContribution[] | null | undefined {
+/** `undefined` while loading, `null` when it could not be read. Pass the host's `companyId`. */
+export function useUiContributions(companyId?: string | null): UiContribution[] | null | undefined {
   const [value, setValue] = useState<UiContribution[] | null | undefined>(undefined);
+  const company = companyId || null;
   useEffect(() => {
     let live = true;
-    void fetchUiContributions().then((v) => {
+    setValue(undefined);
+    void fetchUiContributions(company).then((v) => {
       if (live) setValue(v);
     });
     return () => {
       live = false;
     };
-  }, []);
+  }, [company]);
   return value;
 }
 
@@ -155,10 +174,10 @@ export function groupedNavPresent(contributions: UiContribution[] | null | undef
 /**
  * For a member plugin's own sidebar row: `true` = the Cockpit group shows it
  * (hide your row), `false` = show your row, `null` = still checking (hide,
- * to avoid a flash).
+ * to avoid a flash). Pass the host's `companyId` when you have it.
  */
-export function useGroupedNav(pluginKey: string): boolean | null {
-  const contributions = useUiContributions();
+export function useGroupedNav(pluginKey: string, companyId?: string | null): boolean | null {
+  const contributions = useUiContributions(companyId);
   if (contributions === undefined) return null;
   return groupedNavPresent(contributions, pluginKey);
 }

@@ -88,6 +88,16 @@ describe("action caller acting person", () => {
     await expect(performAction({ ...caller, ...person, ...sent })).resolves.toEqual({ ...caller, ...person, ...received });
   });
 
+  // PAR-21341: the board core resolved for a board action; anything malformed is dropped.
+  it.each([
+    ["a project board with its project", { id: "b-1", scope: "project", projectId: "p-1", access: "edit" }, { canvasBoard: { id: "b-1", scope: "project", projectId: "p-1", access: "edit" } }],
+    ["no project on a company board", { id: "b-1", scope: "company", projectId: "p-1", access: "admin" }, { canvasBoard: { id: "b-1", scope: "company", projectId: null, access: "admin" } }],
+    ["nothing for a level below edit", { id: "b-1", scope: "project", projectId: "p-1", access: "view" }, {}],
+    ["nothing for an unknown scope", { id: "b-1", scope: "team", access: "edit" }, {}],
+  ])("passes canvasBoard: %s", async (_label, canvasBoard, received) => {
+    await expect(performAction({ ...caller, canvasBoard })).resolves.toEqual({ ...caller, ...received });
+  });
+
   it("the test harness hands the people to tools", async () => {
     const harness = createTestHarness({ manifest: { ...manifest, capabilities: ["agent.tools.register"], tools: [
       { name: "probe", displayName: "Probe", description: "Probe", parametersSchema: { type: "object" } },
