@@ -26,11 +26,12 @@ import { getIcp, IcpError } from "./icps.js";
 import { NAMESPACE } from "./namespace.js";
 import { noticeDueBy, NoticeWindowError, readNoticeWindowDays } from "./notice-window.js";
 import { chQuery, CompaniesHouseError, CH_SOURCE_KEY } from "./adapters/native/companies-house.js";
+import { edgarSic, edgarTerms, EdgarError, EDGAR_SOURCE_KEY } from "./adapters/native/edgar.js";
 
 export const MAX_RUN_ROWS = 500;
 export const RUN_ADAPTERS = ["csv", "agent", "mock"] as const;
 /** Our own connectors: queued, then run by the job (`native-runs.ts`). */
-export const NATIVE_RUN_ADAPTERS = [CH_SOURCE_KEY] as const;
+export const NATIVE_RUN_ADAPTERS = [CH_SOURCE_KEY, EDGAR_SOURCE_KEY] as const;
 export type RunAdapter = (typeof RUN_ADAPTERS)[number] | (typeof NATIVE_RUN_ADAPTERS)[number];
 const ALL_ADAPTERS: readonly string[] = [...RUN_ADAPTERS, ...NATIVE_RUN_ADAPTERS];
 
@@ -79,7 +80,7 @@ export async function runSource(ctx: PluginContext, companyId: string, actor: st
   if (typeof limit !== "number" || !Number.isInteger(limit)) throw new RunSourceError("limit is required: a whole number of rows");
 
   const runId = randomUUID();
-  if (adapter === CH_SOURCE_KEY) return queueNativeRun(ctx, companyId, actor, runId, icp, adapter, limit, input);
+  if (adapter === CH_SOURCE_KEY || adapter === EDGAR_SOURCE_KEY) return queueNativeRun(ctx, companyId, actor, runId, icp, adapter, limit, input);
   const query = { limit, keywords: icp.keywords, markets: icp.markets };
   const refuse = limit < 1 || limit > MAX_RUN_ROWS;
   await ctx.db.execute(
@@ -132,19 +133,21 @@ export async function runSource(ctx: PluginContext, companyId: string, actor: st
 
 /**
  * Writes a native run `queued` (or `refused`, with the reason) and returns. Nothing is fetched here: the gate, the source
- * policy and the key are checked by the job, every time it runs a slice. The Companies House register is UK only, so an ICP
- * whose markets leave out GB is refused.
+ * policy and the key are checked by the job, every time it runs a slice. Companies House is UK only and EDGAR US only, so an
+ * ICP whose markets leave out that country is refused.
  */
 async function queueNativeRun(ctx: PluginContext, companyId: string, actor: string, runId: string, icp: { id: string; keywords: string[]; markets: string[] }, adapter: RunAdapter, limit: number, input: Record<string, unknown>): Promise<RunSummary> {
   let refusal: string | null = null;
   let search: { terms: string[]; sicCodes: string[] } = { terms: [], sicCodes: [] };
+  const edgar = adapter === EDGAR_SOURCE_KEY;
+  const market = edgar ? "US" : "GB";
   if (limit < 1 || limit > MAX_RUN_ROWS) refusal = `limit must be between 1 and ${MAX_RUN_ROWS} rows; nothing was requested`;
-  else if (icp.markets.length > 0 && !icp.markets.includes("GB")) refusal = "Companies House is the UK register and this ICP's markets leave out GB; nothing was requested";
+  else if (icp.markets.length > 0 && !icp.markets.includes(market)) refusal = `${edgar ? "SEC EDGAR is the US filer register" : "Companies House is the UK register"} and this ICP's markets leave out ${market}; nothing was requested`;
   else {
     try {
-      search = chQuery(input, icp.keywords);
+      search = edgar ? { terms: edgarTerms(input, icp.keywords), sicCodes: edgarSic(input) } : chQuery(input, icp.keywords);
     } catch (error) {
-      if (!(error instanceof CompaniesHouseError)) throw error;
+      if (!(error instanceof CompaniesHouseError) && !(error instanceof EdgarError)) throw error;
       refusal = `${error.message}; nothing was requested`;
     }
   }
