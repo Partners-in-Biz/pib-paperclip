@@ -110,6 +110,16 @@ export class CgroupManager {
     return text.split(/\s+/).filter((s) => /^\d+$/.test(s)).map(Number);
   }
 
+  /** oom_kill count from the leaf's memory.events, or 0 when unreadable/absent. */
+  oomKills(id) {
+    try {
+      const m = /^oom_kill\s+(\d+)/m.exec(this.fs.read(join(this.leafDir(id), "memory.events")));
+      return m ? Number(m[1]) : 0;
+    } catch {
+      return 0;
+    }
+  }
+
   /** Creates (or reuses an empty) leaf and writes its limits. Refuses a populated leaf. */
   createLeaf(id, { memoryMax, pidsMax }) {
     const dir = this.leafDir(id);

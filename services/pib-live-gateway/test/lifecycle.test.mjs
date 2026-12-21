@@ -609,6 +609,43 @@ test("cgroup self-exit: a real child that exits with no leaf left is exited, and
   assert.equal(alerts.length, 0);
 });
 
+async function oomExitSetup(id, opts) {
+  const dir = tempDir();
+  const root = fakeCgroupRoot();
+  const cgroup = new CgroupManager({ root, fs: recordingFs() });
+  cgroup.init();
+  const registry = freshRegistry();
+  const { lc, alerts } = lifecycleWith(registry, { cgroup, ...opts });
+  const { preview } = registry.upsert({ issueId: id, companyId: "c", profile: "storybook" });
+  const started = await lc.start(preview.id, profileFor(dir));
+  spawned.add(started.pid);
+  const leaf = join(root, `preview-${preview.id}`);
+  writeFileSync(join(leaf, "cgroup.procs"), "99999\n"); // a dying child still in the leaf
+  writeFileSync(join(leaf, "memory.events"), "low 0\nhigh 0\nmax 3\noom 1\noom_kill 1\n");
+  process.kill(started.pid, "SIGKILL");
+  assert.ok(await waitGone(started.pid));
+  return { registry, alerts, preview, leaf };
+}
+
+test("cgroup exit: leaf that drains within the window is exited and records oom_kill", async () => {
+  const { registry, alerts, preview, leaf } = await oomExitSetup("oom-drain", { exitDrainMs: 2000 });
+  await new Promise((r) => setTimeout(r, 150));
+  writeFileSync(join(leaf, "cgroup.procs"), "");
+  for (let i = 0; i < 100 && registry.get(preview.id).status === "running"; i++) await new Promise((r) => setTimeout(r, 20));
+  assert.equal(registry.get(preview.id).status, "exited");
+  assert.equal(registry.get(preview.id).oomKilled, true);
+  assert.equal(alerts.length, 0);
+});
+
+test("cgroup exit: leaf that never drains is still leaked as orphans_after_exit", async () => {
+  const { registry, alerts, preview } = await oomExitSetup("oom-stuck", { exitDrainMs: 200 });
+  for (let i = 0; i < 100 && registry.get(preview.id).status === "running"; i++) await new Promise((r) => setTimeout(r, 20));
+  assert.equal(registry.get(preview.id).status, "leaked");
+  assert.equal(registry.get(preview.id).leakReason, "orphans_after_exit");
+  assert.equal(registry.get(preview.id).oomKilled, true);
+  assert.equal(alerts[0].reason, "orphans_after_exit");
+});
+
 test("clearLeaked: a gone pid clears to exited and stops counting; a live one stays leaked", async () => {
   const registry = freshRegistry();
   const proc = tempDir();
