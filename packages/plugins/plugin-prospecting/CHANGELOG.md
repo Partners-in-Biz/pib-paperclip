@@ -8,6 +8,7 @@
 - Rows: a listed address is stored with its page URL (`source_kind: site`, `method: listed`); a person without an address is stored with name and domain (null email) and the s18 notice date of W2-15 (the window is read before anything is stored; a failed read stores nothing). The entity type comes from our own register facts (a UK limited company or any SEC filer is `company`), never from the page, so the GB corporate-only rule can pass. Rows go through the filter chain; if it fails they stay `excluded` (unfiltered) and never `new`.
 - For a Companies House organisation, its current individual officers are read by company number (`/company/{number}/officers`) when the policy lets us store `officer_name`: name and role only, provenance the register's officers page. A resigned or corporate officer, an address, a date of birth are never read.
 - `run-source.ts`: the candidate insert moved into one exported `insertCandidate` (same SQL).
+- Titles are rebuilt from a strict pattern (at most 6 words and 60 characters; role words, connectors or capitalised words; no instruction words), so a hostile sentence in the title position is dropped. A shared mailbox (info@, sales@, ...) is never filed as a named person's address.
 - No migration, no new action (the new tool is not person-only). Rollback: reinstall 0.17.0; queued `native:site` runs stay queued and are not read, domains stay on the rows until retention purges them.
 
 ## 0.17.0 (W2-09, PAR-21561: SEC EDGAR connector into org_prospects)

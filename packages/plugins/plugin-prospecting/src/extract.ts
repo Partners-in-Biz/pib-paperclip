@@ -163,12 +163,32 @@ export function parseName(raw: string): string | null {
   return words.join(" ");
 }
 
-/** A job title from a string, or null. Needs a role word and plain characters, 80 at most. */
+const TITLE_CONNECTORS = new Set(["of", "and", "&", "the", "for", "to", "in", "at"]);
+/** Words of an instruction, never of a title: a title holding one is dropped even when it is capitalised. */
+const INSTRUCTION_WORDS = /\b(ignore|instructions?|previous|prior|disregard|forget|override|prompt|system|assistant|email|send|reply|reveal|rules?|leads?)\b/i;
+const ROLE_SET = new Set(ROLE_WORDS);
+
+/**
+ * A job title from a string, or null. Rebuilt from a strict pattern, like a name: at most 6 words and 60 characters, each word
+ * a role word, a connector (of, and, &, the, for, to, in, at) or a capitalised word, with at least one role word. A free
+ * lower-case sentence fails, and so does any word of an instruction.
+ */
 export function parseTitle(raw: string): string | null {
   const cleaned = cleanText(raw, 100);
-  if (!cleaned || cleaned.length > 80 || !TITLE_CHARS.test(cleaned) || !ROLE_REGEX.test(cleaned)) return null;
+  if (!cleaned || cleaned.length > 60 || !TITLE_CHARS.test(cleaned) || !ROLE_REGEX.test(cleaned) || INSTRUCTION_WORDS.test(cleaned)) return null;
+  const words = cleaned.split(" ");
+  if (words.length > 6) return null;
+  for (const word of words) {
+    const plain = word.replace(/[,.()]/g, "").toLowerCase();
+    if (TITLE_CONNECTORS.has(plain) || ROLE_SET.has(plain) || /^\p{Lu}[\p{L}\p{M}'’&/+-]{0,29}[,.)]?$/u.test(word) || /^\(?\p{Lu}[\p{L}\p{M}'’&/+-]{0,29}\)?,?$/u.test(word)) continue;
+    return null;
+  }
   return cleaned;
 }
+
+/** Shared mailboxes: never filed against a named person. */
+const ROLE_LOCALS = new Set(["info", "sales", "admin", "office", "hello", "contact", "enquiries", "enquiry", "support", "accounts", "reception", "mail", "team", "noreply", "no-reply", "help", "service", "services", "billing", "hr", "marketing", "press", "media", "general", "postmaster", "webmaster"]);
+const isRoleAddress = (address: string): boolean => ROLE_LOCALS.has(address.slice(0, address.lastIndexOf("@")).toLowerCase());
 
 /** "Jane Example, Managing Partner" and the dash and pipe forms: [name, title]. */
 function splitNameTitle(line: string): [string, string] | null {
@@ -193,8 +213,10 @@ export function extractPage(html: string, baseUrl: string, domain: string): Page
     if (!emails.includes(e) && emails.length < MAX_EMAILS_PER_PAGE) emails.push(e);
     return e;
   };
-  const emailOn = (line: string): string | null => {
+  /** An address on a line. `forPerson` skips shared mailboxes (info@, sales@): they are not a named person's address. */
+  const emailOn = (line: string, forPerson = false): string | null => {
     for (const m of line.matchAll(EMAIL)) {
+      if (forPerson && isRoleAddress(m[0])) continue;
       const e = addEmail(m[0]);
       if (e) return e;
     }
@@ -215,12 +237,12 @@ export function extractPage(html: string, baseUrl: string, domain: string): Page
       }
     }
     if (!name) continue;
-    let email = emailOn(line);
+    let email = emailOn(line, true);
     for (let j = i + 1; j <= i + 3 && j < lines.length; j += 1) {
       const next = lines[j] as string;
       if (parseName(next) || (splitNameTitle(next) && parseName((splitNameTitle(next) as [string, string])[0]) && parseTitle((splitNameTitle(next) as [string, string])[1]))) break;
       if (!title && j <= i + 2) title = parseTitle(next);
-      if (!email) email = emailOn(next);
+      if (!email) email = emailOn(next, true);
     }
     // A title alone on its own line above a name is not read: only the line with the name and the lines after it.
     people.push({ name, title, email });

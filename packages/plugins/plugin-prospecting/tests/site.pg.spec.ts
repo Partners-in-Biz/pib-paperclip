@@ -229,7 +229,10 @@ describe.skipIf(!available)("the site run, in fixtures mode", () => {
     expect(await run(a.runId)).toMatchObject({ status: "done" });
     const rows = await cands();
     // The stray names are rebuilt or dropped, never copied: a name with control characters becomes plain words, the rest are plain people.
-    expect(rows.map((r) => r.person_name)).toEqual(["Ada Lovelace", "Bob Builder Evil", "Bob Hacker", "Eve Noemail"]);
+    expect(rows.map((r) => r.person_name)).toEqual(["Ada Lovelace", "Bob Builder Evil", "Bob Hacker", "Eve Noemail", "Fay Titled", "Info Person"]);
+    // A hostile sentence in the title position is dropped (null), and a shared mailbox is never a person's address.
+    expect(rows.find((r) => r.person_name === "Fay Titled")).toMatchObject({ title: null, email: null });
+    expect(rows.find((r) => r.person_name === "Info Person")).toMatchObject({ title: "Director", email: null });
     expect(rows.find((r) => r.person_name === "Ada Lovelace")).toMatchObject({ email: "ada@hostile.fixture.test", title: "Managing Director" });
     const everything = JSON.stringify(rows.map(({ org_name: _o, ...person }) => person));
     expect(String(rows[0]!.org_name)).not.toMatch(/[\u0000-\u001f\u202e]/);

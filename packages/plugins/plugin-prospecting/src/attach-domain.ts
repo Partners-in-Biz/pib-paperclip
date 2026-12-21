@@ -82,6 +82,7 @@ export async function attachOrgDomain(ctx: PluginContext, companyId: string, act
   if (prospect.domain && prospect.domain !== domain) throw new AttachError(`This organisation already has the domain ${prospect.domain}.`);
   if (!prospect.icp_id) throw new AttachError("This organisation has no ICP, so there is nowhere to put the people found.");
 
+  // Two concurrent attaches could both miss an open run and queue two. Harmless: the second run finds only duplicates (single-assignee model).
   const open = await ctx.db.query<{ id: string }>(
     `SELECT id FROM ${NAMESPACE}.source_runs WHERE company_id = $1 AND adapter = $2 AND status IN ('queued', 'running') AND query->>'orgProspectId' = $3 ORDER BY created_at LIMIT 1`,
     [companyId, SITE_SOURCE_KEY, id],
