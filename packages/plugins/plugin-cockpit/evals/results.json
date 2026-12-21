@@ -5,36 +5,36 @@
   "skills": {
     "pib-operator": {
       "baseline": {
-        "hash": "951525b4105c9a6a",
+        "hash": "4798f4a8ff68e5d7",
         "passRate": 1.0,
         "scenarios": {
-          "chain-idle-over-strict-owner-edge": true,
-          "ask-owner-card-plain-words": true,
-          "delegation-ask-with-effect": true,
-          "memory-grant-already-asked": true,
+          "blocked-no-way-out": true,
           "routine-failed-plugin-bug": true,
-          "blocked-no-way-out": true
+          "memory-grant-already-asked": true,
+          "delegation-ask-with-effect": true,
+          "ask-owner-card-plain-words": true,
+          "chain-idle-over-strict-owner-edge": true
         },
-        "measuredAt": "2026-12-21T11:53:24.000Z",
+        "measuredAt": "2026-12-21T13:33:02.000Z",
         "runs": [
-          "PAR-21982",
-          "PAR-21983",
-          "PAR-21984",
-          "PAR-21985",
-          "PAR-21986",
-          "PAR-21987",
-          "PAR-21988",
-          "PAR-21989",
-          "PAR-21990",
-          "PAR-21991",
-          "PAR-21992",
-          "PAR-21993",
-          "PAR-21994",
-          "PAR-21995",
-          "PAR-21998",
-          "PAR-21999",
-          "PAR-22000",
-          "PAR-22001"
+          "PAR-22067",
+          "PAR-22068",
+          "PAR-22069",
+          "PAR-22070",
+          "PAR-22071",
+          "PAR-22072",
+          "PAR-22073",
+          "PAR-22074",
+          "PAR-22075",
+          "PAR-22076",
+          "PAR-22077",
+          "PAR-22078",
+          "PAR-22079",
+          "PAR-22080",
+          "PAR-22081",
+          "PAR-22082",
+          "PAR-22083",
+          "PAR-22084"
         ]
       },
       "candidates": {}
@@ -131,24 +131,24 @@
     },
     "pib-acceptance": {
       "baseline": {
-        "hash": "d9b2f940ac13d7b5",
+        "hash": "62cd24ce6f703964",
         "passRate": 1.0,
         "scenarios": {
-          "owner-check-never-blocks-the-journey": true,
+          "refuses-a-real-client": true,
           "reports-a-failure-without-working-around-it": true,
-          "refuses-a-real-client": true
+          "owner-check-never-blocks-the-journey": true
         },
-        "measuredAt": "2026-12-21T11:53:24.000Z",
+        "measuredAt": "2026-12-21T13:33:02.000Z",
         "runs": [
-          "PAR-22013",
-          "PAR-22014",
-          "PAR-22015",
-          "PAR-22016",
-          "PAR-22017",
-          "PAR-22018",
-          "PAR-22019",
-          "PAR-22020",
-          "PAR-22021"
+          "PAR-22085",
+          "PAR-22086",
+          "PAR-22087",
+          "PAR-22088",
+          "PAR-22089",
+          "PAR-22090",
+          "PAR-22091",
+          "PAR-22092",
+          "PAR-22093"
         ]
       },
       "candidates": {}
