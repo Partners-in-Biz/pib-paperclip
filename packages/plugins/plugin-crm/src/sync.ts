@@ -11,7 +11,7 @@
  */
 import { randomUUID } from "node:crypto";
 import type { PluginContext } from "@paperclipai/plugin-sdk";
-import type { CrmCompanyEvent, CrmContactEvent, CrmContactOutreach } from "@partnersinbiz/pib-plugin-kit";
+import { CRM_PRESENT_EVENTS, type CrmCompanyEvent, type CrmContactEvent, type CrmContactOutreach, type CrmPresentEvent } from "@partnersinbiz/pib-plugin-kit";
 import { asStringList, table } from "./db.js";
 import { sendHandoff } from "./handoffs.js";
 import { managersEvent } from "./managers.js";
@@ -130,6 +130,8 @@ export async function emitChanges(
   sinceSeconds: number | null,
 ): Promise<{ companies: number; contacts: number }> {
   const since = sinceSeconds == null ? null : Math.max(1, Math.floor(sinceSeconds));
+  // Taken before the reads: a record made after them is newer than this and the other plugins keep it.
+  const asOf = new Date().toISOString();
   const companies = await ctx.db.query<CompanyEventRow>(
     `SELECT id, name, domain, lifecycle, billing_email, phone, address, vat_number, registration_number, hosted_company_id, hosted_plan,
             owner_user_id, manager_user_ids, custom->>'country' AS country, updated_at
@@ -187,6 +189,13 @@ export async function emitChanges(
     await ctx.events.emit("company.upserted", companyId, companyEvent(merged));
   }
   for (const row of contacts) await ctx.events.emit("contact.upserted", companyId, contactEvent(row));
+  if (since == null) {
+    // The full lists of live ids: the other plugins drop what they still hold and the CRM no longer has, so a missed
+    // delete event does not leave a record in their copy for good (PAR-21841). Sent only after a full read.
+    const present = (ids: string[]): CrmPresentEvent => ({ ids, asOf });
+    await ctx.events.emit(CRM_PRESENT_EVENTS.companies, companyId, present(companies.map((row) => row.id)));
+    await ctx.events.emit(CRM_PRESENT_EVENTS.contacts, companyId, present(contacts.map((row) => row.id)));
+  }
   return { companies: companies.length, contacts: contacts.length };
 }
 
