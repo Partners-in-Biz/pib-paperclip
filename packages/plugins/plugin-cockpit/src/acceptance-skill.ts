@@ -43,6 +43,7 @@ Step kinds: **tool** (call the tool). **http** (run the curl the step gives, wit
 For a **new feature or PR** without a scripted journey, verify it **as a whole** on a fresh canary client from its goal and done criteria: run the full flow in draft/dry-run mode (happy path, edge cases, UI \`pib-shot\`), verify the finished outcome once, clean up with \`cleanup-canary\`, and report tool/environment friction via ${T("report-harness-friction")}.
 
 ## When things go wrong
+- An owner-only check never sets an issue \`blocked\`: call ${T("ask-owner")} with \`why\`, \`recommended\`, \`defaultAfterHours\`; carry on.
 - A tool answers that its module is off or not set up, or the tool does not exist (its plugin has not been upgraded to the version that ships it yet): \`abort\` the run with that reason. That is neither a pass nor a failure.
 - ${T("acceptance-run")} refuses (another run of the journey is open, the journey changed): read its message; continue the open run with \`next\`, or abort it.
 - A step errors or times out: record the \`error\`. Never retry silently.
