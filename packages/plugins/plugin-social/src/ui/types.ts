@@ -33,6 +33,10 @@ export interface Account extends Scoped {
   /** No publishing link: a person posts for this account by hand. Absent from older workers. */
   manual?: boolean;
   tokenExpiresAt: string | null;
+  /** The token renews without a person. Absent from older workers. */
+  autoRenews?: boolean;
+  /** Disconnected and taken off the list. Absent from older workers. */
+  hidden?: boolean;
   lastRefreshedAt: string | null;
   lastError: string | null;
   kind: string | null;

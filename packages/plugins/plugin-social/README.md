@@ -269,6 +269,8 @@ In a scope with a delegated approver (named by a person under Social → Posts �
 
 ## 0.10.23: delete a disconnected account
 
+Accounts → **Hide** (shown once an account is disconnected) takes it off the list and keeps its posts and metrics; **Show hidden accounts** brings it back. Disconnecting it again lists it again. A refused account button shows the rule's reason. An account that renews itself says so, with the time its current token runs out.
+
 Accounts → **Delete** (shown once an account is disconnected) removes it for good: its inbox items, metrics and RSS feed links go, and its destinations on posts (with their scores) go by cascade, so posts stay but no longer list it. A connected account is refused: disconnect it first. Since 0.11.3 an account with a published destination is refused too, so a post never loses what it published. Action `social.delete-account` (a person only; a personal account only by its owner). No migration.
 
 ## 0.9.21: X replies and quotes, draft note (PAR-4452)

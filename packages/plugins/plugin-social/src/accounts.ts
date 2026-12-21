@@ -141,6 +141,16 @@ export async function refreshAccountToken(
   }
 }
 
+/**
+ * Whether the hourly job will renew this token without a person. LinkedIn only issues a refresh token to some apps, so it
+ * counts only once a refresh has worked.
+ */
+function renewsItself(row: AccountRow): boolean {
+  if (!accountUsable(row) || isManual(row) || row.status === "needs_reconnect" || !isSocialPlatform(row.platform)) return false;
+  if (providerFor(row.platform).refreshKind === "none") return false;
+  return row.platform !== "linkedin" || Boolean(row.last_refreshed_at);
+}
+
 /** Shape sent to the UI and to agents. Never includes tokens. */
 export function publicAccount(row: AccountRow): Record<string, unknown> {
   const meta = accountMeta(row);
@@ -158,6 +168,9 @@ export function publicAccount(row: AccountRow): Record<string, unknown> {
     /** No publishing link: a person posts for this account by hand. */
     manual: isManual(row),
     tokenExpiresAt: iso(row.token_expires_at),
+    autoRenews: renewsItself(row),
+    /** A disconnected account a person took off the list; its history stays. */
+    hidden: row.status === "disabled" && meta.hidden === true,
     lastRefreshedAt: iso(row.last_refreshed_at),
     lastError: row.last_error ?? null,
     ...scopeOut(row),
