@@ -18,7 +18,7 @@ export const PLANNING_CANVAS_SIDEKICK_LIMITS = {
 } as const;
 
 /** The format chips of 2a "Create with AI". */
-export const PLANNING_CANVAS_SIDEKICK_FORMATS = ["diagram", "table", "timeline", "kanban", "doc", "slides", "chart"] as const;
+export const PLANNING_CANVAS_SIDEKICK_FORMATS = ["diagram", "table", "timeline", "kanban", "doc", "slides", "chart", "wireframe"] as const;
 export type PlanningCanvasSidekickFormat = (typeof PLANNING_CANVAS_SIDEKICK_FORMATS)[number];
 
 export const PLANNING_CANVAS_SIDEKICK_ICONS = [
