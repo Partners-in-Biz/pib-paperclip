@@ -1,5 +1,9 @@
 # Cockpit changelog
 
+## 0.45.1
+
+- Src-only, UI only (PAR-21663), pib-plugin-ui 0.7.0. The Clients, Marketing and Finance sidebar groups and the live snapshot list ask the host's `ui-contributions` for the company being viewed (`?companyId=`), cached per company, so a member of several companies no longer sees only the plugins all his companies share (qa@ on PAR saw only CRM and Billing). Servers before core PR 1897 ignore the parameter. No migration, no new capability.
+
 ## 0.45.0
 
 - Deciding-seat access grant under an operator (PAR-17855 stage 1, PAR-21476). This version ships dark: with `access.operatorUserId` empty, which is the default, every verdict is the same as today. When the setting names an active owner or admin, the deciding seat's agent run may apply an open access request with `access-grant` under `enforce`. Four conditions apply: `requestIssueId` is required; only owners and admins may be behind the request and its task (read through the new core read `ctx.issues.accessPeople`); an unproven agent write or a failed read refuses; and each record line names the operator, the deciding seat and the run. The settings form gains the field, so saving the form keeps the setting. Needs kit 0.52.0 and the core `issues.accessPeople` host method.

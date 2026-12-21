@@ -239,7 +239,7 @@ function CrmList({ context }: PluginPageProps) {
   const navigation = useHostNavigation();
   const narrow = useIsNarrow();
   // Other modules' pages: "Draft a quote" needs Billing.
-  const contributions = useUiContributions();
+  const contributions = useUiContributions(context.companyId);
   const billingInstalled = moduleInstalled(contributions, BILLING_PLUGIN) === true;
   // "Finish setting up CRM" on the overview until its required setup is done.
   const setupStatus = usePluginSetupStatus(PLUGIN_ID, context.companyId);
@@ -1258,7 +1258,7 @@ function ClientWorkspace({ companyId, client, companyPrefix }: { companyId: stri
   };
   const createEventKey = useCrmAction("crm.create-event-key");
   // Only installed modules get a card, like the workspace tabs; nothing shows while that is unknown.
-  const contributions = useUiContributions();
+  const contributions = useUiContributions(companyId);
   const sources = WORK_SOURCES.filter((source) => moduleInstalled(contributions, source.pluginKey) === true);
   const billingInstalled = moduleInstalled(contributions, BILLING_PLUGIN) === true;
   const summaries = useClientSummaries(companyId, client, contributions === undefined ? null : sources);
@@ -1460,6 +1460,7 @@ function ClientWorkspace({ companyId, client, companyPrefix }: { companyId: stri
   return (
     <WorkspaceShell>
       <ClientWorkspaceBar
+        companyId={companyId}
         client={{ kind: client.kind, id: client.id, name, detail }}
         active="overview"
         linkProps={navigation.linkProps}
@@ -2044,8 +2045,8 @@ function CompanyDetails({ company, onSave, locking, onLock, companyPrefix }: {
   const [address, setAddress] = useState("");
   const [vatNumber, setVatNumber] = useState("");
   const [registrationNumber, setRegistrationNumber] = useState("");
-  const contributions = useUiContributions();
   const hostCompanyId = useHostContext().companyId ?? null;
+  const contributions = useUiContributions(hostCompanyId);
   // Stage B-3: the `crm.drive-folder` action (through the guard), not a data handler. A refusal or failure: no link.
   const loadDriveFolder = useCrmAction("crm.drive-folder");
   const [driveFolder, setDriveFolder] = useState<{ name: string; url: string } | null>(null);
@@ -2176,7 +2177,7 @@ function ContactDetails({ contact, onSave, locking, onLock, companyPrefix }: {
   const [tags, setTags] = useState("");
   const [nextKind, setNextKind] = useState("");
   const [nextDue, setNextDue] = useState("");
-  const contributions = useUiContributions();
+  const contributions = useUiContributions(useHostContext().companyId);
 
   function startEdit() {
     setName(contact.name);
@@ -2555,7 +2556,7 @@ function CrmSidebarBody({ context }: PluginSidebarProps) {
   // Hidden when the company switched the CRM module off in Setup; shown while loading.
   const enabled = useModuleEnabled(context.companyId, PLUGIN_ID);
   // The Cockpit's Clients / Marketing / Finance group shows this page instead (pib-plugin-ui NAV_GROUPS).
-  const grouped = useGroupedNav("partnersinbiz.crm");
+  const grouped = useGroupedNav("partnersinbiz.crm", context.companyId);
   if (enabled === false || grouped !== false) return null;
   return (
     <SidebarNavLink to="/crm" label="CRM" icon={(
