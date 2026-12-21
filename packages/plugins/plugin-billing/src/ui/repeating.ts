@@ -1,7 +1,7 @@
 import { invoiceNumberLabel } from "../invoice-number.js";
 import type { Invoice, Recurring } from "./types.js";
 
-export interface RepeatingRow {
+export type RepeatingRow = {
   id: string;
   customer: string;
   number: string;
@@ -9,7 +9,7 @@ export interface RepeatingRow {
   amount: string;
   status: "active" | "paused";
   next: string;
-}
+};
 
 /** One table row per repeating invoice, read from the template invoice already in the snapshot. */
 export function repeatingRows(
