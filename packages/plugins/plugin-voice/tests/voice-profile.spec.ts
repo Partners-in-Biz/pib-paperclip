@@ -115,7 +115,7 @@ describe("my voice mode", () => {
     const h = await setup();
     await act(h, "set-my-voice-mode", { mode: "classic" }, user(OWNER));
     expect(await act(h, "get-my-voice-mode", {}, user(OWNER))).toMatchObject({ mode: "classic" });
-    expect(await act(h, "get-my-voice-mode", {}, user(GRANTED))).toMatchObject({ mode: "direct", provider: "grok" });
+    expect(await act(h, "get-my-voice-mode", {}, user(GRANTED))).toMatchObject({ mode: "classic" });
     // A userId param is ignored: only the actor counts.
     await act(h, "set-my-voice-mode", { mode: "direct", provider: "gemini", userId: OWNER }, user(GRANTED));
     expect(h.getState(modeScope(OWNER))).toEqual({ mode: "classic" });
@@ -140,26 +140,33 @@ describe("my voice mode", () => {
       return realGet(scope as never);
     }) as never;
     const set = vi.spyOn(h.ctx.state, "set");
-    expect(await act(h, "get-my-voice-mode")).toMatchObject({ mode: "direct", provider: "grok" });
+    expect(await act(h, "get-my-voice-mode")).toMatchObject({ mode: "classic" });
     expect(set).not.toHaveBeenCalled();
   });
 
-  it("default: grok with no key, grok with a key and no defaultProvider (DIRECT_DEFAULT_ENGINE), a saved gemini defaultProvider wins", async () => {
+  it("live off, default: grok with no key, grok with a key and no defaultProvider (DIRECT_DEFAULT_ENGINE), a saved gemini defaultProvider wins", async () => {
     const get = async (config: Record<string, unknown>) => act(await setup(config), "get-my-voice-mode");
-    expect(await get({ defaultProvider: "gemini" })).toMatchObject({ mode: "direct", provider: "grok", geminiConfigured: false });
-    expect(await get({ geminiApiKey: REF("g") })).toMatchObject({ mode: "direct", provider: "grok", geminiConfigured: true });
-    expect(await get({ geminiApiKey: REF("g"), defaultProvider: "gemini" })).toMatchObject({ mode: "direct", provider: "gemini" });
-    expect(await get({ geminiApiKey: REF("g"), defaultProvider: "grok" })).toMatchObject({ mode: "direct", provider: "grok" });
+    expect(await get({ liveEnabled: false, defaultProvider: "gemini" })).toMatchObject({ mode: "direct", provider: "grok", geminiConfigured: false });
+    expect(await get({ liveEnabled: false, geminiApiKey: REF("g") })).toMatchObject({ mode: "direct", provider: "grok", geminiConfigured: true });
+    expect(await get({ liveEnabled: false, geminiApiKey: REF("g"), defaultProvider: "gemini" })).toMatchObject({ mode: "direct", provider: "gemini" });
+    expect(await get({ liveEnabled: false, geminiApiKey: REF("g"), defaultProvider: "grok" })).toMatchObject({ mode: "direct", provider: "grok" });
   });
 
   it("unsaved + liveProvider gemini + key opens Live (classic); a saved explicit Direct stays Direct (PAR-16826)", async () => {
     const cfg = { geminiApiKey: "k", liveProvider: "gemini" };
     expect(await act(await setup(cfg), "get-my-voice-mode")).toMatchObject({ mode: "classic", geminiConfigured: true });
-    // No key: nothing to run Live on, so the old default stays.
-    expect(await act(await setup({ liveProvider: "gemini" }), "get-my-voice-mode")).toMatchObject({ mode: "direct", provider: "grok" });
+    // No Gemini key: still the live call; the worker runs it on Grok (fallbackReason no_key).
+    expect(await act(await setup({ liveProvider: "gemini" }), "get-my-voice-mode")).toMatchObject({ mode: "classic" });
     const h = await setup(cfg);
     await act(h, "set-my-voice-mode", { mode: "direct", provider: "grok" });
     expect(await act(h, "get-my-voice-mode")).toMatchObject({ mode: "direct", provider: "grok" });
+  });
+
+  it("unsaved + live on Grok (PAR-21283 setting) opens the live call, not Direct (PAR-21697)", async () => {
+    const cfg = { liveProvider: "grok", defaultProvider: "gemini" };
+    expect(await act(await setup(cfg), "get-my-voice-mode")).toMatchObject({ mode: "classic", liveProvider: "grok" });
+    // Live calls switched off: Direct, as before.
+    expect(await act(await setup({ ...cfg, liveEnabled: false }), "get-my-voice-mode")).toMatchObject({ mode: "direct", provider: "grok" });
   });
 
   it("a saved gemini choice falls back to grok if the key is later removed", async () => {
@@ -172,13 +179,16 @@ describe("my voice mode", () => {
 describe("default mode: the live conversation (PAR-16828)", () => {
   const GEMINI_LIVE = { xaiApiKey: REF("x"), geminiApiKey: REF("g"), liveProvider: "gemini" };
 
-  it("pure rule: classic only with live on, liveProvider gemini and a Gemini key", () => {
+  it("pure rule: classic whenever live is on, on either engine (PAR-21697); Direct only with live off", () => {
     const base = { configured: true, defaultProvider: "grok" as const, liveProvider: "gemini" as const, liveEnabled: true };
     expect(defaultVoiceMode(base)).toEqual({ mode: "classic" });
-    expect(defaultVoiceMode({ ...base, configured: false })).toEqual({ mode: "direct", provider: "grok" });
+    // No Gemini key: the worker runs the live call on Grok.
+    expect(defaultVoiceMode({ ...base, configured: false })).toEqual({ mode: "classic" });
+    // Live on Grok (PAR-21283) used to drop the person into Direct, where only "One moment" played.
+    expect(defaultVoiceMode({ ...base, liveProvider: "grok" })).toEqual({ mode: "classic" });
     expect(defaultVoiceMode({ ...base, liveEnabled: false })).toEqual({ mode: "direct", provider: "grok" });
-    expect(defaultVoiceMode({ ...base, liveProvider: "grok" })).toEqual({ mode: "direct", provider: "grok" });
-    expect(defaultVoiceMode({ ...base, liveProvider: "grok", defaultProvider: "gemini" })).toEqual({ mode: "direct", provider: "gemini" });
+    expect(defaultVoiceMode({ ...base, liveEnabled: false, defaultProvider: "gemini" })).toEqual({ mode: "direct", provider: "gemini" });
+    expect(defaultVoiceMode({ ...base, liveEnabled: false, defaultProvider: "gemini", configured: false })).toEqual({ mode: "direct", provider: "grok" });
   });
 
   it("nothing saved: Gemini Live is the default", async () => {
