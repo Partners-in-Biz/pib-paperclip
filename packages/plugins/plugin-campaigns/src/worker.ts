@@ -7,6 +7,7 @@ import {
   normalizeToolResult,
   ownCompaniesOf,
   permissionRefusal,
+  refusalOf,
   routeRefusal,
   parseCampaignMode,
   registerCanvasCards,
@@ -1005,7 +1006,24 @@ function creationMode(params: Record<string, unknown>, owner: Owner): CampaignMo
 }
 
 /** The page's Add people (audience-import.ts). An own campaign's result carries the CRM call the page makes next. */
-async function audienceAction(ctx: PluginContext, context: PluginPerformActionContext, params: Record<string, unknown>, step: "preview" | "import" | "add" | "tick" | "members" | "contacts" | "leads" | "pick-leads") {
+type AudienceStep = "preview" | "import" | "add" | "tick" | "members" | "contacts" | "leads" | "pick-leads";
+
+/**
+ * The Add people dialog's actions. A known refusal (CampaignError: wrong audience, CRM says no client, nothing ticked)
+ * answers a 200 refusal, never a throw (PAR-21822, kit refusal.ts): a thrown action error is a host 502, and Cloudflare
+ * swaps that body for "error code: 502", so the page showed "Something went wrong" instead of the reason. The page's
+ * `useCampaignsAction` turns the refusal back into an Error with the same message. Host or database faults still throw.
+ */
+async function audienceAction(ctx: PluginContext, context: PluginPerformActionContext, params: Record<string, unknown>, step: AudienceStep) {
+  try {
+    return await audienceStep(ctx, context, params, step);
+  } catch (error) {
+    if (error instanceof CampaignError) return refusalOf({ code: "CAMPAIGN_REFUSED", message: error.message });
+    throw error;
+  }
+}
+
+async function audienceStep(ctx: PluginContext, context: PluginPerformActionContext, params: Record<string, unknown>, step: AudienceStep) {
   const companyId = requiredCompany(context);
   const campaign = await requireCampaign(ctx, companyId, requiredString(params, "campaignId"));
   if (step === "members") return listMembersWithReach(ctx, companyId, campaign, params.listName);
