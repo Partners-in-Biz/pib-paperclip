@@ -82,7 +82,21 @@ import {
   resolveHermesAgentSkillsDir,
 } from "./skills.js";
 import { guardEnvStrings, prepareQuery } from "./query-file.js";
-import { parseSessionId, readSessionLineage, readSessionSource, resolveRun, type SessionRow } from "./session-metering.js";
+import {
+  parseSessionId,
+  readPendingAdmissions,
+  readSessionLineage,
+  readSessionSource,
+  resolveRun,
+  type SessionRow,
+} from "./session-metering.js";
+import {
+  DEFAULT_NO_PROGRESS_TIMEOUT_SEC,
+  NO_PROGRESS_ERROR_CODE,
+  startNoProgressWatchdog,
+  type NoProgressStall,
+  type NoProgressWatchdog,
+} from "./no-progress-watchdog.js";
 import {
   DEFAULT_POST_TURN_EXIT_GRACE_SEC,
   TURN_REPORT_FILE_ENV,
@@ -713,6 +727,8 @@ async function executeHermes(
   const graceSec = cfgNumber(config.graceSec) || DEFAULT_GRACE_SEC;
   // PAR-13539: seconds Hermes may keep running after its turn ended; 0 turns the stop off.
   const postTurnExitGraceSec = Math.max(0, cfgNumber(config.postTurnExitGraceSec) ?? DEFAULT_POST_TURN_EXIT_GRACE_SEC);
+  // PAR-21790: seconds without a model or tool event before the run is stopped; 0 turns it off.
+  const noProgressTimeoutSec = Math.max(0, cfgNumber(config.noProgressTimeoutSec) ?? DEFAULT_NO_PROGRESS_TIMEOUT_SEC);
   const maxTurns = cfgNumber(config.maxTurnsPerRun);
   const toolsets = configToolsets(config);
   const extraArgs = cfgStringArray(config.extraArgs);
@@ -814,6 +830,22 @@ async function executeHermes(
       );
     } else {
       resumeBaseline = rows && rows.length > 0 ? rows[0] : null;
+    }
+  }
+  // PAR-21790: a session the gateway still works on (a timed-out run's turn
+  // that kept running, background-process notices queued behind it, or a turn
+  // lost in a restart) would hold a resumed prompt behind all of it. Start a
+  // new session instead; the prompt carries the task context. Local only: a
+  // remote store is read through ssh and the no-progress watchdog covers it.
+  if (persistSession && resumeSessionId && !remote) {
+    const pending = await readPendingAdmissions(hermesStoreEnv, resumeSessionId);
+    if (pending && pending.queued + pending.started + pending.unknown > 0) {
+      await ctx.onLog(
+        "stdout",
+        `[hermes] Session ${resumeSessionId} still has earlier work in the Hermes gateway (${pending.started} running, ${pending.queued} queued, ${pending.unknown} lost); a resumed prompt would wait behind it, so this run starts a new session.\n`,
+      );
+      resumeSessionId = undefined;
+      resumeBaseline = null;
     }
   }
 
@@ -938,6 +970,9 @@ async function executeHermes(
     args.push("--format", "stream-json");
   }
   if (extraArgs?.length) args.push(...extraArgs);
+  // Progress is only visible when stdout is stream-json and parsed below.
+  const streamJsonEvents =
+    checkpointEnabled && args.some((arg, i) => arg === "--format" && args[i + 1] === "stream-json");
 
   // ── Build environment ──────────────────────────────────────────────────
   const userEnv = config.env as Record<string, string> | undefined;
@@ -1018,6 +1053,7 @@ async function executeHermes(
   // Wrap onLog to reclassify benign stderr lines as stdout, and to checkpoint
   // the session id from the stream-json init event before the process can die.
   let streamBuffer = "";
+  let watchdog: NoProgressWatchdog | null = null;
   let checkpointedSessionId: string | null = null;
   // Only the first id counts: from a system/init event or the gateway's stderr
   // start banner. Tool output can echo other ids; a later one must never
@@ -1055,6 +1091,7 @@ async function executeHermes(
         continue;
       }
       await noteInitSessionId(event);
+      watchdog?.noteEvent(event);
       const rendered = formatHermesStreamEventForLog(event);
       if (rendered) human.push(rendered);
     }
@@ -1118,6 +1155,22 @@ async function executeHermes(
     });
     if (postTurnGuard) env[TURN_REPORT_FILE_ENV] = postTurnGuard.reportPath;
   }
+  // PAR-21790: no turn started, or no model/tool event, for noProgressTimeoutSec
+  // ends the run with no_progress instead of waiting for timeoutSec. The ssh
+  // client is a local child too; stopping it ends the remote tree below.
+  if (streamJsonEvents && noProgressTimeoutSec > 0) {
+    watchdog = startNoProgressWatchdog({
+      limitSec: noProgressTimeoutSec,
+      killGraceSec: graceSec,
+      getProcess: () => {
+        const running = runningProcesses.get(ctx.runId);
+        if (!running || running.child.exitCode !== null || running.child.signalCode !== null) return null;
+        return { signal: (signal) => signalRunningProcess(running, signal) };
+      },
+      onLog: (line) => ctx.onLog("stdout", line),
+    });
+  }
+  let noProgress: NoProgressStall | null = null;
   let result: Awaited<ReturnType<typeof runChildProcess>>;
   const meteredBox: { last: Awaited<ReturnType<typeof resolveRun>> | null } = { last: null };
   const parseAttempt = async (attempt: typeof result) => {
@@ -1180,10 +1233,11 @@ async function executeHermes(
           onSpawn: ctx.onSpawn,
         });
       result = await runLocal(timeoutSec);
+      noProgress = watchdog?.stall() ?? null;
       // The gateway dies with every server restart; a run that starts while it
       // boots fails fast. Try once more (the query file is still in place).
       if (streamBuffer.trim()) await forwardStdoutLines("\n", true);
-      if (!ctx.signal?.aborted && result.exitCode !== 0 && !result.timedOut && result.signal === null) {
+      if (!noProgress && !ctx.signal?.aborted && result.exitCode !== 0 && !result.timedOut && result.signal === null) {
         parsed = await parseAttempt(result);
         const remainingSec = timeoutSec > 0 ? timeoutSec - (Date.now() - startedAt) / 1000 : 0;
         if (
@@ -1200,6 +1254,8 @@ async function executeHermes(
     if (remote && remoteQuery) await killRemoteTree(remote.run, remoteQuery.pidFile, graceSec);
     throw err;
   } finally {
+    watchdog?.stop();
+    noProgress = watchdog?.stall() ?? null;
     await query.cleanup();
     if (postTurnGuard) postTurn = await postTurnGuard.finish();
   }
@@ -1254,7 +1310,10 @@ async function executeHermes(
 
   const inputRequired = detectInputRequired(result.stdout || "", result.stderr || "");
   let providerQuota: HermesProviderQuotaFailure | null = null;
-  if (inputRequired) {
+  if (noProgress && !result.timedOut) {
+    executionResult.errorMessage = noProgress.reason;
+    executionResult.errorCode = NO_PROGRESS_ERROR_CODE;
+  } else if (inputRequired) {
     executionResult.errorMessage = inputRequired;
     executionResult.errorCode = "hermes_input_required";
   } else {
@@ -1325,6 +1384,9 @@ async function executeHermes(
         }
       : {}),
     ...(echoOnly ? { agentPromptEchoWithheld: true } : {}),
+    ...(noProgress && !result.timedOut
+      ? { noProgress: { phase: noProgress.phase, limitSec: noProgress.limitSec, lastEvent: noProgress.lastEvent } }
+      : {}),
     ...(stoppedTurn
       ? {
           postTurnStop: {

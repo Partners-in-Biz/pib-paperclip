@@ -7,6 +7,7 @@ import {
 } from "../shared/constants.js";
 import { DEFAULT_POST_TURN_EXIT_GRACE_SEC } from "./post-turn-stop.js";
 import { DEFAULT_SLEEP_BUDGET_CALL_SEC, DEFAULT_SLEEP_BUDGET_RUN_SEC } from "./sleep-budget.js";
+import { DEFAULT_NO_PROGRESS_TIMEOUT_SEC } from "./no-progress-watchdog.js";
 
 function providerLabel(provider: string): string {
   if (provider === "auto") return "Auto";
@@ -66,6 +67,13 @@ export function getConfigSchema(): AdapterConfigSchema {
         type: "number",
         default: DEFAULT_SLEEP_BUDGET_RUN_SEC,
         hint: "Total seconds a run may spend sleeping or polling in terminal commands. 0 turns this off.",
+      },
+      {
+        key: "noProgressTimeoutSec",
+        label: "No-progress seconds",
+        type: "number",
+        default: DEFAULT_NO_PROGRESS_TIMEOUT_SEC,
+        hint: "Seconds without a model or tool event (or before the first one) after which the run is stopped with error no_progress. 0 turns this off.",
       },
       {
         key: "maxTurnsPerRun",

@@ -162,6 +162,58 @@ export async function readSessionSource(env: Record<string, string | undefined>,
   }
 }
 
+export interface PendingAdmissions {
+  /** Admitted, waiting for the turn ahead of it (e.g. background-process notices). */
+  queued: number;
+  /** Claimed and running in the gateway (e.g. a timed-out run's turn that kept going). */
+  started: number;
+  /** Lost across a gateway restart; blocks the session until discarded. */
+  unknown: number;
+}
+
+/**
+ * PAR-21790: work the gateway still holds for a session (`session_admissions`
+ * rows that are not terminal). Killing `hermes chat -Q` only detaches the
+ * client, so a timed-out run's turn keeps running, its background-process
+ * notices queue behind it, and a resumed prompt waits behind all of them.
+ * null when the store or the table cannot be read.
+ */
+export async function readPendingAdmissions(
+  env: Record<string, string | undefined>,
+  sessionId: string,
+): Promise<PendingAdmissions | null> {
+  let db: import("node:sqlite").DatabaseSync | undefined;
+  try {
+    const home =
+      (typeof env.HERMES_HOME === "string" && env.HERMES_HOME) || path.join(env.HOME || os.homedir(), ".hermes");
+    const file = path.join(home, "state.db");
+    await fsp.access(file);
+    const { DatabaseSync } = await import("node:sqlite");
+    db = new DatabaseSync(file, { readOnly: true });
+    db.exec("PRAGMA busy_timeout = 1000");
+    const rows = db
+      .prepare(
+        "SELECT status, COUNT(*) AS n FROM session_admissions WHERE target_session_id = ? AND status IN ('queued', 'started', 'unknown') GROUP BY status",
+      )
+      .all(sessionId) as Array<{ status: string; n: number }>;
+    const pending: PendingAdmissions = { queued: 0, started: 0, unknown: 0 };
+    for (const row of rows) {
+      if (row.status === "queued" || row.status === "started" || row.status === "unknown") {
+        pending[row.status] = Number(row.n) || 0;
+      }
+    }
+    return pending;
+  } catch {
+    return null;
+  } finally {
+    try {
+      db?.close();
+    } catch {
+      // nothing to close
+    }
+  }
+}
+
 const count = (value: unknown): number => {
   const n = Number(value);
   return Number.isFinite(n) && n > 0 ? n : 0;
