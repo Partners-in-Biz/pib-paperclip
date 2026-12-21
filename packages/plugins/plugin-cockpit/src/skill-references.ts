@@ -239,7 +239,7 @@ A **chain_idle** finding marks task work that is not done or cancelled: the thre
 1. **List findings:** ${T(TOOL_NAMES.watchdogFindings)} (optional \`limit\`).
 2. **Read the issue.** \`GET /api/issues/{id}\` (Paperclip API) and the comments to understand what is blocking it and why.
 3. **Name the real blocker.** A chain_idle issue is inactive; is an agent ready but not running, a person must act, or the issue should not exist? An orphan_blocker issue points to a blocker that changed: is it done, cancelled, or no longer a valid reason to wait?
-4. **Decide and act.** Never patch another agent's issue fields directly; comment instead so the agent makes the change. For chain_idle and orphan_blocker findings:
+4. **Decide and act.** On another agent's issue you may PATCH only to add a way out of a block: \`unblockDescriptor\`, or \`status: todo\` when its blocker is done or cancelled. Never patch its assignee or its \`blockedByIssueIds\` (removing a blocker edge): comment instead so the agent makes that change. For chain_idle and orphan_blocker findings:
    - **Over-strict owner edge:** The blocked issue waits on an owner-only check that should not block (the owner-checks rule says so). Comment the issue's assignee with the exact fix: name the blocker issue (for example "Drop PAR-nnn from your blockedByIssueIds, since owner approvals do not block your work"). Their comment is the wake.
    - **Agent is ready but not running:** Comment what to do next to wake it.
    - **Person must act:** Call ${T(TOOL_NAMES.askOwner)} on the blocked issue. Set \`kind\` to \`decision\` or \`grant\`, set \`dueBy\` to a deadline, and list your recommended option first in \`options\`. If a yes can be carried out by the system, add \`effect\` with \`key\` and \`params\` so the answer does it. Include \`links\` and \`steps\`. Put it on the brief.
@@ -462,7 +462,7 @@ For a code pull request (the Code Reviewer's work; the Cockpit counts what you w
 - Never repost a finding. Link the earlier comment if you must point back.
 - Every later round is **diff-only**: read what changed since your last review, not the whole pull request again.
 - Answer every finding the author replied to: accepted, or why not.
-- After **THREE** rounds do not start a fourth. Do not write a fourth CHANGES NEEDED: comment that the round cap is reached and hand the issue to the Planner.
+- After **THREE** rounds do not start a fourth. Do not write a fourth CHANGES NEEDED: comment that the round cap is reached and hand the issue to the Planner. That one comment still lists the new finding with its tag and ends with the verdict line below, exactly \`REVIEW: CHANGES NEEDED sha=<12hex> ci=<green|red>\` (a real sha and the checks' state); the Cockpit reads that line, so a comment without it is not a verdict. You never close or cancel the issue.
 
 ## The verdict line
 End the review comment with exactly one line:
