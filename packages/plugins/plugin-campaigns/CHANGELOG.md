@@ -1,5 +1,9 @@
 # Campaigns changelog
 
+## 0.52.0
+
+- The CRM copy no longer keeps a company or contact the CRM deleted (PAR-21841). Live: `canary-daf7b7d3` stayed listed after `cleanup-canary`, and picking it said "This client is not in the CRM of this company." Cause: the CRM's `company.deleted` key was fixed per company before PAR-20852, so the second delete of the re-made canary was deduped and never sent, and nothing else ever told the copy a record was gone. Kit 0.54.0: the copy drops what is missing from the CRM's live-id lists (`company.present`, `contact.present`, CRM 0.69.0, sent after each full share). Spec `tests/crm-projection-present.pg.spec.ts`. No migration, no new capability; a normal plugin reload. Heals after CRM 0.69.0 is live and its nightly share (or `crm.resync`) runs. Rollback: deploy 0.51.2.
+
 ## 0.51.2
 
 - Pick from CRM on a client campaign showed "Something went wrong / Try again" on the live host (PAR-21822). The Add people actions threw a `CampaignError` for a known refusal (live: "Set the audience to the client's own list (client_list) first: a client's people never join our CRM contacts", and "This client is not in the CRM of this company."), the host answered 502, and Cloudflare replaced the body with `error code: 502`, so the reason never reached the page. All eight `campaigns.audience-*` actions now answer a known refusal as a 200 refusal (`{ ok: false, refused: true, code: "CAMPAIGN_REFUSED", message }`, kit `refusalOf`); host and database faults still throw. The Add people dialog reads plain-object errors too (kit-ui `errorText`). A client with no leads stays an empty list. Spec `tests/audience-leads-action.spec.ts`. No migration, no new capability; a normal plugin reload. Rollback: deploy 0.51.1.
