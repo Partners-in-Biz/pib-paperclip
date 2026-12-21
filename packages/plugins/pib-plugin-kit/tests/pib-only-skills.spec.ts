@@ -45,6 +45,17 @@ describe("createPibOnlySkillSyncer", () => {
     expect(fake.state.size).toBe(0);
   });
 
+  it("forceWithin resets PAR and leaves every other company alone", async () => {
+    const fake = fakeCtx({ companies: COMPANIES });
+    const syncer = createPibOnlySkillSyncer(fake.ctx, SKILLS);
+    expect(await syncer.forceWithin("client", 1000)).toEqual({ results: [], pending: false });
+    expect(fake.resets).toEqual([]);
+    const par = await syncer.forceWithin("par", 1000);
+    expect(par.pending).toBe(false);
+    expect(par.results.map((r) => r.action)).toEqual(["reset"]);
+    expect(fake.resets).toEqual([{ key: "pib-seo-own", companyId: "par" }]);
+  });
+
   it("does nothing when the company lookup fails", async () => {
     const fake = fakeCtx({ companies: COMPANIES });
     fake.ctx.companies.get = async () => {
