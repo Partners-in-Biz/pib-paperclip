@@ -47,7 +47,18 @@ vi.mock("../src/ui/audio.js", () => ({
   },
 }));
 
-import { DirectSession, FILLER_UNAVAILABLE_NOTICE, GEMINI_FALLBACK_NOTICE, isPhantom, READ_FAILED_NOTICE, SOUND_BLOCKED_NOTICE, type SpeakProvider } from "../src/ui/direct-session.js";
+import {
+  DirectSession,
+  FILLER_UNAVAILABLE_NOTICE,
+  GEMINI_FALLBACK_NOTICE,
+  isPhantom,
+  NOT_HEARD_LINE,
+  READ_FAILED_NOTICE,
+  SOUND_BLOCKED_NOTICE,
+  VOICE_BUDGET_LINE,
+  VOICE_FAILED_LINE,
+  type SpeakProvider,
+} from "../src/ui/direct-session.js";
 import { thinkingLabel } from "../src/ui/panel-label.js";
 import type { CallRecord } from "../src/ui/transcript-report.js";
 import { rowSteps } from "../src/ui/turn-timing.js";
@@ -144,6 +155,7 @@ async function make(
     onUnheard?: (items: unknown[]) => void;
     onState?: (state: string) => void;
     callStart?: "ok" | "404";
+    localVoice?: { say: (text: string) => Promise<boolean>; cancel: () => void };
   } = {},
 ) {
   const fake = fakeApi(opts.chatIssue, opts.callStart);
@@ -152,6 +164,7 @@ async function make(
   const transcribe = vi.fn(opts.transcribe ?? (async (_p: { audio: string; mimeType: string }) => ({ text: "What is the status?" })));
   const onNotice = vi.fn();
   const onTranscript = vi.fn();
+  const localVoice = opts.localVoice ?? { say: vi.fn(async () => true), cancel: vi.fn() };
   const session = new DirectSession({
     api: fake.api as never,
     companyId: "c1",
@@ -175,11 +188,12 @@ async function make(
     onUnheard: opts.onUnheard as never,
     autosaveMs: 1_000,
     feed,
+    localVoice,
   });
   await session.start();
   const mic = h.mics[h.mics.length - 1]!;
   const player = h.players[h.players.length - 1]!;
-  return { session, fake, feed, speak, transcribe, onNotice, onTranscript, mic, player };
+  return { session, fake, feed, speak, transcribe, onNotice, onTranscript, mic, player, localVoice };
 }
 
 /** 100 ms frames at 24 kHz: `loudMs` of speech, then enough quiet to end the utterance. */
@@ -1363,8 +1377,89 @@ describe("DirectSession", () => {
       await vi.advanceTimersByTimeAsync(0);
       expect(fillers(ctx.player)).toBe(1);
       await vi.advanceTimersByTimeAsync(20_000);
-      // Turn 2's own filler is its own; turn 1 never gets a second one.
+      // Turn 2 gets none: nothing followed turn 1's filler yet, and it never loops (PAR-21697).
+      expect(fillers(ctx.player)).toBe(1);
+    });
+  });
+
+  describe("every turn gets a spoken answer (PAR-21697)", () => {
+    const said = (ctx: { localVoice: { say: unknown } }) => (ctx.localVoice.say as ReturnType<typeof vi.fn>).mock.calls.map(([t]) => t);
+
+    it("Gemini TTS cap hit (budget): xAI voices the reply, and no budget line is said", async () => {
+      const ctx = await make({ provider: "gemini", speak: async (p) => (p.provider === "gemini" ? { error: "budget" } : okSpeak(p)) });
+      await turn(ctx);
+      ctx.fake.add("All done.");
+      ctx.feed.emit("chat-1");
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(played(ctx.player)).toEqual(["grok:All done."]);
+      expect(said(ctx)).toEqual([]);
+    });
+
+    it("every path refused (Gemini budget, xAI daily limit): says the budget line aloud with the browser voice", async () => {
+      const ctx = await make({ provider: "gemini", speak: async (p) => ({ error: p.provider === "gemini" ? "budget" : "daily_limit" }) });
+      await turn(ctx);
+      ctx.fake.add("All done.");
+      ctx.feed.emit("chat-1");
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(played(ctx.player)).toEqual([]);
+      expect(said(ctx)).toEqual([VOICE_BUDGET_LINE]);
+    });
+
+    it("every path failed for another reason: says the plain can't-read line", async () => {
+      const ctx = await make({ speak: async () => ({ error: "provider_error" }) });
+      await turn(ctx);
+      ctx.fake.add("All done.");
+      ctx.feed.emit("chat-1");
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(said(ctx)).toEqual([VOICE_FAILED_LINE]);
+    });
+
+    it("the filler never repeats without a follow-up: two waiting turns get one; after a reply plays, the next turn gets its own", async () => {
+      const ctx = await make();
+      await turn(ctx);
+      await vi.advanceTimersByTimeAsync(2_000);
+      await turn(ctx);
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(fillers(ctx.player)).toBe(1);
+      ctx.fake.add("Answer.");
+      ctx.feed.emit("chat-1");
+      await vi.advanceTimersByTimeAsync(3_000);
+      expect(played(ctx.player)).toEqual(["grok:Answer."]);
+      await turn(ctx);
+      await vi.advanceTimersByTimeAsync(2_000);
       expect(fillers(ctx.player)).toBe(2);
+    });
+
+    it("no filler before speech-to-text has text: a not-heard turn plays nothing for it", async () => {
+      const ctx = await make({ transcribe: async () => ({ text: "" }) });
+      await turn(ctx);
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(fillers(ctx.player)).toBe(0);
+      // A short burst is no real speech: one transcribe, nothing said.
+      expect(ctx.transcribe).toHaveBeenCalledTimes(1);
+      expect(ctx.speak).not.toHaveBeenCalled();
+    });
+
+    it("real speech that comes back empty is transcribed once more, then 'didn't catch that' is said", async () => {
+      const onEnd = vi.fn();
+      const ctx = await make({ onEnd, transcribe: async () => ({ text: "", duration: 0 }) });
+      talk(ctx.mic, 1_500);
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(ctx.transcribe).toHaveBeenCalledTimes(2);
+      expect(fillers(ctx.player)).toBe(0);
+      expect(spokenTexts(ctx.speak)).toEqual([`grok:${NOT_HEARD_LINE}`]);
+      ctx.session.stop();
+      const row = (onEnd.mock.calls[0]![0] as CallRecord).turns![0]!;
+      expect(row).toMatchObject({ outcome: "not_heard", sttRetried: true, sttAudioS: 0 });
+    });
+
+    it("the retry that finds text posts the turn as usual", async () => {
+      let calls = 0;
+      const ctx = await make({ transcribe: async () => ({ text: ++calls === 1 ? "" : "What is the status?" }) });
+      talk(ctx.mic, 1_500);
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(ctx.fake.comments()).toHaveLength(1);
+      expect(fillers(ctx.player)).toBe(1);
     });
   });
 });

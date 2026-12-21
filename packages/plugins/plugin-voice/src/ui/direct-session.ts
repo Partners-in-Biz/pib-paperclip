@@ -39,6 +39,8 @@ import {
   MIN_SPEECH_MS,
   PHANTOM_TRANSCRIPTS,
   SPEECH_FIRST_CHUNK_CHARS,
+  STT_RETRY_MIN_PEAK,
+  STT_RETRY_MIN_SPEECH_MS,
   STT_SAMPLE_RATE,
   TTS_SAMPLE_RATE,
   XAI_SPEAK_ATTEMPTS,
@@ -54,6 +56,55 @@ export const GEMINI_FALLBACK_NOTICE = "Gemini voice unavailable, using Grok.";
 export const SOUND_BLOCKED_NOTICE = "Your browser is blocking sound. Tap the screen once, then ask again.";
 export const READ_FAILED_NOTICE = "Cannot read the agent's reply right now. It will show in the chat.";
 export const FILLER_UNAVAILABLE_NOTICE = "One moment line unavailable";
+/** Said aloud when neither Gemini nor Grok would voice a reply because a voice budget or daily limit refused it (PAR-21697). */
+export const VOICE_BUDGET_LINE = "Voice budget reached, I'll answer in the chat.";
+/** Said aloud when no voice path could voice a reply for another reason (PAR-21697). */
+export const VOICE_FAILED_LINE = "I can't read this one out. The answer is in the chat.";
+/** Said aloud when a real utterance came back empty from speech-to-text twice (PAR-21697). */
+export const NOT_HEARD_LINE = "Sorry, I didn't catch that. Please say it again.";
+
+/**
+ * The browser's own voice: the last resort when every provider refused, so a refusal is still said aloud
+ * (PAR-21697). No network, no spend. Resolves false when the browser has none.
+ */
+export interface LocalVoice {
+  say(text: string): Promise<boolean>;
+  cancel(): void;
+}
+
+const LOCAL_SAY_MAX_MS = 10_000;
+
+export const browserVoice: LocalVoice = {
+  say(text) {
+    const synth = typeof window !== "undefined" ? window.speechSynthesis : undefined;
+    if (!synth || typeof SpeechSynthesisUtterance === "undefined") return Promise.resolve(false);
+    return new Promise((resolve) => {
+      let done = false;
+      const end = (ok: boolean) => {
+        if (done) return;
+        done = true;
+        resolve(ok);
+      };
+      try {
+        const u = new SpeechSynthesisUtterance(text);
+        u.lang = "en";
+        u.onend = () => end(true);
+        u.onerror = () => end(false);
+        synth.speak(u);
+        setTimeout(() => end(true), LOCAL_SAY_MAX_MS);
+      } catch {
+        end(false);
+      }
+    });
+  },
+  cancel() {
+    try {
+      if (typeof window !== "undefined") window.speechSynthesis?.cancel();
+    } catch {
+      // Nothing to stop.
+    }
+  },
+};
 /** Reads of the chat that fail this many times in a row are shown to the person, not just retried. */
 const READ_FAILS_BEFORE_NOTICE = 3;
 const RESUME_WAIT_MS = 1_500;
@@ -113,6 +164,14 @@ interface FillerJob {
   turn: TurnRow;
 }
 
+/** A short spoken line of the call's own (not heard, budget reached): providers first, then the browser voice. */
+interface LineJob {
+  kind: "line";
+  text: string;
+  /** Skip the providers: they just refused (the budget line). */
+  localOnly?: boolean;
+}
+
 type Clip = { pcm: ArrayBuffer; rate: number; providerMs?: number };
 
 interface AudioClock {
@@ -158,6 +217,8 @@ export interface DirectSessionOptions {
   wakeLock?: WakeGuard;
   feed?: FeedLike;
   replyPollMs?: number;
+  /** The last-resort voice for the call's own lines; default the browser's speech synthesis. */
+  localVoice?: LocalVoice;
 }
 
 const IDLE_HANGUP_MS = 4 * 60 * 1000;
@@ -188,6 +249,11 @@ function bytesToBase64(buffer: ArrayBuffer): string {
   return btoa(binary);
 }
 
+/** What to say when no provider would voice a reply: the budget line for a cap or daily limit, else the plain one. */
+export function refusedLine(failure: string): string {
+  return /\b(budget|daily_limit)\b/.test(failure) ? VOICE_BUDGET_LINE : VOICE_FAILED_LINE;
+}
+
 export class DirectSession {
   private mic: MicCapture | null = null;
   private readonly player: Player;
@@ -215,6 +281,12 @@ export class DirectSession {
   private sttLine: Promise<unknown> = Promise.resolve();
   /** Turns whose filler time came; each gets the filler at most once, when nothing blocks it. */
   private readonly fillerDue = new Set<TurnRow>();
+  /**
+   * A filler played and nothing has been said since (PAR-21697): no second "One moment" until a reply or a line
+   * plays, so the filler never loops with nothing after it.
+   */
+  private fillerOpen = false;
+  private readonly localVoice: LocalVoice;
 
   /** Where the latest turn went. */
   private target: ChatTarget | null = null;
@@ -234,8 +306,10 @@ export class DirectSession {
   private readFails = 0;
   /** Why the last chunk could not be voiced: the provider's outcome or the call's error. Shown in the transcript. */
   private speakFailure = "";
+  /** A budget or daily limit refused one of the tries for the current chunk (any engine). */
+  private budgetRefused = false;
 
-  private replyQueue: Array<ReplyItem | FillerJob> = [];
+  private replyQueue: Array<ReplyItem | FillerJob | LineJob> = [];
   /** The reply the speaker is on now (null between replies and during the filler). */
   private voicing: ReplyItem | null = null;
   private voiceAgentId: string | null = null;
@@ -261,6 +335,7 @@ export class DirectSession {
 
   constructor(private readonly opts: DirectSessionOptions) {
     this.provider = opts.provider;
+    this.localVoice = opts.localVoice ?? browserVoice;
     if (opts.context.agentId) this.shownAgentId = opts.context.agentId;
     this.player = new Player(opts.audioContext);
     this.player.onLevel = (lvl) => {
@@ -341,11 +416,12 @@ export class DirectSession {
   /** Tap (or voice) barge-in: stop playback, drop what is queued, ignore any audio still being fetched. */
   interrupt(): void {
     if (this.closed || !this.speakingLoop) return;
-    const dropped = [this.voicing, ...this.replyQueue].filter((job): job is ReplyItem => !!job && job.kind !== "filler");
+    const dropped = [this.voicing, ...this.replyQueue].filter((job): job is ReplyItem => !!job && job.kind !== "filler" && job.kind !== "line");
     for (const job of dropped) this.miss(this.clock.turnForReply(job.commentId), "talked_over", "reply stopped, you spoke over it.");
     this.speakGen += 1;
     this.replyQueue = [];
     this.player.flush();
+    this.localVoice.cancel();
     this.barge.reset();
     this.endpointer.reset();
     this.refresh();
@@ -418,18 +494,30 @@ export class DirectSession {
     try {
       let text = "";
       let failure: string | null = null;
+      const realSpeech = (turn.speechMs ?? 0) >= STT_RETRY_MIN_SPEECH_MS && (turn.peakLevel ?? 0) >= STT_RETRY_MIN_PEAK;
       try {
         // 16 kHz mono, a third smaller than the 24 kHz capture; the wait for an earlier turn's call counts in stt.rest.
         const audio = bytesToBase64(encodeWav(resamplePcm16(concatPcm16(frames), TTS_SAMPLE_RATE, STT_SAMPLE_RATE), STT_SAMPLE_RATE));
-        const out = (await this.inSttLine(() => this.opts.transcribe({ audio, mimeType: "audio/wav" }))) as { text?: unknown; providerMs?: unknown };
-        text = typeof out?.text === "string" ? out.text.trim() : "";
-        if (typeof out?.providerMs === "number") turn.sttProviderMs = out.providerMs;
+        const once = async () => {
+          const out = (await this.inSttLine(() => this.opts.transcribe({ audio, mimeType: "audio/wav" }))) as { text?: unknown; providerMs?: unknown; duration?: unknown };
+          if (typeof out?.providerMs === "number") turn.sttProviderMs = out.providerMs;
+          if (typeof out?.duration === "number") turn.sttAudioS = round3(out.duration);
+          return typeof out?.text === "string" ? out.text.trim() : "";
+        };
+        text = await once();
+        // PAR-21697: real speech that came back empty gets one more try before it is called not heard.
+        if (!text && realSpeech && !this.closed) {
+          turn.sttRetried = true;
+          text = await once();
+        }
       } catch (err) {
         failure = errorText(err);
       }
       if (this.closed) return;
       if (!text) {
         this.miss(turn, "not_heard", failure ? `not heard (${failure}).` : "not heard, nothing was transcribed.");
+        // Said aloud only for real speech, so room noise does not make the call talk.
+        if (realSpeech) this.sayLine({ kind: "line", text: NOT_HEARD_LINE });
         return;
       }
       if (isPhantom(text)) {
@@ -442,6 +530,8 @@ export class DirectSession {
       turn.textAt = Date.now();
       this.changed();
       this.upsert(`you-${newUuid()}`, "you", text, true);
+      // Its filler may have been due while speech-to-text ran: it waits for text, so a not-heard turn never gets one.
+      this.tryFiller();
       await this.postTurn(text, turn);
     } finally {
       this.pendingSends -= 1;
@@ -653,6 +743,7 @@ export class DirectSession {
       while (!this.closed && this.replyQueue.length > 0) {
         const item = this.replyQueue.shift()!;
         if (item.kind === "filler") await this.playFiller(item, this.speakGen);
+        else if (item.kind === "line") await this.playLine(item, this.speakGen);
         else {
           this.voicing = item;
           this.voiceAgentId = item.agentId;
@@ -695,6 +786,8 @@ export class DirectSession {
         const failed = this.speakFailure ? `${REST_IN_CHAT} (voice failed: ${this.speakFailure})` : REST_IN_CHAT;
         this.miss(turn, "voice_failed", `the reply could not be voiced (${this.speakFailure || "no audio"}). ${REST_IN_CHAT}`, failed);
         this.opts.onNotice?.(REST_IN_CHAT);
+        // PAR-21697: every path refused, so say why aloud (browser voice: the providers just said no).
+        if (i === 0) await this.playLine({ kind: "line", text: this.budgetRefused ? VOICE_BUDGET_LINE : refusedLine(this.speakFailure), localOnly: true }, gen);
         return;
       }
       if (i === 0) {
@@ -710,6 +803,8 @@ export class DirectSession {
         return;
       }
       const slot = this.player.enqueue(audio.pcm, audio.rate);
+      // The reply is playing: the filler has its follow-up (PAR-21697).
+      this.fillerOpen = false;
       if (slot) {
         const ctx = this.opts.audioContext as unknown as AudioClock;
         if (i === 0) {
@@ -734,6 +829,7 @@ export class DirectSession {
 
   /** Gemini first when chosen; any non-ok moves this chunk and the rest of the call to Grok, tried twice. */
   private async chunkAudio(text: string, gen: number): Promise<Clip | null> {
+    this.budgetRefused = false;
     if (this.provider === "gemini") {
       const out = await this.callSpeak(text, "gemini");
       if (out) return out;
@@ -753,7 +849,8 @@ export class DirectSession {
   }
 
   private async callSpeak(text: string, provider: SpeakProvider): Promise<Clip | null> {
-    const agentId = this.voiceAgentId ?? this.target?.agentId;
+    // Before the first post (a not-heard first turn) the chat resolved at start still names the agent.
+    const agentId = this.voiceAgentId ?? this.target?.agentId ?? this.shownAgentId;
     if (!agentId) {
       this.speakFailure = "no agent on this chat";
       return null;
@@ -762,6 +859,7 @@ export class DirectSession {
       const out = (await this.opts.speak({ agentId, text, provider, ...(this.opts.context.kind === "task" && this.opts.context.issueId ? { issueId: this.opts.context.issueId } : {}) })) as { audio?: unknown; sampleRate?: unknown; error?: unknown; providerMs?: unknown } | null;
       if (typeof out?.audio !== "string" || !out.audio) {
         this.speakFailure = `${provider} ${typeof out?.error === "string" ? out.error : "returned no audio"}`;
+        if (out?.error === "budget" || out?.error === "daily_limit") this.budgetRefused = true;
         return null;
       }
       return {
@@ -796,12 +894,39 @@ export class DirectSession {
     if (this.utterance !== null || this.speakingLoop || this.replyQueue.length > 0) return;
     const rows = this.clock.rows();
     for (const turn of [...this.fillerDue].sort((a, b) => a.n - b.n)) {
+      // Still in speech-to-text: it may come back not heard, and a filler with nothing after it is what PAR-21697 fixed.
+      if (this.clock.has(turn) && turn.textAt === undefined && !turn.outcome) continue;
       this.fillerDue.delete(turn);
       if (!this.clock.has(turn) || turn.fillerAt !== undefined || turn.outcome || rows[turn.n - 1]?.playAt !== undefined) continue;
+      // One "One moment" until something follows it; a second turn while waiting gets none.
+      if (this.fillerOpen) continue;
       this.replyQueue.push({ kind: "filler", turn });
       void this.runSpeaker();
       return;
     }
+  }
+
+  /** Queues one of the call's own lines; it plays after what is queued, in the speaker loop. */
+  private sayLine(job: LineJob): void {
+    if (this.closed) return;
+    this.replyQueue.push(job);
+    if (!this.speakingLoop) void this.runSpeaker();
+  }
+
+  /** The line through the providers (Gemini, then Grok), else the browser voice; it counts as the filler's follow-up. */
+  private async playLine(job: LineJob, gen: number): Promise<void> {
+    if (this.closed || gen !== this.speakGen) return;
+    this.fillerOpen = false;
+    const audio = job.localOnly ? null : await this.chunkAudio(job.text, gen);
+    if (this.closed || gen !== this.speakGen) return;
+    if (audio && (await this.soundReady())) {
+      this.player.enqueue(audio.pcm, audio.rate);
+      this.bumpIdle();
+      await this.player.idle();
+      return;
+    }
+    await this.localVoice.say(job.text);
+    this.bumpIdle();
   }
 
   /** Inside the speaker loop, so a barge-in stops it and the mic never hears it as a turn. */
@@ -810,6 +935,7 @@ export class DirectSession {
     if (!clip || !(await this.soundReady()) || gen !== this.speakGen || this.closed) return;
     this.player.enqueue(clip.pcm, clip.rate);
     job.turn.fillerAt = Date.now();
+    this.fillerOpen = true;
     this.changed();
     await this.player.idle();
   }
@@ -889,6 +1015,7 @@ export class DirectSession {
     this.feed.close();
     this.speakGen += 1;
     this.replyQueue = [];
+    this.localVoice.cancel();
     this.mic?.stop();
     this.player.flush();
     void this.opts.audioContext.close?.()?.catch?.(() => undefined);

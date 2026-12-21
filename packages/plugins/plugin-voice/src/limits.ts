@@ -93,6 +93,14 @@ export const DIRECT_AWAIT_FAST_MS = 90_000;
 export const FILLER_AFTER_MS = 300;
 
 /**
+ * PAR-21697: an empty transcript for an utterance at least this long and this loud is tried once more before it is
+ * called not heard, and a second empty answer is said aloud ("Sorry, I didn't catch that"). Quieter or shorter
+ * utterances (room noise, a far voice) stay silent not-heard turns. Live 21 Dec: 3,072 ms at peak 0.395 came back empty.
+ */
+export const STT_RETRY_MIN_SPEECH_MS = 1_000;
+export const STT_RETRY_MIN_PEAK = 0.15;
+
+/**
  * PAR-15051 T1b (Q6): the Direct engine for a person and company that picked none. The rule: the engine with the
  * lower `tts` p50, or Gemini when the two are within 1 s. The T3b after-run on live 0.2.9 (PAR-15103, n=16 per
  * engine) has Gemini `tts` p50 4.50 s and Grok 1.01 s. The gap is 3.49 s, over 1 s, so Grok is the default.

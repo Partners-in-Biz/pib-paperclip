@@ -53,6 +53,10 @@ export interface TurnRow extends SpeakMarks {
   textAt?: number;
   /** Provider time of the transcribe call, as the worker measured it (0.2.5+). */
   sttProviderMs?: number;
+  /** Audio seconds xAI said it heard in the (last) transcribe call; 0 or tiny on real speech means a decode problem (0.5.7+). */
+  sttAudioS?: number;
+  /** The first transcribe came back empty on real speech and was tried once more (0.5.7+). */
+  sttRetried?: boolean;
   postStartAt?: number;
   postedAt?: number;
   /** The parts of the post that landed (0.2.11+): the task re-read and route, the chat resolve, the comment POST. */

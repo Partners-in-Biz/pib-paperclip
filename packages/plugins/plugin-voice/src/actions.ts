@@ -355,11 +355,16 @@ async function geminiConfigured(ctx: PluginContext, companyId: string) {
 }
 
 /**
- * The mode for a person who has not picked one (PAR-16826, PAR-16828): the live conversation when live calls are on
- * and run on Gemini with a Gemini key saved; else Direct, with the company's default voice engine.
+ * The mode for a person who has not picked one (PAR-16826, PAR-16828): the live call whenever live calls are on,
+ * on whichever engine `liveProvider` names; else Direct, with the company's default voice engine.
+ *
+ * PAR-21697: this used to need `liveProvider: "gemini"`. Moving live calls to Grok (PAR-21283) then silently moved
+ * every person without a saved choice to Direct, where each turn waits for the agent run and only the local
+ * "One moment" line played. A live call answers every turn aloud at once on either engine; a Gemini call refused
+ * by its key or caps already falls back to Grok in `liveSessionAction`.
  */
 export function defaultVoiceMode(input: { configured: boolean; defaultProvider: VoiceProvider; liveProvider: VoiceProvider; liveEnabled: boolean }): VoiceMode {
-  if (input.liveEnabled && input.liveProvider === "gemini" && input.configured) return { mode: "classic" };
+  if (input.liveEnabled) return { mode: "classic" };
   return { mode: "direct", provider: input.configured && input.defaultProvider === "gemini" ? "gemini" : "grok" };
 }
 
@@ -381,7 +386,8 @@ export async function getMyVoiceModeAction(ctx: PluginContext, context: PluginPe
   let mode: VoiceMode = fallback;
   if (value?.mode === "classic") mode = { mode: "classic" };
   else if (value?.mode === "direct" && value.provider === "grok") mode = { mode: "direct", provider: "grok" };
-  else if (value?.mode === "direct" && value.provider === "gemini" && configured) mode = { mode: "direct", provider: "gemini" };
+  // A saved Direct choice stays Direct; Gemini without its key plays on Grok.
+  else if (value?.mode === "direct" && value.provider === "gemini") mode = { mode: "direct", provider: configured ? "gemini" : "grok" };
   return { ...mode, geminiConfigured: configured, liveProvider };
 }
 
