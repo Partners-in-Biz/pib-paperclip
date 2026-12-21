@@ -118,6 +118,16 @@ describe("the operator setting", () => {
 });
 
 describe("access-grant under the operator: passing", () => {
+  it("PAR-22024: a task too deep for core to keep as parent still resolves from the request's own record", async () => {
+    const s = await setup({ operator: OP });
+    const request = await s.requested();
+    s.issues.get(request.id)!.parentId = null; // what the flatten policy does to a task at max depth
+    const result = await s.tool("access-grant", { requestIssueId: request.id, decision: "yes", reason: "PAR-100 needs it." }, PIB, operator);
+    expect(result.error).toBeUndefined();
+    expect(devHas(s)).toBe(true);
+    expect(s.calls()).toBe(2);
+  });
+
   it("a yes on an open request with only owners behind it grants, and the record names operator, seat and run", async () => {
     const s = await setup({ operator: OP });
     const request = await s.requested();
@@ -224,6 +234,7 @@ describe("access-grant under the operator: refused", () => {
     const s = await setup({ operator: OP });
     const request = await s.requested();
     s.issues.get(request.id)!.parentId = null;
+    await s.ctx.state.delete({ scopeKind: "issue", scopeId: request.id, namespace: "cockpit", stateKey: "access-request-task" });
     expect(await refusedFor(s, { requestIssueId: request.id })).toMatch(/no task/i);
   });
 
