@@ -47,6 +47,7 @@ const UNATTRIBUTED: ReadonlyArray<{ file: string; fn: string; call: string; kind
   { file: "plugin-cockpit/src/pr-merge.ts", fn: "wakeReadyDependents", call: "requestWakeup", kind: "job", reason: "health job: a PR merged outside Paperclip" },
   { file: "plugin-cockpit/src/routine-failures.ts", fn: "routineFailureTick", call: "createWorkIssue", kind: "job", reason: "routine failure sweep (health job)" },
   { file: "plugin-cockpit/src/verification-month.ts", fn: "runVerificationReport", call: "createWorkIssue", kind: "job", reason: "monthly verification report job" },
+  { file: "plugin-cockpit/src/cost-report-job.ts", fn: "runCostReport", call: "createWorkIssue", kind: "job", reason: "monthly project cost report job" },
   { file: "plugin-cockpit/src/watch.ts", fn: "applyReconciliation", call: "wakeIssue", kind: "job", reason: "execution reconciliation job; its runId names the failed run being reconciled, not a cause" },
   { file: "plugin-cockpit/src/webhooks/github-ci.ts", fn: "handleReview", call: "requestWakeup", kind: "job", reason: "GitHub review webhook (external)" },
   { file: "plugin-crm/src/handoffs.ts", fn: "handleQuoteAccepted", call: "createWorkIssue", kind: "job", reason: "the client accepted a quote (external)" },
