@@ -90,6 +90,7 @@ import {
   type PostTurnStopGuard,
   type PostTurnStopOutcome,
 } from "./post-turn-stop.js";
+import { applySleepBudgetEnv } from "./sleep-budget.js";
 import {
   createRemoteSessionReader,
   killRemoteTree,
@@ -958,6 +959,7 @@ async function executeHermes(
   env.HERMES_EPHEMERAL_SYSTEM_PROMPT = hermesSessionSystemPrompt(env.HERMES_EPHEMERAL_SYSTEM_PROMPT, agentInstructions, ctx.agent);
 
   if (ctx.runId) env.PAPERCLIP_RUN_ID = ctx.runId;
+  applySleepBudgetEnv(env, config);
   // PAR-15552: a session a warm voice turn created (`source = "acp"`) saved the Hermes home's default
   // launch, not this run's. With this opt-in the patched Hermes sends this run's -m, --provider,
   // --reasoning and --max-turns with each prompt of the run instead of refusing the resume; nothing is
