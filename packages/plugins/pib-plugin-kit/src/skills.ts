@@ -79,6 +79,8 @@ export async function syncManagedSkills(
 /** How long a tool call or a page load waits for the skill sync before it goes on without it. */
 export const SKILL_SYNC_WAIT_MS = 2_000;
 /** After a failed sync, `soon` does not start another for that company before this long. */
+/** How long a forced sync action waits before it answers `pending` (the host's RPC limit is 30 s). */
+export const SKILL_FORCE_WAIT_MS = 20_000;
 export const SKILL_SYNC_RETRY_MS = 5 * 60_000;
 
 export interface SkillSyncGuardOptions {
@@ -198,6 +200,37 @@ export function createSkillSyncer(ctx: PluginContext, skills: SkillDeclarationLi
       const run = syncManagedSkills(ctx, companyId, skills, { force: true });
       done.set(companyId, run);
       return run;
+    },
+    /**
+     * `force` for an action that must answer inside the host's 30 s RPC limit (PAR-21941):
+     * the reset runs detached (the host would refuse its calls once the action returns),
+     * the caller waits at most `waitMs`. `pending: true` means it is still running and
+     * will finish behind the caller; a failure is logged.
+     */
+    async forceWithin(companyId: string, waitMs = SKILL_FORCE_WAIT_MS): Promise<{ results: SkillSyncResult[]; pending: boolean }> {
+      void rememberCompany(ctx, companyId);
+      done.delete(companyId);
+      const run = Promise.resolve(runDetached(() => syncManagedSkills(ctx, companyId, skills, { force: true })));
+      done.set(companyId, run);
+      run.then(
+        (results) => {
+          if (results.some((r) => r.action === "failed")) done.delete(companyId);
+        },
+        (error) => {
+          done.delete(companyId);
+          ctx.logger.info("Managed skill force sync failed", { companyId, error: error instanceof Error ? error.message : String(error) });
+        },
+      );
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const timeout = new Promise<null>((resolve) => {
+        timer = setTimeout(() => resolve(null), waitMs);
+      });
+      try {
+        const results = await Promise.race([run, timeout]);
+        return results ? { results, pending: false } : { results: [], pending: true };
+      } finally {
+        if (timer) clearTimeout(timer);
+      }
     },
     async check(companyId: string): Promise<SkillSyncResult[]> {
       void rememberCompany(ctx, companyId);
