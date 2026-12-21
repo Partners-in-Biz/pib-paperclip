@@ -270,7 +270,45 @@ export function registerCrmProjection(
       if (!p?.id) return;
       await ctx.db.execute(`UPDATE ${namespace}.crm_contacts SET deleted = true, updated_at = now() WHERE id = $1`, [p.id]);
     }));
+    ctx.events.on(`plugin.${CRM_PLUGIN_ID}.${CRM_PRESENT_EVENTS.contacts}`, guard(CRM_PRESENT_EVENTS.contacts, async (event) => {
+      await dropAbsent(ctx, `${namespace}.crm_contacts`, event);
+    }));
   }
+  if (options.companies !== false) {
+    ctx.events.on(`plugin.${CRM_PLUGIN_ID}.${CRM_PRESENT_EVENTS.companies}`, guard(CRM_PRESENT_EVENTS.companies, async (event) => {
+      await dropAbsent(ctx, `${namespace}.crm_companies`, event);
+    }));
+  }
+}
+
+/**
+ * The CRM's full list of live ids, sent after every full share (nightly and `crm.resync`). A delete event is
+ * at-most-once and re-sent for a day only, and before PAR-20852 (18 Dec 2026) a second delete of the same id (the canary is made
+ * and deleted again) was never sent at all (PAR-21841). Without this list a copy kept such a record for good.
+ */
+export const CRM_PRESENT_EVENTS = { companies: "company.present", contacts: "contact.present" } as const;
+
+/** `ids`: every live id of that kind in the Paperclip company. `asOf`: taken before the CRM read them. */
+export interface CrmPresentEvent {
+  ids: string[];
+  asOf: string;
+}
+
+/**
+ * Marks deleted every copied row of the event's company that the CRM no longer has. Only rows older than `asOf`
+ * go: a record made after the CRM read its list is not in it and must stay. The row's time becomes `asOf`, so an
+ * older upsert still on its way cannot bring it back and a record the CRM makes again (newer) does. An unreadable
+ * event changes nothing.
+ */
+async function dropAbsent(ctx: PluginContext, tableName: string, event: PluginEvent): Promise<void> {
+  const p = event.payload as Partial<CrmPresentEvent> | null;
+  if (!event.companyId || !p || !Array.isArray(p.ids) || typeof p.asOf !== "string" || !Number.isFinite(Date.parse(p.asOf))) return;
+  if (p.ids.some((id) => typeof id !== "string")) return;
+  await ctx.db.execute(
+    `UPDATE ${tableName} SET deleted = true, updated_at = $2::timestamptz
+      WHERE company_id = $1 AND deleted = false AND updated_at < $2::timestamptz AND NOT (id = ANY(${textArrayParam(3)}))`,
+    [event.companyId, p.asOf, JSON.stringify(p.ids)],
+  );
 }
 
 /** The managers of an event, or null when the CRM sent none or something unreadable. */

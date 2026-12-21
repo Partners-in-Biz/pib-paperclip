@@ -189,6 +189,10 @@ Core keeps sending the run's person in `onBehalfOfUserId` for older kits, also f
 
 `registerCrmProjection(ctx, ns, { ..., companyCountry: true })` also keeps a company's `country` on `crm_companies` (the consumer adds the nullable text column; Campaigns 030 has it). The CRM (0.67.0) sends it as `CrmCompanyEvent.country` from the company's `custom.country`; `cleanCountry` keeps it only as two upper-case letters (the same rule `cleanContactOutreach` now uses for a contact). `country: null` clears it; an event without `country` (an older CRM) leaves it alone. A consumer without the option gets the 0.44.0 company upsert byte for byte (`tests/crm-projection-company-country.spec.ts`), so the other consumers behave the same when rebuilt. Release order: kit, CRM 0.67.0, then Campaigns 0.45.0; each step is safe on its own (an old CRM sends no `country`, an old Campaigns ignores it).
 
+## Live-id lists drop missed deletes from the CRM copy (0.54.0, PAR-21841)
+
+`registerCrmProjection` also handles `company.present` and `contact.present` (`CRM_PRESENT_EVENTS`, payload `CrmPresentEvent { ids, asOf }`). The CRM (0.69.0) sends them at the end of every full share (nightly and `crm.resync`), never on the 15-minute window. A copied row of that Paperclip company that is not in `ids` and older than `asOf` is marked deleted, with `updated_at = asOf`: an older upsert still on its way cannot bring it back, a record the CRM makes again (newer) does. Why: `*.deleted` is at-most-once and re-sent for a day, and before PAR-20852 a second delete of the same id (the canary) was never sent, so Campaigns listed the deleted canary for good. An unreadable payload changes nothing. A consumer gets this when it is rebuilt on kit 0.54.0; no migration.
+
 ## Domain suppression event (0.42.2, PAR-20825)
 
 `ContactSuppressed` has an optional `domain`: a whole-domain row from Campaigns (`email` is empty). A receiver that needs a valid address ignores it.

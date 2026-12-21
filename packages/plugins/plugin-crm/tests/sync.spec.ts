@@ -124,4 +124,38 @@ describe("CRM change events", () => {
     expect(emit).toHaveBeenCalledWith("company.upserted", "co-1", expect.objectContaining({ id: "a", name: "Acme", billing: expect.objectContaining({ vatNumber: "4123456789", email: null }) }));
     expect(queries[0]!.sql).toMatch(/billing_email, phone, address, vat_number, registration_number/);
   });
+
+  // PAR-21841: a missed delete left the canary in the other plugins' copies for good; a full share now lists what is live.
+  const presenceCtx = (emit: (...args: unknown[]) => Promise<undefined>) => ({
+    db: {
+      namespace: "plugin_crm_832258244c",
+      query: async (sql: string) => {
+        if (sql.includes(".companies")) return [{ id: "a", name: "Acme", domain: null, lifecycle: "lead", ...NO_BILLING, updated_at: "2026-09-26T05:00:00Z" }];
+        if (sql.includes(".contacts c")) return [{ id: "ct", name: "Jo", emails: [], phones: [], lifecycle: "lead", tags: [], account_ids: [], updated_at: "2026-09-26T05:00:00Z" }];
+        return [];
+      },
+    },
+    events: { emit },
+  }) as unknown as PluginContext;
+
+  it("a full share ends with the live company and contact ids, taken as of before the reads", async () => {
+    const emit = vi.fn(async (..._args: unknown[]) => undefined);
+    const before = Date.now();
+    await emitChanges(presenceCtx(emit), "co-1", null);
+    const names = emit.mock.calls.map((call) => call[0]);
+    expect(names.slice(-2)).toEqual(["company.present", "contact.present"]);
+    const company = emit.mock.calls.find((call) => call[0] === "company.present")!;
+    const contact = emit.mock.calls.find((call) => call[0] === "contact.present")!;
+    expect(company[1]).toBe("co-1");
+    expect(company[2]).toEqual({ ids: ["a"], asOf: expect.any(String) });
+    expect(contact[2]).toEqual({ ids: ["ct"], asOf: (company[2] as { asOf: string }).asOf });
+    expect(Date.parse((company[2] as { asOf: string }).asOf)).toBeGreaterThanOrEqual(before - 1000);
+  });
+
+  it("a recent-window share sends no id lists (they would be partial)", async () => {
+    const emit = vi.fn(async (..._args: unknown[]) => undefined);
+    await emitChanges(presenceCtx(emit), "co-1", 120);
+    expect(emit.mock.calls.map((call) => call[0])).not.toContain("company.present");
+    expect(emit.mock.calls.map((call) => call[0])).not.toContain("contact.present");
+  });
 });
