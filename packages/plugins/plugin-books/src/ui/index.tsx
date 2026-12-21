@@ -878,7 +878,7 @@ export function BooksSidebar(props: PluginSidebarProps) {
 
 function BooksSidebarEntry({ context }: PluginSidebarProps) {
   const enabled = useModuleEnabled(context.companyId, PLUGIN_ID);
-  const grouped = useGroupedNav(PLUGIN_ID);
+  const grouped = useGroupedNav(PLUGIN_ID, context.companyId);
   const navigation = useHostNavigation();
   if (enabled === false || grouped !== false) return null;
   const href = navigation.resolveHref("/books");

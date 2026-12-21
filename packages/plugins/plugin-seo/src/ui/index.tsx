@@ -364,7 +364,7 @@ function SeoSidebarEntry({ context }: PluginSidebarProps) {
   // Nothing when the company switched SEO off; shown while the check runs.
   const enabled = useModuleEnabled(context.companyId);
   // The Cockpit's Clients / Marketing / Finance group shows this page instead (pib-plugin-ui NAV_GROUPS).
-  const grouped = useGroupedNav("partnersinbiz.seo");
+  const grouped = useGroupedNav("partnersinbiz.seo", context.companyId);
   if (enabled === false || grouped !== false) return null;
   return (
     <SidebarNavLink to="/seo" label="SEO" icon={(

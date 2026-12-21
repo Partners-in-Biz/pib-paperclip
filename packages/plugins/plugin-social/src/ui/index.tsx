@@ -434,7 +434,7 @@ function SocialSidebarEntry({ context }: PluginSidebarProps) {
   // Nothing when the company switched Social off; shown while the check runs.
   const enabled = useModuleEnabled(context.companyId);
   // The Cockpit's Clients / Marketing / Finance group shows this page instead (pib-plugin-ui NAV_GROUPS).
-  const grouped = useGroupedNav("partnersinbiz.social");
+  const grouped = useGroupedNav("partnersinbiz.social", context.companyId);
   if (enabled === false || grouped !== false) return null;
   return (
     <SidebarNavLink to="/social" label="Social" icon={(

@@ -863,7 +863,7 @@ function AdsSidebarEntry({ context }: PluginSidebarProps) {
   // Hidden when the company switched the module off in Setup; shown while loading.
   const enabled = useModuleEnabled(context.companyId, PLUGIN_ID);
   // A Cockpit group draws this page when it lists it (pib-plugin-ui NAV_GROUPS); until then the plugin shows its own row.
-  const grouped = useGroupedNav(PLUGIN_ID);
+  const grouped = useGroupedNav(PLUGIN_ID, context.companyId);
   const navigation = useHostNavigation();
   if (enabled === false || grouped !== false) return null;
   const href = navigation.resolveHref("/ads");

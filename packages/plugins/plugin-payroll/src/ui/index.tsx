@@ -275,7 +275,7 @@ export function PayrollSidebar({ context }: PluginSidebarProps) {
   const enabled = useModuleEnabled(context.companyId);
   const access = useAccess(useAccessMe(), context.companyId);
   // The Cockpit's Clients / Marketing / Finance group shows this page instead (pib-plugin-ui NAV_GROUPS).
-  const grouped = useGroupedNav("partnersinbiz.payroll");
+  const grouped = useGroupedNav("partnersinbiz.payroll", context.companyId);
   const href = hostNavigation.resolveHref("/payroll");
   const isActive = typeof window !== "undefined" && window.location.pathname === href;
   if (enabled === false || grouped !== false) return null;

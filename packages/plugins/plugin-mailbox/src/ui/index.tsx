@@ -2361,7 +2361,7 @@ function MailboxSidebarEntry({ context }: PluginSidebarProps) {
   // Hidden when the company switched the Mailbox off in Setup; shown while loading.
   const enabled = useModuleEnabled(context.companyId, PLUGIN_KEY);
   // The Cockpit's Clients / Marketing / Finance group shows this page instead (pib-plugin-ui NAV_GROUPS).
-  const grouped = useGroupedNav("partnersinbiz.mailbox");
+  const grouped = useGroupedNav("partnersinbiz.mailbox", context.companyId);
   if (enabled === false || grouped !== false) return null;
   return (
     <SidebarNavLink to="/mailbox" label="Mailbox" icon={(

@@ -279,7 +279,7 @@ function BillingSidebarEntry({ context }: PluginSidebarProps) {
   // Nothing while the company has Billing switched off (shown as usual while loading).
   const enabled = useModuleEnabled(context.companyId);
   // The Cockpit's Clients / Marketing / Finance group shows this page instead (pib-plugin-ui NAV_GROUPS).
-  const grouped = useGroupedNav("partnersinbiz.billing");
+  const grouped = useGroupedNav("partnersinbiz.billing", context.companyId);
   if (enabled === false || grouped !== false) return null;
   return (
     <SidebarNavLink to="/billing" label="Billing" icon={(

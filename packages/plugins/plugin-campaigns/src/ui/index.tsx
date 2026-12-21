@@ -934,7 +934,7 @@ function CampaignsSidebarEntry({ context }: PluginSidebarProps) {
   // Hidden when the company switched Campaigns off in Setup; shown while loading.
   const enabled = useModuleEnabled(context.companyId, PLUGIN_ID);
   // The Cockpit's Clients / Marketing / Finance group shows this page instead (pib-plugin-ui NAV_GROUPS).
-  const grouped = useGroupedNav("partnersinbiz.campaigns");
+  const grouped = useGroupedNav("partnersinbiz.campaigns", context.companyId);
   if (enabled === false || grouped !== false) return null;
   return (
     <SidebarNavLink to="/campaigns" label="Campaigns" icon={(

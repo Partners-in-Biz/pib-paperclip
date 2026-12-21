@@ -1,5 +1,9 @@
 # SEO changelog
 
+## 0.64.1
+
+- The sidebar row now calls `useGroupedNav(key, context.companyId)`, so it reads `ui-contributions` for the viewed company like the Cockpit group (PAR-21665, follows PAR-21663). It no longer double-shows next to the group when Cockpit is restricted in another company. Source-guard spec `tests/ui-contributions-company.spec.ts`. UI-only; no migration. Rollback: deploy 0.64.0.
+
 ## 0.64.0
 
 - AI-visibility probes (`probe-ai-visibility`) write one finance event per Gemini or OpenAI response that reports usage (PAR-21592, plan PAR-21483 T4): biller `google`/`openai`, estimated USD from usage times the probe's rates (OpenAI tokens only, no web-search fee), `projectId` from the client's CRM project link else null, key `seo-probe:<probeRunId>:<engine>`, one fixed `occurredAt` per call. An error with no usage writes nothing; a failed write never fails the probe. Amounts under 0.0001 cent round to zero (`amountCents` has 4 decimals). New capability `finance.events.create`: stop-first deploy. Rollback: revert the PR; written rows stay and are correct receipts.
