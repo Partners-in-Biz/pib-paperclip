@@ -137,15 +137,15 @@ export function ChatPanel({ c }: { c: CanvasController }) {
   };
 
   // Upload a document: 13a's uploader, the file node goes on the board, its key rides as context (no new chat field).
-  const handleUpload = async (file: File) => {
-    setUploadError(null);
+  const addFileToBoard = async (file: File) => {
     const { keys, refusals } = await c.uploadFiles([file]);
-    if (refusals.length) {
-      setUploadError(refusals.join(" "));
-      return;
-    }
+    if (refusals.length) throw new Error(refusals.join(" "));
     setFrameKey(null);
     setItemKeys((p) => [...p, ...keys]);
+  };
+  const handleUpload = async (file: File) => {
+    setUploadError(null);
+    await addFileToBoard(file).catch((err: Error) => setUploadError(err.message));
   };
 
   const chipsList = liveItemKeys.length > 0 || liveFrameKey ? (
@@ -302,6 +302,8 @@ export function ChatPanel({ c }: { c: CanvasController }) {
                 ? async (file) => (await assetsApi.uploadImage(selectedCompanyId, file, "planning-canvas-chat")).contentPath
                 : undefined
             }
+            // A new chat has no task to hold a PDF yet, so it goes on the board like "Upload a document".
+            onAttachFile={selectedCompanyId && !chat.threadId && !chat.loading ? addFileToBoard : undefined}
             mentions={mentions}
             agentMap={agentMap}
             modelAgents={agentMap}

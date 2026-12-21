@@ -233,6 +233,40 @@ describe("ChatPanel", () => {
     expect(sendChat).not.toHaveBeenCalled();
   });
 
+  // The composer's own file input follows the "Upload a document" one in the header.
+  const pickInComposer = (file: File) =>
+    act(async () => {
+      const input = [...container.querySelectorAll<HTMLInputElement>('input[type="file"]')].at(-1)!;
+      Object.defineProperty(input, "files", { value: [file], configurable: true });
+      input.dispatchEvent(new Event("change", { bubbles: true }));
+      await new Promise((r) => setTimeout(r, 0));
+    });
+
+  it("in a new chat, a PDF picked in the composer goes on the board as a context chip", async () => {
+    sendChat.mockResolvedValue({ threadIssueId: "t1", threadIdentifier: "PAR-1", commentId: "m1", thread: "created", repeat: false });
+    await mount("edit");
+    await pickAndType("read this");
+    await settle();
+    uploadFiles.mockResolvedValueOnce({ keys: ["n1"], refusals: [] });
+    await pickInComposer(new File(["x"], "deed.pdf", { type: "application/pdf" }));
+    expect(uploadFiles).toHaveBeenCalledTimes(1);
+    expect(container.textContent).not.toContain("cannot be attached");
+    expect(container.querySelectorAll('[data-testid="canvas-chat-chip"]')).toHaveLength(1);
+    await act(async () => { sendButton().click(); });
+    expect(sendChat.mock.calls[0]![2].context).toEqual({ itemKeys: ["n1"] });
+    expect(uploadAttachment).not.toHaveBeenCalled();
+  });
+
+  it("in a new chat, a refused file says why in the composer", async () => {
+    await mount("edit");
+    await pickAndType("");
+    await settle();
+    uploadFiles.mockResolvedValueOnce({ keys: [], refusals: ["big.pdf: This file is over 10 MB."] });
+    await pickInComposer(new File(["x"], "big.pdf", { type: "application/pdf" }));
+    expect(container.textContent).toContain("over 10 MB");
+    expect(container.querySelectorAll('[data-testid="canvas-chat-chip"]')).toHaveLength(0);
+  });
+
   it("with chat off the chips are inert and nothing is sent", async () => {
     sendChat.mockRejectedValue(new ApiError("off", 403, {}, { code: "canvas_chat_disabled" }));
     await mount("edit", null, ["n1", "n2"]);

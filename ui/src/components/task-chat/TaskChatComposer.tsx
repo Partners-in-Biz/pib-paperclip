@@ -149,6 +149,8 @@ interface TaskChatComposerProps {
   /** Preferred upload path: attaches the file to the task (mirrors legacy). */
   onAttachImage?: (file: File) => Promise<IssueAttachment | void>;
   onImageUpload?: (file: File) => Promise<string>;
+  /** Takes a non-image file when there is no task to attach it to; the host shows it, so no chip stays here. */
+  onAttachFile?: (file: File) => Promise<void>;
   /** Mentionable entities for the editor's @-autocomplete. */
   mentions?: MentionOption[];
   enableReassign?: boolean;
@@ -409,6 +411,7 @@ export function TaskChatComposer({
   placeholder,
   onAttachImage,
   onImageUpload,
+  onAttachFile,
   mentions,
   enableReassign = false,
   conversationMode = false,
@@ -679,7 +682,7 @@ export function TaskChatComposer({
     !pause &&
     !queuedEdit &&
     !uncertainSubmission &&
-    Boolean(creation || onAttachImage || onImageUpload);
+    Boolean(creation || onAttachImage || onImageUpload || onAttachFile);
   const showAssignee = Boolean(
     enableReassign && reassignOptions && reassignOptions.length > 0,
   );
@@ -783,6 +786,11 @@ export function TaskChatComposer({
       { id, name: file.name, size: file.size, contentType: file.type, status: "uploading" },
     ]);
     try {
+      if (!onAttachImage && onAttachFile) {
+        await onAttachFile(file);
+        setAttachments((prev) => prev.filter((item) => item.id !== id));
+        return;
+      }
       if (!onAttachImage) {
         setAttachments((prev) =>
           prev.map((item) =>
