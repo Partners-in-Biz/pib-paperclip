@@ -95,9 +95,9 @@ describe("privacy covers list members", () => {
     const csv = "Name,Email,Mobile\nAda,ada@expo.test,\nCleo,,082 111 0002\nGus,nope,";
     const preview = await harness.performAction<{ counts: Record<string, number> }>("campaigns.audience-preview", { campaignId, csv }, page);
     expect(preview.counts).toEqual({ total: 3, new: 1, duplicate: 1, suppressed: 0, invalid: 1, noOptIn: 1 });
-    await expect(harness.performAction("campaigns.audience-add", { campaignId, name: "Ada", email: "ADA@expo.test", source: "x", lawfulBasis: "consent" }, page)).rejects.toThrow(/Not added: already on this list/);
-    await expect(harness.performAction("campaigns.audience-add", { campaignId, name: "Bo", email: "bo@expo.test", source: "x" }, page)).rejects.toThrow(/lawfulBasis/);
-    await expect(harness.performAction("campaigns.audience-tick", { campaignId, contactIds: ["ada"] }, page)).rejects.toThrow(/own campaigns/);
+    await expect(harness.performAction("campaigns.audience-add", { campaignId, name: "Ada", email: "ADA@expo.test", source: "x", lawfulBasis: "consent" }, page)).resolves.toMatchObject({ ok: false, refused: true, message: expect.stringMatching(/Not added: already on this list/) });
+    await expect(harness.performAction("campaigns.audience-add", { campaignId, name: "Bo", email: "bo@expo.test", source: "x" }, page)).resolves.toMatchObject({ ok: false, refused: true, message: expect.stringMatching(/lawfulBasis/) });
+    await expect(harness.performAction("campaigns.audience-tick", { campaignId, contactIds: ["ada"] }, page)).resolves.toMatchObject({ ok: false, refused: true, message: expect.stringMatching(/own campaigns/) });
     expect(store.audience_members).toHaveLength(3);
     expect(store.campaign_enrollments ?? []).toEqual([]);
   });

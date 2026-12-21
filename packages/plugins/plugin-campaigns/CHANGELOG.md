@@ -1,5 +1,9 @@
 # Campaigns changelog
 
+## 0.51.2
+
+- Pick from CRM on a client campaign showed "Something went wrong / Try again" on the live host (PAR-21822). The Add people actions threw a `CampaignError` for a known refusal (live: "Set the audience to the client's own list (client_list) first: a client's people never join our CRM contacts", and "This client is not in the CRM of this company."), the host answered 502, and Cloudflare replaced the body with `error code: 502`, so the reason never reached the page. All eight `campaigns.audience-*` actions now answer a known refusal as a 200 refusal (`{ ok: false, refused: true, code: "CAMPAIGN_REFUSED", message }`, kit `refusalOf`); host and database faults still throw. The Add people dialog reads plain-object errors too (kit-ui `errorText`). A client with no leads stays an empty list. Spec `tests/audience-leads-action.spec.ts`. No migration, no new capability; a normal plugin reload. Rollback: deploy 0.51.1.
+
 ## 0.51.1
 
 - The sidebar row now calls `useGroupedNav(key, context.companyId)`, so it reads `ui-contributions` for the viewed company like the Cockpit group (PAR-21665, follows PAR-21663). It no longer double-shows next to the group when Cockpit is restricted in another company. Source-guard spec `tests/ui-contributions-company.spec.ts`. UI-only; no migration. Rollback: deploy 0.51.0.

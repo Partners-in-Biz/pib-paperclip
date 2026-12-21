@@ -7,7 +7,7 @@
  * No host hooks: the page passes `AddPeopleApi`.
  */
 import { useEffect, useMemo, useState, type ReactNode } from "react";
-import { Button, Field, Input, Modal, Pill, Select, Tabs, tokens, tone, unwrapRefusal } from "@partnersinbiz/pib-plugin-ui";
+import { Button, errorText, Field, Input, Modal, Pill, Select, Tabs, tokens, tone, unwrapRefusal } from "@partnersinbiz/pib-plugin-ui";
 
 export interface CrmCall { plugin: string; action: string; params: Record<string, unknown> }
 export interface ImportCounts { total: number; new: number; duplicate: number; suppressed: number; invalid: number; noOptIn: number }
@@ -94,10 +94,6 @@ const STATUS_TONE: Record<ImportRowView["status"], "ok" | "neutral" | "warn" | "
 
 function plural(n: number, one: string, many = `${one}s`): string {
   return `${n} ${n === 1 ? one : many}`;
-}
-
-function errorText(error: unknown): string {
-  return error instanceof Error ? error.message : "Something went wrong";
 }
 
 function Notice({ kind, children }: { kind: "bad" | "ok"; children: ReactNode }) {
