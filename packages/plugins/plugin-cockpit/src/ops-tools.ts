@@ -25,6 +25,7 @@ import { measureReport } from "./measure.js";
 import { formatUsd } from "./measure-model.js";
 import { metricCatalog } from "./metrics.js";
 import { verificationMonthTool } from "./verification-month.js";
+import { projectCostReport } from "./cost-report.js";
 import { OPS_TOOL_NAMES } from "./ops-tool-declarations.js";
 
 export { OPS_TOOL_SET } from "./ops-tool-declarations.js";
@@ -58,6 +59,21 @@ export async function runOpsTool(env: Env, name: string, raw: unknown, run: Tool
       const roles = await getRoles(env.ctx, companyId);
       const out = await verificationMonthTool(env, companyId, { month: String(p.month ?? ""), repos }, roles?.reviewerAgentId ?? null);
       return ok(`Verification figures for ${out.month}: ${out.rows.length} repo rows. Spend is notional USD; unknown means not readable, not zero.`, out);
+    }
+    if (name === OPS_TOOL_NAMES.costReport) {
+      let out: Awaited<ReturnType<typeof projectCostReport>>;
+      try {
+        out = await projectCostReport(env, companyId, String(p.month ?? ""));
+      } catch (error) {
+        // A bad or future month is the caller's to fix: say so plainly.
+        if (/^Month must look like|has not started yet/.test(message(error))) return fail(message(error));
+        throw error;
+      }
+      const t = out.report.totals;
+      return ok(
+        `Project cost report ${out.report.month}${out.report.partial ? ` (partial, to ${out.report.end})` : ""}: ${out.report.rows.length} rows, ${t.agentHours} agent hours over ${t.runs} runs, ${formatUsd(t.notionalUsd)} notional (covered by subscription), ${formatUsd(t.cashUsd)} cash, ${t.generations} generations, ${t.unknownBilling} cost events with unknown billing. Notional and cash are never added together.`,
+        { month: out.report.month, partial: out.report.partial, start: out.report.start, end: out.report.end, rows: out.report.rows, sharedPlugins: out.report.sharedPlugins, sharedProjects: out.report.sharedProjects, totals: out.report.totals, notes: out.report.notes, markdown: out.markdown, csv: out.csv, elapsedMs: out.elapsedMs },
+      );
     }
     if (name === OPS_TOOL_NAMES.closeout) {
       const projectId = typeof p.projectId === "string" && p.projectId.trim() ? p.projectId.trim() : undefined;

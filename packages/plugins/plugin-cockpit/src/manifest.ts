@@ -344,7 +344,9 @@ const manifest: PaperclipPluginManifestV1 = {
     "project.workspaces.read",
   ],
   entrypoints: { worker: "./dist/worker.js", ui: "./dist/ui" },
-  database: { namespaceSlug: "cockpit", migrationsDir: "migrations", coreReadTables: ["issues", "issue_comments", "heartbeat_runs", "issue_relations", "projects"] },
+  // finance_events and cost_events (0.46.0, PAR-21483 T2a): the project cost report. The host lists finance_events for
+  // Cockpit only; every read filters company_id and selects no per-person column. New core reads: stop-first.
+  database: { namespaceSlug: "cockpit", migrationsDir: "migrations", coreReadTables: ["issues", "issue_comments", "heartbeat_runs", "issue_relations", "projects", "finance_events", "cost_events"] },
   tools: COCKPIT_TOOLS,
   webhooks: [
     {

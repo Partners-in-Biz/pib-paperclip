@@ -65,7 +65,7 @@ const linkCaches = new WeakMap<object, Map<string, { ids: string[]; at: number }
  * the report then throws and the next load carries on from the cache, so a cold load stays short and the part still finishes
  * (never a half answer: a client with no links read would look unlinked and raise a false alert).
  */
-async function readLinks(env: Env, companyId: string, companies: CrmClientRow[]): Promise<Map<string, string[]>> {
+export async function readLinks(env: Env, companyId: string, companies: CrmClientRow[]): Promise<Map<string, string[]>> {
   let byCompany = linkCaches.get(env);
   if (!byCompany) linkCaches.set(env, (byCompany = new Map()));
   const now = env.now().getTime();

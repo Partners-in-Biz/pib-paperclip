@@ -61,7 +61,7 @@ describe("manifest and migration", () => {
     expect(NAMESPACE).toBe("plugin_cockpit_b8a99e8b16");
     expect(manifest.version).toBe(JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")).version);
     expect(JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")).version).toBe(manifest.version);
-    expect(manifest.database).toMatchObject({ namespaceSlug: "cockpit", coreReadTables: ["issues", "issue_comments", "heartbeat_runs", "issue_relations", "projects"] });
+    expect(manifest.database).toMatchObject({ namespaceSlug: "cockpit", coreReadTables: ["issues", "issue_comments", "heartbeat_runs", "issue_relations", "projects", "finance_events", "cost_events"] });
     for (const capability of [
       "ui.page.register", "ui.sidebar.register", "ui.dashboardWidget.register", "api.routes.register", "events.emit", "events.subscribe", "jobs.schedule",
       "issues.read", "issues.create", "issues.update", "issues.wakeup", "issue.comments.create", "agents.read", "agents.pause", "agents.resume", "agents.invoke", "approvals.read", "routines.managed", "skills.managed",
@@ -104,7 +104,7 @@ describe("manifest and migration", () => {
       "company-brief", "health-issues", "waiting-on-owner", "agent-scorecards", "post-daily-brief", "ask-owner", "company-profile", "update-company-profile",
       "repairs-list", "governor-state", "watchdog-findings", "hosted-usage-list", "decide",
       "memory-recall", "memory-add", "memory-update", "memory-search", "memory-feedback", "memory-review",
-      "measure-report", "verification-month", "open-closeout-review", "improvement-propose", "improvement-list", "improvement-resolve", "goal-set", "goal-list", "credential-list", "credential-record", "evidence-record", "evidence-save", "record-metric", "growth-ledger", "ledger-upsert",
+      "measure-report", "verification-month", "project-cost-report", "open-closeout-review", "improvement-propose", "improvement-list", "improvement-resolve", "goal-set", "goal-list", "credential-list", "credential-record", "evidence-record", "evidence-save", "record-metric", "growth-ledger", "ledger-upsert",
       "acceptance-run", "acceptance-report", "skill-eval", "propose-skill-change", "review-finding-record", "review-outcome-set",
       "access-check", "access-request", "access-grant",
       "paper-assignment", "paper-publish", "paper-settings",
@@ -458,7 +458,7 @@ describe("Operator tools", () => {
     registerCockpit(ctx, env);
     await saveTeam(env, A, { operatorAgentId: "op" }, "user-1");
     const run = { agentId: "op", runId: "r1", companyId: A, projectId: "p1" };
-    const writes = new Set<string>(["paper-publish", TOOL_NAMES.postBrief, TOOL_NAMES.askOwner, TOOL_NAMES.updateProfile, TOOL_NAMES.decide, "open-closeout-review", "improvement-propose", "improvement-resolve", "goal-set", "credential-record", "evidence-record", "evidence-save", "acceptance-run", "skill-eval", "propose-skill-change", "record-metric", "ledger-upsert", "review-finding-record", "review-outcome-set", "access-request", "access-grant", "verification-month", "report-harness-friction"]);
+    const writes = new Set<string>(["paper-publish", TOOL_NAMES.postBrief, TOOL_NAMES.askOwner, TOOL_NAMES.updateProfile, TOOL_NAMES.decide, "open-closeout-review", "improvement-propose", "improvement-resolve", "goal-set", "credential-record", "evidence-record", "evidence-save", "acceptance-run", "skill-eval", "propose-skill-change", "record-metric", "ledger-upsert", "review-finding-record", "review-outcome-set", "access-request", "access-grant", "verification-month", "project-cost-report", "report-harness-friction"]);
     for (const tool of COCKPIT_TOOLS.filter((t) => !writes.has(t.name) && !t.name.startsWith("memory-"))) {
       const result = (await tools.get(tool.name)!({}, run)) as { content: string; data: Record<string, unknown>; error?: string };
       expect(result.error).toBeUndefined();

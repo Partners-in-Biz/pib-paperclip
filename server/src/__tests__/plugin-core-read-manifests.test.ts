@@ -205,7 +205,9 @@ describe("PAR-21585: finance_events core read (Cockpit only)", () => {
   });
 
   it("a manifest listing finance_events validates, and a company-scoped select passes the runtime guard", () => {
-    const manifest = { ...cockpit, database: { ...cockpit.database!, coreReadTables: [...cockpit.database!.coreReadTables!, "finance_events"] } };
+    // Cockpit lists it itself since 0.46.0 (PAR-21587): the real manifest validates, and so does any list holding it once.
+    expect(pluginManifestV1Schema.safeParse(cockpit).success).toBe(true);
+    const manifest = { ...cockpit, database: { ...cockpit.database!, coreReadTables: [...new Set([...cockpit.database!.coreReadTables!, "finance_events" as const])] } };
     expect(pluginManifestV1Schema.safeParse(manifest).success).toBe(true);
     expect(() => validatePluginRuntimeQuery(SELECT_FINANCE, NS, ["finance_events"])).not.toThrow();
   });

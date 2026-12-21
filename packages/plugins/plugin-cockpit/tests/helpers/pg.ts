@@ -10,6 +10,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { PluginContext } from "@paperclipai/plugin-sdk";
 import type { Env } from "../../src/env.js";
+import manifest from "../../src/manifest.js";
 import { NAMESPACE } from "../../src/namespace.js";
 import { splitSqlStatements, validateMigrationStatement, validateParams, validateRuntimeExecute, validateRuntimeQuery } from "./sql-guard.js";
 import { freePort } from "./free-port.js";
@@ -135,6 +136,13 @@ export async function startPg(): Promise<PgHarness> {
   await client.query(`CREATE TRIGGER heartbeat_runs_fill_issue_id BEFORE INSERT ON public.heartbeat_runs FOR EACH ROW EXECUTE FUNCTION public.fill_run_issue_id()`);
   await client.query(`CREATE TABLE public.issue_relations (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), company_id uuid NOT NULL, issue_id uuid NOT NULL, related_issue_id uuid NOT NULL, type text NOT NULL DEFAULT 'blocks', created_at timestamptz NOT NULL DEFAULT now(), updated_at timestamptz NOT NULL DEFAULT now())`);
   await client.query(`CREATE TABLE public.issue_comments (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), company_id uuid NOT NULL, issue_id uuid NOT NULL, author_agent_id uuid, author_user_id text, body text NOT NULL DEFAULT '', created_at timestamptz NOT NULL DEFAULT now(), deleted_at timestamptz)`);
+  // The host's ledgers the cost report reads (PAR-21483): the columns it touches plus the per-person ones it must not.
+  await client.query(
+    `CREATE TABLE public.finance_events (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), company_id uuid NOT NULL, agent_id uuid, issue_id uuid, project_id uuid, responsible_user_id text, description text, event_kind text NOT NULL DEFAULT 'inference_charge', direction text NOT NULL DEFAULT 'debit', biller text NOT NULL, amount_cents numeric(24, 7) NOT NULL, currency text NOT NULL DEFAULT 'USD', metadata_json jsonb, occurred_at timestamptz NOT NULL, created_at timestamptz NOT NULL DEFAULT now())`,
+  );
+  await client.query(
+    `CREATE TABLE public.cost_events (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), company_id uuid NOT NULL, agent_id uuid, issue_id uuid, project_id uuid, responsible_user_id text, provider text NOT NULL DEFAULT 'test', biller text NOT NULL DEFAULT 'unknown', billing_type text NOT NULL DEFAULT 'unknown', model text NOT NULL DEFAULT 'm', cost_cents numeric(24, 7) NOT NULL DEFAULT 0, occurred_at timestamptz NOT NULL, created_at timestamptz NOT NULL DEFAULT now())`,
+  );
   for (const file of readdirSync(join(PLUGIN_ROOT, "migrations")).sort()) {
     const sql = readFileSync(join(PLUGIN_ROOT, "migrations", file), "utf8");
     for (const statement of splitSqlStatements(sql)) validateMigrationStatement(statement, NAMESPACE);
@@ -162,7 +170,7 @@ export async function startPg(): Promise<PgHarness> {
       namespace: NAMESPACE,
       query: async (sql: string, params: unknown[] = []) => {
         dumpSql("query", sql);
-        validateRuntimeQuery(sql, NAMESPACE, ["issues", "issue_comments", "heartbeat_runs", "issue_relations", "projects"]);
+        validateRuntimeQuery(sql, NAMESPACE, [...(manifest.database?.coreReadTables ?? [])]);
         return JSON.parse(JSON.stringify((await run(sql, params)).rows));
       },
       execute: async (sql: string, params: unknown[] = []) => {
@@ -271,6 +279,8 @@ export async function startPg(): Promise<PgHarness> {
     async reset() {
       for (const table of ["memory_feedback", "memory_briefs", "memory_facts", "crm_companies", "crm_contacts", "asks", "activity", "onboarding", "health_warnings", "company_profile", "attestations", "client_revenue", "client_closers", "closeout_reviews", "improvements", "goals", "goal_values", "business_reviews", "credentials", "roles", "health_issues", "brief_issues", "snapshots", "acceptance_runs", "acceptance_requests", "plugin_versions", "eval_results", "repairs", "growth_ledger", "growth_metrics", "hosted_usage"]) await client.query(`DELETE FROM ${NAMESPACE}.${table}`);
       await client.query("DELETE FROM public.heartbeat_runs");
+      await client.query("DELETE FROM public.finance_events");
+      await client.query("DELETE FROM public.cost_events");
       await client.query("DELETE FROM public.issue_comments");
       await client.query("DELETE FROM public.issue_relations");
       await client.query("DELETE FROM public.issues");

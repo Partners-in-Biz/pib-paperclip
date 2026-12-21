@@ -63,7 +63,7 @@ export const COCKPIT_ACCESS_TABLE: AccessTable = Object.freeze({
   // Agent tools.
   ...rows(VIEW, [
     "tool:company-brief", "tool:health-issues", "tool:waiting-on-owner", "tool:agent-scorecards", "tool:repairs-list",
-    "tool:governor-state", "tool:watchdog-findings", "tool:hosted-usage-list", "tool:measure-report", "tool:verification-month", "tool:improvement-list", "tool:goal-list", "tool:growth-ledger",
+    "tool:governor-state", "tool:watchdog-findings", "tool:hosted-usage-list", "tool:measure-report", "tool:verification-month", "tool:project-cost-report", "tool:improvement-list", "tool:goal-list", "tool:growth-ledger",
     "tool:acceptance-report", "tool:skill-eval", "tool:harness-audit",
   ]),
   // Memory reads: a limited person gets only his own clients' facts, and company-wide ones once his client is resolved
