@@ -27,6 +27,7 @@ export interface StartProfile {
   cwd: string;
   env: Record<string, string>;
   nodeEnv?: string;
+  limits?: { memoryMax?: number; pidsMax?: number };
 }
 
 export function createGatewayClient(fetchGateway: GatewayFetch) {

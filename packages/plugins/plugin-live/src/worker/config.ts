@@ -15,7 +15,28 @@ export interface LiveProfile {
   workdir: string;
   env: Record<string, string>;
   nodeEnv?: "development" | "production" | "test";
+  /** cgroup leaf limits for the preview; the gateway enforces the same ranges. */
+  limits?: LiveLimits;
 }
+
+export interface LiveLimits {
+  /** Bytes. */
+  memoryMax?: number;
+  pidsMax?: number;
+}
+
+/** The gateway's accepted ranges (`MEM_MIN`/`MEM_MAX`/`PIDS_MIN`/`PIDS_MAX` in lifecycle/profile.mjs). */
+export const MEMORY_MAX_MIN = 64 * 1024 ** 2;
+export const MEMORY_MAX_MAX = 6 * 1024 ** 3;
+export const PIDS_MAX_MIN = 16;
+export const PIDS_MAX_MAX = 1024;
+
+/**
+ * Sent when the profile sets no `memoryMax`. The gateway's own default (1.5 GiB) OOM-kills a cold `storybook dev`
+ * while Vite bundles its dependencies (PAR-21979). Measured cold peak in a fresh pib-paperclip worktree, page loaded
+ * in a browser: 3.0 GiB RSS / 2.9 GiB PSS for the process tree. 4 GiB leaves about a third of headroom.
+ */
+export const DEFAULT_MEMORY_MAX = 4 * 1024 ** 3;
 
 export interface LiveProjectConfig {
   projectId: string;
@@ -75,7 +96,37 @@ export function parseProfile(raw: unknown): LiveProfile {
     if (typeof raw.nodeEnv !== "string" || !NODE_ENVS.has(raw.nodeEnv)) throw new LiveConfigError("Profile nodeEnv is invalid.");
     profile.nodeEnv = raw.nodeEnv as LiveProfile["nodeEnv"];
   }
+  if (raw.limits !== undefined && raw.limits !== null) profile.limits = parseLimits(raw.limits);
   return profile;
+}
+
+export function parseLimits(raw: unknown): LiveLimits {
+  if (!isRecord(raw)) throw new LiveConfigError("Profile limits must be an object.");
+  for (const key of Object.keys(raw)) {
+    if (key !== "memoryMax" && key !== "pidsMax") throw new LiveConfigError(`Profile limits field "${key}" is unknown.`);
+  }
+  const limits: LiveLimits = {};
+  if (raw.memoryMax !== undefined) {
+    const v = raw.memoryMax;
+    if (typeof v !== "number" || !Number.isInteger(v) || v < MEMORY_MAX_MIN || v > MEMORY_MAX_MAX) {
+      throw new LiveConfigError("Profile limits.memoryMax must be 64 MiB to 6 GiB, in bytes.");
+    }
+    limits.memoryMax = v;
+  }
+  if (raw.pidsMax !== undefined) {
+    const v = raw.pidsMax;
+    if (typeof v !== "number" || !Number.isInteger(v) || v < PIDS_MAX_MIN || v > PIDS_MAX_MAX) {
+      throw new LiveConfigError(`Profile limits.pidsMax must be ${PIDS_MAX_MIN}-${PIDS_MAX_MAX}.`);
+    }
+    limits.pidsMax = v;
+  }
+  return limits;
+}
+
+/** The limits sent to the gateway's `/start`: the profile's own, with `DEFAULT_MEMORY_MAX` when it sets no memory cap. */
+export function startLimits(profile: LiveProfile): { memoryMax: number; pidsMax?: number } {
+  const pidsMax = profile.limits?.pidsMax;
+  return { memoryMax: profile.limits?.memoryMax ?? DEFAULT_MEMORY_MAX, ...(pidsMax !== undefined ? { pidsMax } : {}) };
 }
 
 /** Parses the saved config. A malformed project entry is skipped here and refused by `projectConfig`. */
@@ -121,6 +172,15 @@ export const projectsConfigField = {
           workdir: { type: "string", title: "Folder", description: "Relative to the task's workspace, for example ui. Empty: the workspace root." },
           env: { type: "object", title: "Environment", description: "Only these variables (plus PATH, HOME, NODE_ENV, PORT) reach the preview. No credentials.", additionalProperties: { type: "string" } },
           nodeEnv: { type: "string", enum: ["development", "production", "test"], title: "NODE_ENV" },
+          limits: {
+            type: "object",
+            title: "Limits",
+            description: "Optional. memoryMax in bytes (64 MiB to 6 GiB, default 4 GiB); pidsMax 16-1024 (default: the gateway's 256).",
+            properties: {
+              memoryMax: { type: "integer", title: "Memory cap (bytes)", minimum: MEMORY_MAX_MIN, maximum: MEMORY_MAX_MAX },
+              pidsMax: { type: "integer", title: "Process cap", minimum: PIDS_MAX_MIN, maximum: PIDS_MAX_MAX },
+            },
+          },
         },
       },
     },
