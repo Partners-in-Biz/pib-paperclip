@@ -231,6 +231,10 @@ Zero feedback after 199 briefs was read as "no complaints". `src/memory/signal.t
 - **Compact per-agent measures:** `company-brief` and `agent-scorecards` carry a `measures` block for every agent that ran. A field that is zero, empty or unknown is left out (no `retries` means none, no `failures` no failed run, no `usdPerDone` no finished issue) and cancellations and failures list the three most common reasons, so about 28 agents cost the Operator far fewer tokens. The full numbers are in `measure-report`. A plan-limit failure is the adapter's "terminal limit failure", "usage limit" or "hit your limit" text; a generic "rate limit" (a GitHub or other API throttle) is not counted.
 - **Notional-spend alerts** do not depend on `cost_events` or `cost_cents`: settings `notionalDailyUsd` and `notionalWeeklyUsd` (blank means none) and the "twice the usual" rule.
 
+## Project cost report (0.46.0, PAR-21483)
+
+`src/cost-report-model.ts` (pure: `reportBounds`, rows, markdown, CSV), `src/cost-report.ts` (four month reads of `heartbeat_runs`, `finance_events`, `cost_events`, each `WHERE company_id = $1`, the `issues` join too), tool `project-cost-report {month}`. Agent hours, runs, "notional, covered by subscription", cash in USD (other currencies apart), Studio generations and unknown-billing cost events per project, plus No project, Shared plugin AI and client rows. No per-person column is read. The current month is partial; a future month is refused.
+
 ## Effort against revenue per client (0.5.0, Q1b-14)
 
 `src/client-cost*.ts`, table `client_revenue` (one row per Billing `invoice.paid` event key). Notional spend per project is tied to a client by the CRM's client-to-project links (kit `registerClientProjectWatch` keeps a copy; needs `projects` in `coreReadTables`), else by a project named after the client. Against it: invoices paid in 30 days (ZAR as is, USD at the setting `usdRate`, default 18; other currencies are left out and said). Billing publishes no retainer amounts, so revenue is what was paid. Customers only (a lead's effort is a sales cost); settings `usdRate` and `effortAlertRatio` (default 0.5). `measure-report` with `parts: ["clients"]` returns the ranking.
@@ -326,6 +330,7 @@ Agents closed UI work with "Not checked: no browser", although Chrome is install
 | tool | `agent-scorecards` | One scorecard per agent (7 days). |
 | tool | `post-daily-brief` | `{ body }`: posts a comment on this week's Daily brief issue. |
 | tool | `ask-owner` | `{ issueId, question, why, kind, options?, links?, steps?, effect?, client?, dueBy? }`: one question to the owner on the issue (see above). |
+| tool | `project-cost-report` | Cost per project for one UTC month (`month`, YYYY-MM; the current month is partial): rows, markdown, CSV. |
 | tool | `measure-report` | What the work cost and how it went (`windowHours`, `parts`: agents, projects, trees, review, limits, clients). |
 | tool | `open-closeout-review` | `{ projectId? , issueId? }`: a close-out review now. |
 | tool | `improvement-propose` / `improvement-list` / `improvement-resolve` | The improvements ledger. |

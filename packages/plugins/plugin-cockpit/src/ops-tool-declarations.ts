@@ -16,6 +16,7 @@ function schema(required: string[], properties: Record<string, JsonSchema>): Jso
 export const OPS_TOOL_NAMES = {
   measure: "measure-report",
   verificationMonth: "verification-month",
+  costReport: "project-cost-report",
   closeout: "open-closeout-review",
   improvementPropose: "improvement-propose",
   improvementList: "improvement-list",
@@ -52,6 +53,15 @@ export const OPS_TOOLS: PluginToolDeclaration[] = [
     parametersSchema: schema(["month"], {
       month: { type: "string", pattern: "^\\d{4}-(0[1-9]|1[0-2])$", description: "The month, YYYY-MM (UTC). Must have ended: not the current or a future month." },
       repos: { type: "array", maxItems: 3, items: { type: "string", maxLength: 140 }, description: "Up to 3 GitHub repos as owner/repo to read merged and reverted PRs for." },
+    }),
+  },
+  {
+    name: OPS_TOOL_NAMES.costReport,
+    displayName: "Project cost report",
+    description:
+      "What each project cost in one UTC month, for the company only (no per-person figures): agent hours (run wall-clock time), runs, the runs' token cost at list price in the column \"notional, covered by subscription\" (the plan covers it; never added to cash), cash AI and generation spend from the finance ledger (USD; another currency stays in its own column), Studio generations (a fully refunded one counts 0) and cost events with unknown billing. Extra rows: No project, Shared plugin AI (plugin AI with no project), and one row per CRM client adding up its linked projects. Client media spend is not yet attributed. Returns rows, a markdown table and the same data as CSV. The current month gives a partial report up to now; a future month is refused.",
+    parametersSchema: schema(["month"], {
+      month: { type: "string", pattern: "^\\d{4}-(0[1-9]|1[0-2])$", description: "The month, YYYY-MM (UTC). The current month gives a partial report; a future month is refused." },
     }),
   },
   {
