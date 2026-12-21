@@ -220,4 +220,13 @@ describeDb("Apps menu: ui-contributions lists only his open plugins (PAR-12608 4
     expect(Array.isArray(res.body)).toBe(false);
     expect(JSON.stringify(res.body)).not.toContain(CRM);
   });
+
+  it("PAR-21651: failing read with companyId is 503 and lists no plugin (fail-closed per company)", async () => {
+    actor = await boardFor(R);
+    failRead.on = true;
+    const res = await request(bare).get(`/api/plugins/ui-contributions?companyId=${id.Y}`);
+    expect(res.status).toBe(503);
+    expect(res.body).toMatchObject({ code: "MEMBER_RESTRICTION_UNAVAILABLE" });
+    expect(JSON.stringify(res.body)).not.toContain(CRM);
+  });
 });
