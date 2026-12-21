@@ -119,6 +119,6 @@ d("W1c canary journey: stall-proof chain (Postgres)", () => {
     // The documented Operator-fix path names the exact edge to drop and leaves the edit to the assignee.
     expect(STALLS_REFERENCE).toContain("Over-strict owner edge");
     expect(STALLS_REFERENCE).toContain("blockedByIssueIds");
-    expect(STALLS_REFERENCE).toContain("Never patch another agent's issue fields directly");
+    expect(STALLS_REFERENCE).toContain("Never patch its assignee or its \`blockedByIssueIds\`");
   });
 });
