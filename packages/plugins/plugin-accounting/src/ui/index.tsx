@@ -187,7 +187,7 @@ export function AccountingSidebar({ context }: PluginSidebarProps) {
     };
   }, [context.companyId]);
   // The Cockpit's Clients / Marketing / Finance group shows this page instead (pib-plugin-ui NAV_GROUPS).
-  const grouped = useGroupedNav("partnersinbiz.accounting");
+  const grouped = useGroupedNav("partnersinbiz.accounting", context.companyId);
   const href = hostNavigation.resolveHref("/accounting");
   const isActive = typeof window !== "undefined" && window.location.pathname === href;
   if (!enabled || grouped !== false) return null;

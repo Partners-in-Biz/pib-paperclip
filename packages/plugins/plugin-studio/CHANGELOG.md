@@ -1,5 +1,9 @@
 # Studio changelog
 
+## 0.1.120
+
+- The sidebar row now calls `useGroupedNav(key, context.companyId)`, so it reads `ui-contributions` for the viewed company like the Cockpit group (PAR-21665, follows PAR-21663). It no longer double-shows next to the group when Cockpit is restricted in another company. Source-guard spec `tests/ui-contributions-company.spec.ts`. UI-only; no migration. Rollback: deploy 0.1.119.
+
 ## 0.1.119
 
 - Brand colours on a board (PAR-21341, plan PAR-14257 D 8a). New `canvasPanel` slot `studio-brand-palette` and action `board-brand-palette`, declared in the slot's `boardActions`, so core answers signed-in, unrestricted people only and resolves the board as the caller at edit level (unknown, unreadable and another company's board: one 404). The worker reads only that board (`actorContext.canvasBoard`), never params: a project board gives its project's client, a company or personal board gives "no client". It returns `primaryColor`, `secondaryColor` and `accentColor` only, each through the shared theme hex rule (anything else is dropped); no fonts. The panel maps primary -> blue, secondary -> violet, accent -> amber, shows a preview, and "Apply to board" calls the host's `setBoardTheme`. Hidden below edit and without `setBoardTheme`. The manifest declares `canvas.theme.write`. Rollback: deploy 0.1.118; applied themes stay as ordinary board themes and are cleared with "Reset to default theme".

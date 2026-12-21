@@ -1454,9 +1454,9 @@ export function Usage({ companyId, data, me, refresh }: { companyId: string; dat
   );
 }
 
-function StudioSidebarBody(_props: PluginSidebarProps) {
+function StudioSidebarBody({ context }: PluginSidebarProps) {
   // The Cockpit's Marketing group shows this page instead (pib-plugin-ui NAV_GROUPS); keep our own row only until that group exists.
-  const grouped = useGroupedNav("partnersinbiz.studio");
+  const grouped = useGroupedNav("partnersinbiz.studio", context.companyId);
   const navigation = useHostNavigation();
   const location = useHostLocation();
   const active = location.pathname === navigation.resolveHref("/studio") || location.pathname === navigation.resolveHref("/studio-canvas");
