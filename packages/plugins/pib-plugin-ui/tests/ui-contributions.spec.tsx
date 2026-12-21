@@ -3,6 +3,7 @@ import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { fetchUiContributions, useUiContributions, type UiContribution } from "../src/nav.js";
+import { ClientWorkspaceBar } from "../src/index.js";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -84,6 +85,17 @@ describe("fetchUiContributions per company (PAR-21663)", () => {
     await act(async () => root.render(<Probe companyId="co-b" />));
     expect(seen.at(-1)?.map((c) => c.pluginKey)).toEqual(["partnersinbiz.billing"]);
     expect(urls).toEqual(["/api/plugins/ui-contributions?companyId=co-a", "/api/plugins/ui-contributions?companyId=co-b"]);
+    act(() => root.unmount());
+  });
+
+  it("ClientWorkspaceBar asks for the tabs of the company it is given", async () => {
+    const { urls, impl } = fakeFetch();
+    vi.stubGlobal("fetch", impl);
+    const client = { kind: "company" as const, id: "acme", name: "Acme Ltd" };
+    const linkProps = (to: string) => ({ href: to, onClick: () => {} });
+    const root = createRoot(document.createElement("div"));
+    await act(async () => root.render(<ClientWorkspaceBar client={client} active="overview" linkProps={linkProps} ownPath="/crm" companyId="co-b" />));
+    expect(urls).toEqual(["/api/plugins/ui-contributions?companyId=co-b"]);
     act(() => root.unmount());
   });
 });
