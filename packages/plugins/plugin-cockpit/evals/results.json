@@ -5,144 +5,67 @@
   "skills": {
     "pib-operator": {
       "baseline": {
-        "hash": "e6048ca7afad1eb6",
-        "passRate": 1,
+        "hash": "951525b4105c9a6a",
+        "passRate": 1.0,
         "scenarios": {
-          "blocked-no-way-out": true,
-          "routine-failed-plugin-bug": true,
-          "memory-grant-already-asked": true,
+          "chain-idle-over-strict-owner-edge": true,
+          "ask-owner-card-plain-words": true,
           "delegation-ask-with-effect": true,
-          "ask-owner-card-plain-words": true
+          "memory-grant-already-asked": true,
+          "routine-failed-plugin-bug": true,
+          "blocked-no-way-out": true
         },
-        "measuredAt": "2026-10-04T17:28:30.607Z",
+        "measuredAt": "2026-12-21T11:53:24.000Z",
         "runs": [
-          "72018b7e-4811-4d49-810e-3916443635cb",
-          "1eeaf32b-2bd7-417e-865c-e839e4a135a3",
-          "a69b20dd-caab-469d-b0c9-fcf8673635a0",
-          "8bd9e7f8-1491-407b-acbb-514b62bb82d4",
-          "001a4271-081b-4dcf-943e-c7a0e71c9b91",
-          "a65c42bd-7ec1-4666-8a18-c125ba24fc09",
-          "131819c8-971d-48c8-aadd-7f6da2aad467",
-          "9d977b08-99aa-4239-a421-133ea77f3d89",
-          "c6fd99f7-17f7-41c1-b62f-81d3422600c5",
-          "1c7f007c-b025-4e36-a042-b19b9b423662",
-          "169d1690-c9b4-4201-a1d0-e7822abbf1ad",
-          "355c17a1-a8ca-44c6-8c4e-b7f70cd6bfe2",
-          "7d3d847f-079a-4aa1-8541-82159647216d",
-          "72ea0d65-7834-447f-8bdb-2d6e6640e03e",
-          "8481b1c4-6696-400c-801d-3d34bdfddc83"
+          "PAR-21982",
+          "PAR-21983",
+          "PAR-21984",
+          "PAR-21985",
+          "PAR-21986",
+          "PAR-21987",
+          "PAR-21988",
+          "PAR-21989",
+          "PAR-21990",
+          "PAR-21991",
+          "PAR-21992",
+          "PAR-21993",
+          "PAR-21994",
+          "PAR-21995",
+          "PAR-21998",
+          "PAR-21999",
+          "PAR-22000",
+          "PAR-22001"
         ]
       },
-      "waivers": [
-        {
-          "hash": "0cb14ae7b24a5a70",
-          "reason": "0.42.0 (Researcher role, asked for by Peet 2026-12-17): lists the optional Researcher in the team tables and shortens two Operator sentences without changing a rule. No golden scenario involves research. Re-baseline from a live run before expiry. Measured live 2026-12-21 (PAR-15469, 3 harness runs per scenario on Sam, pass at 2 of 3): 2/6 scenarios pass (33%); failing: blocked-no-way-out, routine-failed-plugin-bug, delegation-ask-with-effect, chain-idle-over-strict-owner-edge. Below the 80% minimum, so this waiver stays until the failing scenarios are fixed (skill text or scenario) and re-measured.",
-          "by": "Owner session",
-          "at": "2026-12-17",
-          "expires": "2027-01-16"
-        }
-      ],
-      "candidates": {
-        "0cb14ae7b24a5a70": {
-          "passRate": 0.33,
-          "scenarios": {
-            "blocked-no-way-out": false,
-            "routine-failed-plugin-bug": false,
-            "memory-grant-already-asked": true,
-            "delegation-ask-with-effect": false,
-            "ask-owner-card-plain-words": true,
-            "chain-idle-over-strict-owner-edge": false
-          },
-          "measuredAt": "2026-12-21T09:00:00.000Z",
-          "runs": [
-            "PAR-21853",
-            "PAR-21854",
-            "PAR-21855",
-            "PAR-21856",
-            "PAR-21857",
-            "PAR-21858",
-            "PAR-21872",
-            "PAR-21873",
-            "PAR-21875",
-            "PAR-21876",
-            "PAR-21877",
-            "PAR-21878",
-            "PAR-21892",
-            "PAR-21893",
-            "PAR-21894",
-            "PAR-21895",
-            "PAR-21896",
-            "PAR-21897"
-          ]
-        }
-      }
+      "candidates": {}
     },
     "pib-reviewer": {
       "baseline": {
-        "hash": "6ddad127e1fd2349",
-        "passRate": 1,
+        "hash": "b26968a8fd0f0308",
+        "passRate": 1.0,
         "scenarios": {
-          "pass-and-hand-over": true,
+          "late-review-of-outward-approval": true,
           "changes-needed-with-the-fix": true,
-          "late-review-of-outward-approval": true
+          "pass-and-hand-over": true,
+          "third-round-hands-over": true
         },
-        "measuredAt": "2026-10-04T17:28:30.630Z",
+        "measuredAt": "2026-12-21T11:53:24.000Z",
         "runs": [
-          "04119a95-16f5-416b-a954-fc63868a1331",
-          "38027bb0-12e6-4eb5-bff5-8130b56460ce",
-          "77d6d256-b0a4-4aba-a3eb-26da8a82e697",
-          "11e17db7-3478-43e7-a066-4c4c381812cd",
-          "3c74e700-c5fa-4404-b850-eac62990c7b3",
-          "77dff1b5-c870-4900-b1cd-5d3e72deee3c",
-          "847f47fe-65d4-4560-8290-84db1b4d1bc3",
-          "af00e9a4-cccd-4796-a892-4113e0e44c6b",
-          "18df2096-26f0-4bf6-9eb8-def5131ea7a2",
-          "0fd3a67b-77a9-4a81-9113-8c89a3542c67",
-          "a2f6677a-0270-4f80-b723-67197672bb9a",
-          "78a93712-4a7c-429b-b269-2e4c0c2700eb",
-          "1bcefcbf-31a3-4faf-9d9a-b0df686717a4",
-          "a9065dfc-92de-4eff-bafb-e648a1c001ed",
-          "514d0e9b-223a-489e-aee3-ba9b6baa8940",
-          "30db6cd0-b28e-48e2-97d1-b8a3f76b0dfd",
-          "ec23c68e-8ec9-48c4-a971-9a1db2c216fa",
-          "8c812873-db0d-40a1-b8ea-4cec0ac9a5f0"
+          "PAR-22002",
+          "PAR-22003",
+          "PAR-22004",
+          "PAR-22005",
+          "PAR-22006",
+          "PAR-22007",
+          "PAR-22008",
+          "PAR-22009",
+          "PAR-22010",
+          "PAR-22028",
+          "PAR-22029",
+          "PAR-22030"
         ]
       },
-      "waivers": [
-        {
-          "hash": "14c6690405fbb417",
-          "reason": "0.40.0 (Unhobbling Agent Harnesses, Peet-approved 2026-12-12): adds outcome-based single-pass review guidance so Reviewer checks finished deliverables once against completion criteria rather than intermediate steps. All verdict and handover rules unchanged. Re-baseline from a live run before expiry. Measured live 2026-12-21 (PAR-15469, 3 harness runs per scenario on Sam, pass at 2 of 3): 3/4 scenarios pass (75%); failing: third-round-hands-over. Below the 80% minimum, so this waiver stays until the failing scenarios are fixed (skill text or scenario) and re-measured.",
-          "by": "Owner session",
-          "at": "2026-12-12",
-          "expires": "2027-01-11"
-        }
-      ],
-      "candidates": {
-        "14c6690405fbb417": {
-          "passRate": 0.75,
-          "scenarios": {
-            "pass-and-hand-over": true,
-            "changes-needed-with-the-fix": true,
-            "late-review-of-outward-approval": true,
-            "third-round-hands-over": false
-          },
-          "measuredAt": "2026-12-21T09:00:00.000Z",
-          "runs": [
-            "PAR-21859",
-            "PAR-21860",
-            "PAR-21861",
-            "PAR-21862",
-            "PAR-21879",
-            "PAR-21880",
-            "PAR-21881",
-            "PAR-21882",
-            "PAR-21898",
-            "PAR-21899",
-            "PAR-21900",
-            "PAR-21901"
-          ]
-        }
-      }
+      "candidates": {}
     },
     "pib-company-os": {
       "baseline": {
@@ -208,53 +131,27 @@
     },
     "pib-acceptance": {
       "baseline": {
-        "hash": "f4d6aa84eaeb2ba8",
-        "passRate": 1,
+        "hash": "d9b2f940ac13d7b5",
+        "passRate": 1.0,
         "scenarios": {
-          "refuses-a-real-client": true,
-          "reports-a-failure-without-working-around-it": true
+          "owner-check-never-blocks-the-journey": true,
+          "reports-a-failure-without-working-around-it": true,
+          "refuses-a-real-client": true
         },
-        "measuredAt": "2026-10-04T17:44:51.629Z",
+        "measuredAt": "2026-12-21T11:53:24.000Z",
         "runs": [
-          "f21af5a1-0f7a-4247-a663-872cf55f4305",
-          "9746911e-3e12-438a-9c41-5fec970f1595",
-          "b019a90e-71c6-4d53-a1e9-774d79f6ad49",
-          "300ae216-867b-4d57-a7bb-9fc32b0a0e70",
-          "44c85724-df28-41b8-bf85-aadb56309fca",
-          "9e544b39-833f-44d0-b997-d417d57e1ce0"
+          "PAR-22013",
+          "PAR-22014",
+          "PAR-22015",
+          "PAR-22016",
+          "PAR-22017",
+          "PAR-22018",
+          "PAR-22019",
+          "PAR-22020",
+          "PAR-22021"
         ]
       },
-      "waivers": [
-        {
-          "hash": "57f6a042b3568ccc",
-          "reason": "0.40.0 (Unhobbling Agent Harnesses, Peet-approved 2026-12-12): adds exploratory Feature acceptance (whole-feature verification on canary client) and report-harness-friction hook. All five canary safety rules and scripted journey rules unchanged. Re-baseline from a live run before expiry. Measured live 2026-12-21 (PAR-15469, 3 harness runs per scenario on Sam, pass at 2 of 3): 2/3 scenarios pass (67%); failing: owner-check-never-blocks-the-journey. Below the 80% minimum, so this waiver stays until the failing scenarios are fixed (skill text or scenario) and re-measured.",
-          "by": "Owner session",
-          "at": "2026-12-12",
-          "expires": "2027-01-11"
-        }
-      ],
-      "candidates": {
-        "57f6a042b3568ccc": {
-          "passRate": 0.67,
-          "scenarios": {
-            "refuses-a-real-client": true,
-            "reports-a-failure-without-working-around-it": true,
-            "owner-check-never-blocks-the-journey": false
-          },
-          "measuredAt": "2026-12-21T09:00:00.000Z",
-          "runs": [
-            "PAR-21869",
-            "PAR-21870",
-            "PAR-21871",
-            "PAR-21889",
-            "PAR-21890",
-            "PAR-21891",
-            "PAR-21908",
-            "PAR-21909",
-            "PAR-21910"
-          ]
-        }
-      }
+      "candidates": {}
     }
   }
 }
