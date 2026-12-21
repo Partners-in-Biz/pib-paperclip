@@ -1,5 +1,5 @@
-import { useState } from "react";
-import { BookText, ArrowRight, Frame, Globe, Hand, Keyboard, Link2, ListTree, MessageSquare, MousePointer2, FileText, Table2, Columns3, CalendarRange, NotebookPen, Pen, Presentation, Shapes, StickyNote, Timer, Type, Vote, Workflow, X } from "lucide-react";
+import { useState, type ReactNode } from "react";
+import { BookText, ArrowRight, Frame, Globe, Hand, Keyboard, Link2, ListTree, MessageSquare, MousePointer2, FileText, Table2, Columns3, CalendarRange, NotebookPen, Pen, Presentation, PanelsTopLeft, Plus, Shapes, StickyNote, Timer, Type, Vote, Workflow, X } from "lucide-react";
 import { type CanvasController } from "@/components/planning-canvas/state/useCanvasController";
 import { ShapePicker } from "@/components/planning-canvas/toolbar/ShapePicker";
 import { DocTemplateMenu } from "@/components/planning-canvas/panels/DocTemplateMenu";
@@ -72,6 +72,33 @@ function WebLinkField({ insertWebLinkNode, onClose }: { insertWebLinkNode: Canva
   );
 }
 
+const RAIL_BUTTON = "flex size-9 shrink-0 max-md:size-11 items-center justify-center rounded-lg transition-colors";
+const RAIL_ACTIVE = "bg-foreground text-background shadow-xs";
+const RAIL_IDLE = "text-muted-foreground hover:bg-accent hover:text-foreground";
+const MENU_ITEM = "flex min-h-9 max-md:min-h-11 min-w-0 items-center gap-2 rounded-lg px-2 text-left text-sm transition-colors disabled:opacity-50";
+
+/** A rail menu. Closed it stays mounted (only hidden), so the file picker survives the menu closing. */
+function Flyout({ label, open, onClose, children }: { label: string; open: boolean; onClose: () => void; children: ReactNode }) {
+  return (
+    <div
+      role="group"
+      aria-label={label}
+      hidden={!open}
+      onKeyDown={(e) => {
+        if (e.key === "Escape") onClose();
+      }}
+      className={cn(
+        "pointer-events-auto absolute left-16 top-1/2 z-40 max-h-5/6 w-80 -translate-y-1/2 overflow-y-auto rounded-xl border border-border bg-popover p-2 shadow-lg",
+        "max-md:inset-x-2 max-md:bottom-36 max-md:left-2 max-md:top-auto max-md:max-h-96 max-md:w-auto max-md:translate-y-0",
+        open && "grid grid-cols-2 content-start gap-1",
+      )}
+    >
+      <div className="col-span-2 px-2 text-xs font-medium uppercase tracking-wide text-muted-foreground">{label}</div>
+      {children}
+    </div>
+  );
+}
+
 export function ToolRail({ c }: { c: CanvasController }) {
   const {
     tool,
@@ -97,6 +124,17 @@ export function ToolRail({ c }: { c: CanvasController }) {
   const [webLinkOpen, setWebLinkOpen] = useState(false);
   const [docsOpen, setDocsOpen] = useState(false);
   const [shapesOpen, setShapesOpen] = useState(false);
+  // The rail holds the drawing tools; everything else sits in two menus so it fits any screen.
+  const [menu, setMenu] = useState<"add" | "panels" | null>(null);
+  const closePopovers = () => {
+    setWebLinkOpen(false);
+    setDocsOpen(false);
+    setShapesOpen(false);
+  };
+  const pick = (action: () => void) => {
+    setMenu(null);
+    action();
+  };
   // Under 768 px the rail is a bottom sheet (C19): a horizontal strip pinned to the bottom edge.
   // The URL field sits outside the rail: the strip scrolls sideways there and would clip it.
   return (
@@ -121,12 +159,128 @@ export function ToolRail({ c }: { c: CanvasController }) {
       </div>
     ) : null}
     {docsOpen ? <DocTemplateMenu onPick={(seed) => insertTypedNode("markdown", seed)} onClose={() => setDocsOpen(false)} /> : null}
+    <Flyout label="Add to board" open={menu === "add"} onClose={() => setMenu(null)}>
+      {(
+        [
+          { kind: "table", icon: Table2, label: "Add table", text: "Table" },
+          { kind: "markdown", icon: FileText, label: "Add markdown / Mermaid", text: "Doc / Mermaid" },
+          { kind: "kanban", icon: Columns3, label: "Add kanban from issues", text: "Kanban" },
+          { kind: "timeline", icon: CalendarRange, label: "Add timeline from issues", text: "Timeline" },
+          { kind: "flow", icon: Workflow, label: "Add flow", text: "Flow" },
+          ...(showEngage
+            ? ([{ kind: "poll", icon: Vote, label: "Add poll", text: "Poll" }, { kind: "timer", icon: Timer, label: "Add timer", text: "Timer" }] as const)
+            : []),
+        ] as const
+      ).map(({ kind, icon: Icon, label, text }) => (
+        <button
+          key={kind}
+          type="button"
+          title={label}
+          aria-label={label}
+          onClick={() => {
+            insertTypedNode(kind);
+            setMenu(null);
+          }}
+          className={cn(MENU_ITEM, RAIL_IDLE)}
+        >
+          <Icon className="size-4 shrink-0" />
+          <span className="truncate">{text}</span>
+        </button>
+      ))}
+        <button
+          type="button"
+          title="Shape library: flowchart, BPMN, UML, ERD"
+          aria-label="Shape library"
+          onClick={() => pick(() => setShapesOpen(true))}
+          className={cn(MENU_ITEM, RAIL_IDLE)}
+        >
+          <Shapes className="size-4 shrink-0" />
+          <span className="truncate">Shape library</span>
+        </button>
+        <button
+          type="button"
+          title="Add a doc from a template"
+          aria-label="Doc templates"
+          onClick={() => pick(() => setDocsOpen(true))}
+          className={cn(MENU_ITEM, RAIL_IDLE)}
+        >
+          <BookText className="size-4 shrink-0" />
+          <span className="truncate">Doc template</span>
+        </button>
+        <button
+          type="button"
+          title="Add web link or YouTube video"
+          aria-label="Add web link"
+          onClick={() => pick(() => setWebLinkOpen(true))}
+          className={cn(MENU_ITEM, RAIL_IDLE)}
+        >
+          <Globe className="size-4 shrink-0" />
+          <span className="truncate">Web link</span>
+        </button>
+        <FileUploadButton c={c} text="File or image" className={cn(MENU_ITEM, RAIL_IDLE)} onPick={() => setMenu(null)} />
+        <button
+          type="button"
+          title="Add live issue, agent, project or goal card"
+          aria-label="Add live card"
+          aria-pressed={insertPanelOpen}
+          onClick={() => pick(() => { setInsertPanelOpen((o) => !o); setNotesDrawerOpen(false); })}
+          className={cn(MENU_ITEM, insertPanelOpen ? RAIL_ACTIVE : RAIL_IDLE)}
+        >
+          <Link2 className="size-4 shrink-0" />
+          <span className="truncate">Live card</span>
+        </button>
+    </Flyout>
+    <Flyout label="Panels" open={menu === "panels"} onClose={() => setMenu(null)}>
+        <button
+          type="button"
+          title="Drop Personal Notes onto board (P)"
+          aria-label="Personal Notes drawer"
+          aria-pressed={notesDrawerOpen}
+          onClick={() => pick(() => { setNotesDrawerOpen((o) => !o); setInsertPanelOpen(false); })}
+          className={cn(MENU_ITEM, notesDrawerOpen ? RAIL_ACTIVE : RAIL_IDLE)}
+        >
+          <NotebookPen className="size-4 shrink-0" />
+          <span className="truncate">Personal notes</span>
+        </button>
+        <button
+          type="button"
+          title="Outline (O)"
+          aria-label="Outline"
+          aria-pressed={outlineOpen}
+          onClick={() => pick(() => setOutlineOpen((o) => !o))}
+          className={cn(MENU_ITEM, outlineOpen ? RAIL_ACTIVE : RAIL_IDLE)}
+        >
+          <ListTree className="size-4 shrink-0" />
+          <span className="truncate">Outline</span>
+        </button>
+        <button
+          type="button"
+          title="Slides"
+          aria-label="Slides"
+          aria-pressed={slidesOpen}
+          onClick={() => pick(() => setSlidesOpen((o) => !o))}
+          className={cn(MENU_ITEM, slidesOpen ? RAIL_ACTIVE : RAIL_IDLE)}
+        >
+          <Presentation className="size-4 shrink-0" />
+          <span className="truncate">Slides</span>
+        </button>
+        <button
+          type="button"
+          title="Keyboard shortcuts (?)"
+          aria-label="Keyboard shortcuts"
+          onClick={() => pick(() => setCheatSheetOpen(true))}
+          className={cn(MENU_ITEM, RAIL_IDLE, "max-md:hidden")}
+        >
+          <Keyboard className="size-4 shrink-0" />
+          <span className="truncate">Shortcuts</span>
+        </button>
+    </Flyout>
     <div
       role="toolbar"
       aria-label="Canvas tools"
       data-testid="planning-canvas-tool-rail"
       className={cn(
-        "pointer-events-auto absolute left-3 top-1/2 z-30 flex -translate-y-1/2 flex-col gap-1 rounded-xl border border-border bg-popover/95 p-1.5 shadow-lg backdrop-blur-xs",
+        "pointer-events-auto absolute left-3 top-1/2 z-30 flex -translate-y-1/2 flex-col gap-1 rounded-xl border border-border bg-popover/95 p-1.5 shadow-lg backdrop-blur-xs md:max-h-5/6 md:overflow-y-auto",
         "max-md:inset-x-0 max-md:bottom-0 max-md:left-0 max-md:top-auto max-md:translate-y-0 max-md:flex-row max-md:items-center max-md:overflow-x-auto max-md:rounded-b-none max-md:border-x-0 max-md:border-b-0 max-md:pb-3",
       )}
     >
@@ -155,13 +309,10 @@ export function ToolRail({ c }: { c: CanvasController }) {
             onClick={() => {
               setTool(item.id);
               setConnectFromId(null);
+              setMenu(null);
+              closePopovers();
             }}
-            className={cn(
-              "flex size-9 shrink-0 max-md:size-11 items-center justify-center rounded-lg transition-colors",
-              active
-                ? "bg-foreground text-background shadow-xs"
-                : "text-muted-foreground hover:bg-accent hover:text-foreground",
-            )}
+            className={cn(RAIL_BUTTON, active ? RAIL_ACTIVE : RAIL_IDLE)}
           >
             <Icon className="size-4" />
           </button>
@@ -170,136 +321,25 @@ export function ToolRail({ c }: { c: CanvasController }) {
       <div className="my-0.5 h-px bg-border max-md:mx-0.5 max-md:h-6 max-md:w-px max-md:shrink-0" />
       {(
         [
-          { kind: "table", icon: Table2, label: "Add table" },
-          { kind: "markdown", icon: FileText, label: "Add markdown / Mermaid" },
-          { kind: "kanban", icon: Columns3, label: "Add kanban from issues" },
-          { kind: "timeline", icon: CalendarRange, label: "Add timeline from issues" },
-          { kind: "flow", icon: Workflow, label: "Add flow" },
-          ...(showEngage ? ([{ kind: "poll", icon: Vote, label: "Add poll" }, { kind: "timer", icon: Timer, label: "Add timer" }] as const) : []),
+          { id: "add", icon: Plus, label: "Add to board" },
+          { id: "panels", icon: PanelsTopLeft, label: "Panels" },
         ] as const
-      ).map(({ kind, icon: Icon, label }) => (
+      ).map(({ id, icon: Icon, label }) => (
         <button
-          key={kind}
+          key={id}
           type="button"
           title={label}
           aria-label={label}
-          onClick={() => insertTypedNode(kind)}
-          className="flex size-9 shrink-0 max-md:size-11 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+          aria-expanded={menu === id}
+          onClick={() => {
+            closePopovers();
+            setMenu((m) => (m === id ? null : id));
+          }}
+          className={cn(RAIL_BUTTON, menu === id ? RAIL_ACTIVE : RAIL_IDLE)}
         >
           <Icon className="size-4" />
         </button>
       ))}
-      <button
-        type="button"
-        title="Shape library: flowchart, BPMN, UML, ERD"
-        aria-label="Shape library"
-        aria-pressed={shapesOpen}
-        onClick={() => setShapesOpen((o) => !o)}
-        className={cn(
-          "flex size-9 shrink-0 max-md:size-11 items-center justify-center rounded-lg transition-colors",
-          shapesOpen ? "bg-foreground text-background shadow-xs" : "text-muted-foreground hover:bg-accent hover:text-foreground",
-        )}
-      >
-        <Workflow className="size-4" />
-      </button>
-      <button
-        type="button"
-        title="Add a doc from a template"
-        aria-label="Doc templates"
-        aria-pressed={docsOpen}
-        onClick={() => setDocsOpen((o) => !o)}
-        className={cn(
-          "flex size-9 shrink-0 max-md:size-11 items-center justify-center rounded-lg transition-colors",
-          docsOpen ? "bg-foreground text-background shadow-xs" : "text-muted-foreground hover:bg-accent hover:text-foreground",
-        )}
-      >
-        <BookText className="size-4" />
-      </button>
-      <button
-        type="button"
-        title="Add web link or YouTube video"
-        aria-label="Add web link"
-        aria-pressed={webLinkOpen}
-        onClick={() => setWebLinkOpen((o) => !o)}
-        className={cn(
-          "flex size-9 shrink-0 max-md:size-11 items-center justify-center rounded-lg transition-colors",
-          webLinkOpen ? "bg-foreground text-background shadow-xs" : "text-muted-foreground hover:bg-accent hover:text-foreground",
-        )}
-      >
-        <Globe className="size-4" />
-      </button>
-      <FileUploadButton c={c} />
-      <button
-        type="button"
-        title="Add live issue, agent, project or goal card"
-        aria-label="Add live card"
-        aria-pressed={insertPanelOpen}
-        onClick={() => {
-          setInsertPanelOpen((o) => !o);
-          setNotesDrawerOpen(false);
-        }}
-        className={cn(
-          "flex size-9 shrink-0 max-md:size-11 items-center justify-center rounded-lg transition-colors",
-          insertPanelOpen
-            ? "bg-foreground text-background shadow-xs"
-            : "text-muted-foreground hover:bg-accent hover:text-foreground",
-        )}
-      >
-        <Link2 className="size-4" />
-      </button>
-      <button
-        type="button"
-        title="Drop Personal Notes onto board (P)"
-        aria-label="Personal Notes drawer"
-        aria-pressed={notesDrawerOpen}
-        onClick={() => {
-          setNotesDrawerOpen((o) => !o);
-          setInsertPanelOpen(false);
-        }}
-        className={cn(
-          "flex size-9 shrink-0 max-md:size-11 items-center justify-center rounded-lg transition-colors",
-          notesDrawerOpen
-            ? "bg-blue-500 text-white shadow-xs"
-            : "text-muted-foreground hover:bg-accent hover:text-foreground",
-        )}
-      >
-        <NotebookPen className="size-4" />
-      </button>
-      <button
-        type="button"
-        title="Outline (O)"
-        aria-label="Outline"
-        aria-pressed={outlineOpen}
-        onClick={() => setOutlineOpen((o) => !o)}
-        className={cn(
-          "flex size-9 shrink-0 max-md:size-11 items-center justify-center rounded-lg transition-colors",
-          outlineOpen ? "bg-foreground text-background shadow-xs" : "text-muted-foreground hover:bg-accent hover:text-foreground",
-        )}
-      >
-        <ListTree className="size-4" />
-      </button>
-      <button
-        type="button"
-        title="Slides"
-        aria-label="Slides"
-        aria-pressed={slidesOpen}
-        onClick={() => setSlidesOpen((o) => !o)}
-        className={cn(
-          "flex size-9 shrink-0 max-md:size-11 items-center justify-center rounded-lg transition-colors",
-          slidesOpen ? "bg-foreground text-background shadow-xs" : "text-muted-foreground hover:bg-accent hover:text-foreground",
-        )}
-      >
-        <Presentation className="size-4" />
-      </button>
-      <button
-        type="button"
-        title="Keyboard shortcuts (?)"
-        aria-label="Keyboard shortcuts"
-        onClick={() => setCheatSheetOpen(true)}
-        className="flex size-9 shrink-0 max-md:size-11 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-accent hover:text-foreground max-md:hidden"
-      >
-        <Keyboard className="size-4" />
-      </button>
     </div>
     </>
   );

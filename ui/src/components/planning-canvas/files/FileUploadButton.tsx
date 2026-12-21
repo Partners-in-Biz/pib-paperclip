@@ -5,7 +5,17 @@ import { canEditBoard } from "@/components/planning-canvas/panels/related/relate
 import { BOARD_FILE_ACCEPT } from "./file-rules";
 
 /** Tool-rail button: pick files to upload. Not drawn for view or comment access. */
-export function FileUploadButton({ c }: { c: Pick<CanvasController, "activeBoard" | "uploadFiles" | "filesUploading"> }) {
+export function FileUploadButton({
+  c,
+  text,
+  className,
+  onPick,
+}: {
+  c: Pick<CanvasController, "activeBoard" | "uploadFiles" | "filesUploading">;
+  text?: string;
+  className?: string;
+  onPick?: () => void;
+}) {
   const input = useRef<HTMLInputElement>(null);
   if (!canEditBoard(c.activeBoard)) return null;
   return (
@@ -28,10 +38,14 @@ export function FileUploadButton({ c }: { c: Pick<CanvasController, "activeBoard
         title="Upload a file or image"
         aria-label="Upload file"
         disabled={c.filesUploading}
-        onClick={() => input.current?.click()}
-        className="flex size-9 shrink-0 max-md:size-11 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-accent hover:text-foreground disabled:opacity-50"
+        onClick={() => {
+          input.current?.click();
+          onPick?.();
+        }}
+        className={className}
       >
-        <Paperclip className="size-4" />
+        <Paperclip className="size-4 shrink-0" />
+        {text ? <span className="truncate">{text}</span> : null}
       </button>
     </>
   );
