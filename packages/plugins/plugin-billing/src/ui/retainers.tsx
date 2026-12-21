@@ -3,6 +3,7 @@ import { DataTable } from "@paperclipai/plugin-sdk/ui";
 import { Button, Field, Input, Modal, Select } from "@partnersinbiz/pib-plugin-ui";
 import { Card, ClientSelect, Muted, Row, SmallButton, Status, TaxCodeSelect, fmtDate, money, toMinor, today, useBilling, words } from "./parts.js";
 import { documentLabel } from "./series.js";
+import { repeatingRows } from "./repeating.js";
 
 const PERIODS = ["monthly", "quarterly", "yearly"];
 
@@ -12,11 +13,6 @@ export function RetainersTab({ onOpenInvoice, part = "retainers" }: { onOpenInvo
   const plans = snapshot.retainers?.plans ?? [];
   const subs = snapshot.retainers?.subscriptions ?? [];
   const recurring = snapshot.recurring ?? [];
-  // The template is a draft: name it by client and amount, not by a draft number.
-  const numberOf = (id: string) => {
-    const invoice = snapshot.invoices.find((i) => i.id === id);
-    return invoice ? documentLabel(invoice, money) : "the invoice";
-  };
   const [planOpen, setPlanOpen] = useState(false);
   const [subOpen, setSubOpen] = useState(false);
   const [plan, setPlan] = useState({ name: "", price: "", period: "monthly", taxCode: snapshot.defaults?.taxCode ?? "za_std_15", currency: snapshot.defaults?.currency ?? "ZAR" });
@@ -68,16 +64,35 @@ export function RetainersTab({ onOpenInvoice, part = "retainers" }: { onOpenInvo
 
       {part === "repeating" ? (
       <Card title="Repeating invoices" actions={<SmallButton onClick={() => { setRec({ ...rec, templateInvoiceId: snapshot.invoices[0]?.id ?? "" }); setRecurringOpen(true); }}>+ Repeat an invoice</SmallButton>}>
-        {recurring.length === 0 ? <Muted>No repeating invoices. Any invoice can repeat monthly, quarterly or yearly; every field and line is copied into a new draft.</Muted> : recurring.map((r) => (
-          <Row key={r.id} style={{ justifyContent: "space-between", fontSize: 13 }}>
-            <span>Copy of <SmallButton onClick={() => onOpenInvoice(r.templateInvoiceId)}>{numberOf(r.templateInvoiceId)}</SmallButton> · {r.frequency} · next {fmtDate(r.nextRunAt)}{r.autoSend ? " · sends itself" : ""}{r.endsAt ? ` · until ${fmtDate(r.endsAt)}` : ""}</span>
-            <Row style={{ gap: 4 }}>
-              <Status status={r.isActive ? "active" : "paused"} />
-              <SmallButton onClick={() => void run(() => call(r.isActive ? "billing.pause-recurring" : "billing.resume-recurring", { recurringId: r.id }), r.isActive ? "Paused" : "Resumed")}>{r.isActive ? "Pause" : "Resume"}</SmallButton>
-              <SmallButton onClick={() => void run(() => call("billing.update-recurring", { recurringId: r.id, autoSend: !r.autoSend }), r.autoSend ? "New invoices stay drafts" : "New invoices send themselves")}>{r.autoSend ? "Stop auto-send" : "Auto-send"}</SmallButton>
-            </Row>
-          </Row>
-        ))}
+        {recurring.length === 0 ? <Muted>No repeating invoices. Any invoice can repeat monthly, quarterly or yearly; every field and line is copied into a new draft.</Muted> : (
+          <DataTable
+            columns={[
+              { key: "customer", header: "Client" },
+              { key: "invoice", header: "Invoice", render: (_v, row) => {
+                const r = recurring.find((x) => x.id === row.id)!;
+                return (
+                  <span>
+                    <SmallButton onClick={() => onOpenInvoice(r.templateInvoiceId)}>{String(row.number)}</SmallButton>
+                    <Muted>{String(row.what)}</Muted>
+                  </span>
+                );
+              } },
+              { key: "amount", header: "Amount" },
+              { key: "status", header: "Status", render: (value) => <Status status={String(value)} /> },
+              { key: "next", header: "Next invoice" },
+              { key: "id", header: "", width: "220px", render: (_v, row) => {
+                const r = recurring.find((x) => x.id === row.id)!;
+                return (
+                  <Row style={{ gap: 4 }}>
+                    <SmallButton onClick={() => void run(() => call(r.isActive ? "billing.pause-recurring" : "billing.resume-recurring", { recurringId: r.id }), r.isActive ? "Paused" : "Resumed")}>{r.isActive ? "Pause" : "Resume"}</SmallButton>
+                    <SmallButton onClick={() => void run(() => call("billing.update-recurring", { recurringId: r.id, autoSend: !r.autoSend }), r.autoSend ? "New invoices stay drafts" : "New invoices send themselves")}>{r.autoSend ? "Stop auto-send" : "Auto-send"}</SmallButton>
+                  </Row>
+                );
+              } },
+            ]}
+            rows={repeatingRows(recurring, snapshot.invoices, { money, fmtDate })}
+          />
+        )}
       </Card>
       ) : null}
 
