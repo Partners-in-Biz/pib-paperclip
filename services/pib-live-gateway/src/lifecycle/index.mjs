@@ -58,6 +58,7 @@ export class Lifecycle {
     settleTimeoutMs = 5000,
     settleStableMs = 300,
     stopGraceMs = STOP_GRACE_MS,
+    exitDrainMs = 2500,
   }) {
     this.registry = registry;
     this.cgroup = cgroup;
@@ -73,6 +74,7 @@ export class Lifecycle {
     this.settleTimeoutMs = settleTimeoutMs;
     this.settleStableMs = settleStableMs;
     this.stopGraceMs = stopGraceMs;
+    this.exitDrainMs = exitDrainMs;
     this.reservedPorts = new Set();
     this.inFlight = new Map(); // preview id -> Promise (one start/stop at a time per preview)
     this.children = new Map(); // preview id -> ChildProcess we spawned this boot
@@ -108,7 +110,7 @@ export class Lifecycle {
 
   markLeaked(preview, reason, extra = {}) {
     try {
-      this.registry.update(preview.id, { status: LEAKED, leakedAt: this.now(), leakReason: reason, upstreamPort: null });
+      this.registry.update(preview.id, { status: LEAKED, leakedAt: this.now(), leakReason: reason, upstreamPort: null, ...(extra.oomKilled ? { oomKilled: true } : {}) });
     } catch (err) {
       this.log({ event: "registry_write_failed", preview: preview.id, error: err.message });
     }
@@ -253,22 +255,43 @@ export class Lifecycle {
     if (!p || p.pid !== pid || p.starttime !== starttime || p.status !== "running") return;
     // The leader is gone; grandchildren may still sit in the leaf and cannot be verified.
     if (p.mode === "cgroup" && this.cgroup?.enabled) {
-      let pids;
-      try {
-        pids = this.cgroup.leafPids(id);
-      } catch {
-        pids = [-1];
-      }
-      // A missing leaf (null) holds nothing: the leader is gone, so the preview simply exited.
-      if (pids !== null && pids.length) return this.markLeaked(p, "orphans_after_exit");
-      this.cgroup.removeLeaf(id);
+      return this.#settleLeafAfterExit(id, pid, starttime, code, signal);
     }
+    this.#recordExit(id, code, signal);
+  }
+
+  #recordExit(id, code, signal, extra = {}) {
     try {
-      this.registry.update(id, { status: "exited", upstreamPort: null, exitedAt: this.now(), exitCode: code, exitSignal: signal });
+      this.registry.update(id, { status: "exited", upstreamPort: null, exitedAt: this.now(), exitCode: code, exitSignal: signal, ...extra });
     } catch (err) {
       this.log({ event: "registry_write_failed", preview: id, error: err.message });
     }
-    this.log({ event: "preview_exited", preview: id, code, signal });
+    this.log({ event: "preview_exited", preview: id, code, signal, ...extra });
+  }
+
+  /** After the leader exits, give dying children (e.g. an OOM kill) a short window to leave the leaf. */
+  async #settleLeafAfterExit(id, pid, starttime, code, signal) {
+    const readLeaf = () => {
+      try {
+        return this.cgroup.leafPids(id);
+      } catch {
+        return [-1];
+      }
+    };
+    let pids = readLeaf();
+    const deadline = Date.now() + this.exitDrainMs;
+    while (pids !== null && pids.length && Date.now() < deadline) {
+      await sleep(25);
+      pids = readLeaf();
+    }
+    const cur = this.registry.get(id);
+    if (!cur || cur.pid !== pid || cur.starttime !== starttime || cur.status !== "running") return;
+    const oom = this.cgroup.oomKills(id) > 0;
+    const extra = oom ? { oomKilled: true } : {};
+    // A missing leaf (null) holds nothing: the leader is gone, so the preview simply exited.
+    if (pids !== null && pids.length) return this.markLeaked(cur, "orphans_after_exit", extra);
+    this.cgroup.removeLeaf(id);
+    this.#recordExit(id, code, signal, extra);
   }
 
   /** Stops a preview. Kills only after verification; otherwise marks it leaked. Resolves with the entry. */
