@@ -1,7 +1,7 @@
 /**
  * Erasure receiver (W1-11; the purge job and the exports are in `retention.ts`, W1-24).
  *
- * On `contact.erase.requested` from the CRM, every candidate with the subject's email is deleted and an email tombstone
+ * On `contact.erase.requested` from the CRM, every candidate with the subject's email, or holding it in any column (provenance included), is deleted and an email tombstone
  * (sha256 hash only) is kept, so the person is never sourced again. The suppression copy is kept and reported as
  * retained: it is what stops mail to that address. The CRM projection rows go with the CRM's own `contact.deleted`.
  *
@@ -51,7 +51,7 @@ export async function eraseCandidates(ctx: PluginContext, companyId: string, req
   const raw = typeof request.subject?.email === "string" ? request.subject.email : "";
   const email = raw ? suppressionEmail(raw) : "";
   if (!email) return { counts: { candidates: 0 } };
-  const { rowCount: byEmail } = await ctx.db.execute(`DELETE FROM ${NAMESPACE}.candidates WHERE company_id = $1 AND lower(email) = $2`, [companyId, email]);
+  const { rowCount: byEmail } = await ctx.db.execute(`DELETE FROM ${NAMESPACE}.candidates WHERE company_id = $1 AND (lower(email) = $2 OR position($2 in lower(candidates::text)) > 0)`, [companyId, email]);
   const domain = emailHost(email);
   let byDomain = 0;
   if (domain && !FREE_MAIL.has(domain)) {

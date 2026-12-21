@@ -46,4 +46,6 @@ export const PROSPECTING_ACCESS_TABLE: AccessTable = Object.freeze({
   "prospecting.set-source-policy": settings("edit"),
   // The nativeDiscovery gate (W2-07): a signed-in person only (the worker refuses every agent as well).
   "prospecting.set-native-discovery": settings("edit"),
+  // The s18 notice window (W2-15): a signed-in person only, and only lower (the worker refuses every agent as well).
+  "prospecting.set-notice-window": settings("edit"),
 });
