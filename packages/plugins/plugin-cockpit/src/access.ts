@@ -561,6 +561,8 @@ export async function accessRequest(env: Env, run: Pick<ToolRunContext, "agentId
       });
       requestId = made.id;
       created = true;
+      // PAR-22024: core drops parentId on a deep task (flatten policy); keep the task on a plugin-owned record.
+      await ctx.state.set(requestTaskScope(made.id), { taskId: issue.id }).catch((error) => ctx.logger.info("Access: the request's task was not stored", { requestId: made.id, error: message(error) }));
       requestIdentifier = (await ctx.issues.get(made.id, companyId).catch(() => null))?.identifier ?? null;
     }
   } catch (error) {
@@ -611,6 +613,10 @@ async function applyToolGrant(env: Env, companyId: string, seat: Seat, toolName:
  * PAR-17855 (P3): who is behind the request and the task it was filed for. Under the operator each must be an active
  * owner or admin, with no unproven agent write on either; a read that fails refuses. Returns the refusal, or null.
  */
+function requestTaskScope(requestId: string) {
+  return { scopeKind: "issue" as const, scopeId: requestId, namespace: "cockpit", stateKey: "access-request-task" };
+}
+
 async function nobodyLimitedBehind(env: Env, companyId: string, request: IssueLike, task: IssueLike | null): Promise<string | null> {
   const ref = request.identifier ?? request.id;
   if (!task) return `${ref} names no task it was filed for, so who is behind it cannot be checked.`;
@@ -658,7 +664,9 @@ export async function accessGrant(env: Env, run: Pick<ToolRunContext, "agentId" 
     if (CLOSED.has(String(request.status))) return toolFail(`${request.identifier ?? request.id} is already decided and closed.`) as ToolResult;
     parsed = parseRequestOriginId(request.originId);
     if (!parsed) return toolFail(`${request.identifier ?? request.id} does not say what was asked for. Pass seat, kind, name and issueId instead.`) as ToolResult;
-    task = request.parentId ? ((await ctx.issues.get(request.parentId, companyId).catch(() => null)) as IssueLike | null) : null;
+    const stored = (await ctx.state.get(requestTaskScope(request.id)).catch(() => null)) as { taskId?: unknown } | null;
+    const taskId = typeof stored?.taskId === "string" && stored.taskId ? stored.taskId : request.parentId;
+    task = taskId ? ((await ctx.issues.get(taskId, companyId).catch(() => null)) as IssueLike | null) : null;
     if (operatorUserId) {
       const stop = await nobodyLimitedBehind(env, companyId, request, task);
       if (stop) return toolFail(`${stop} Nothing was changed. Pass ${request.identifier ?? request.id} to an owner: assign it to one with a one-line comment; do not apply it.`) as ToolResult;
