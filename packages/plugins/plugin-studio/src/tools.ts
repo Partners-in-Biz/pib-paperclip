@@ -608,6 +608,8 @@ export const STUDIO_TOOLS: PluginToolDeclaration[] = [
       resolution: { type: "string", enum: ["low", "medium", "high"], description: "Visual inspection resolution (default: medium for video, high for image)." } as JsonSchema,
       questions: { type: "object", description: "Optional extra custom noul/choice/score questions keyed by name (up to 30)." } as JsonSchema,
     }),
+    // PAR-21816: a Gemini Decisions call on an image takes 10 s or more (60 s call limit, 2 retries); the 10 s gateway default cut it off.
+    timeoutMs: 60_000,
   },
   {
     name: "canvas-list",
