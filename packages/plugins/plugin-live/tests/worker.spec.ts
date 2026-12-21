@@ -141,6 +141,8 @@ describe("run events", () => {
     expect(live.gateway.calls).toEqual([]);
     expect(state(live, UNLABELLED_ISSUE)).toBeUndefined();
     expect(live.harness.getState({ scopeKind: "run", scopeId: "run-unlabelled", namespace: "live", stateKey: "issue" })).toBeUndefined();
+    // PAR-22033: the agent's live_* tools say the label is missing, not only that the project is off.
+    expect(await live.harness.executeTool("live_note", { text: "x" }, runCtx("run-unlabelled"))).toMatchObject({ error: expect.stringMatching(/no `live` label/) });
   });
 
   it("the live label matches ignoring case", async () => {
