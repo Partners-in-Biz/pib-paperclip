@@ -50,10 +50,9 @@ export async function syncManagedSkills(
   ctx: PluginContext,
   companyId: string,
   skills: SkillDeclarationLike[],
-  options: { force?: boolean } = {},
+  options: { force?: boolean; parallel?: boolean; onResult?: (result: SkillSyncResult) => void } = {},
 ): Promise<SkillSyncResult[]> {
-  const results: SkillSyncResult[] = [];
-  for (const skill of skills) {
+  const one = async (skill: SkillDeclarationLike): Promise<SkillSyncResult> => {
     const version = skillVersion(skill);
     try {
       const deployed = options.force ? null : await ctx.state.get(stateKey(companyId, skill.skillKey));
@@ -61,18 +60,23 @@ export async function syncManagedSkills(
         const resolution = (await ctx.skills.managed.reconcile(skill.skillKey, companyId)) as { defaultDrift?: { changedFiles?: string[] } | null } | null;
         // The marker says this version is deployed, but the company's copy can still differ (an upgrade
         // interrupted mid-copy, or an edit): only an unchanged copy counts as up to date.
-        if (!resolution?.defaultDrift?.changedFiles?.length) {
-          results.push({ skillKey: skill.skillKey, action: "reconcile" });
-          continue;
-        }
+        if (!resolution?.defaultDrift?.changedFiles?.length) return { skillKey: skill.skillKey, action: "reconcile" };
       }
       await ctx.skills.managed.reset(skill.skillKey, companyId);
       await ctx.state.set(stateKey(companyId, skill.skillKey), version);
-      results.push({ skillKey: skill.skillKey, action: "reset" });
+      return { skillKey: skill.skillKey, action: "reset" };
     } catch (error) {
-      results.push({ skillKey: skill.skillKey, action: "failed", error: error instanceof Error ? error.message : String(error) });
+      return { skillKey: skill.skillKey, action: "failed", error: error instanceof Error ? error.message : String(error) };
     }
-  }
+  };
+  const tracked = async (skill: SkillDeclarationLike) => {
+    const result = await one(skill);
+    options.onResult?.(result);
+    return result;
+  };
+  if (options.parallel) return Promise.all(skills.map(tracked));
+  const results: SkillSyncResult[] = [];
+  for (const skill of skills) results.push(await tracked(skill));
   return results;
 }
 
@@ -202,24 +206,23 @@ export function createSkillSyncer(ctx: PluginContext, skills: SkillDeclarationLi
       return run;
     },
     /**
-     * `force` for an action that must answer inside the host's 30 s RPC limit (PAR-21941):
-     * the reset runs detached (the host would refuse its calls once the action returns),
-     * the caller waits at most `waitMs`. `pending: true` means it is still running and
-     * will finish behind the caller; a failure is logged.
+     * `force` for an action that must answer inside the host's 30 s RPC limit (PAR-21941).
+     * The skills reset in parallel, inside the calling invocation: detached work loses the
+     * company context, and the host then refuses companies without saved settings. The
+     * caller waits at most `waitMs`; on a timeout it gets the results so far and
+     * `pending: true` (the unfinished resets are not cancelled).
      */
     async forceWithin(companyId: string, waitMs = SKILL_FORCE_WAIT_MS): Promise<{ results: SkillSyncResult[]; pending: boolean }> {
       void rememberCompany(ctx, companyId);
       done.delete(companyId);
-      const run = Promise.resolve(runDetached(() => syncManagedSkills(ctx, companyId, skills, { force: true })));
+      const finished: SkillSyncResult[] = [];
+      const run = syncManagedSkills(ctx, companyId, skills, { force: true, parallel: true, onResult: (r) => finished.push(r) });
       done.set(companyId, run);
       run.then(
         (results) => {
           if (results.some((r) => r.action === "failed")) done.delete(companyId);
         },
-        (error) => {
-          done.delete(companyId);
-          ctx.logger.info("Managed skill force sync failed", { companyId, error: error instanceof Error ? error.message : String(error) });
-        },
+        () => done.delete(companyId),
       );
       let timer: ReturnType<typeof setTimeout> | undefined;
       const timeout = new Promise<null>((resolve) => {
@@ -227,7 +230,7 @@ export function createSkillSyncer(ctx: PluginContext, skills: SkillDeclarationLi
       });
       try {
         const results = await Promise.race([run, timeout]);
-        return results ? { results, pending: false } : { results: [], pending: true };
+        return results ? { results, pending: false } : { results: [...finished], pending: true };
       } finally {
         if (timer) clearTimeout(timer);
       }
