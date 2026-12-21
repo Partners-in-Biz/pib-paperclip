@@ -417,6 +417,12 @@ const manifest: PaperclipPluginManifestV1 = {
       schedule: "0 5 1 * *",
     },
     {
+      jobKey: JOBS.costReportMonth,
+      displayName: "Monthly project cost report",
+      description: "The 1st of each month, 05:00 UTC: for the month that just ended, the cost per project (agent hours, notional spend, cash AI and generations). Opens one issue for the Operator per company-month (no project, so it stays company-level); a rerun updates it. Saves the CSV to the company Drive. Does nothing for a company without an Operator.",
+      schedule: "0 5 1 * *",
+    },
+    {
       jobKey: JOBS.growthReview,
       displayName: "Weekly growth review",
       description: "Mondays 06:30 SAST: opens one growth review issue per scope owner (reconcile the ledger, one line per channel, goal proposals) and one hand-off per channel agent (performance review, at most two new experiments, pending playbook changes). Once a week per company.",

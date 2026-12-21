@@ -49,6 +49,7 @@ import { agentResearch } from "./agent-research.js";
 import { credentialsCheck } from "./credentials.js";
 import { registerCockpitEffects, resolveOpenCockpitAsks } from "./effects.js";
 import { activateGoals, businessReviews } from "./goals.js";
+import { costReportMonthReports } from "./cost-report-job.js";
 import { verificationMonthReports } from "./verification-month.js";
 import { ACTIVATE_GOALS_EFFECT } from "./goals-model.js";
 import { recheckImprovements } from "./improvements.js";
@@ -681,6 +682,9 @@ export function registerCockpit(ctx: PluginContext, env: Env = createEnv(ctx)): 
   });
   registerJob(JOBS.verificationMonth, async () => {
     ctx.logger.info("Monthly verification report", await trackJob(ctx, JOBS.verificationMonth, () => verificationMonthReports(env)));
+  });
+  registerJob(JOBS.costReportMonth, async () => {
+    ctx.logger.info("Monthly project cost report", await trackJob(ctx, JOBS.costReportMonth, () => costReportMonthReports(env)));
   });
   registerJob(JOBS.hostedUsageRollup, async () => {
     ctx.logger.info("Hosted usage roll-up", await trackJob(ctx, JOBS.hostedUsageRollup, () => hostedUsageRollup(env)));
