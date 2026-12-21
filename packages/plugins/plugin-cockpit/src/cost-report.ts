@@ -6,7 +6,8 @@
  * - runs: `heartbeat_runs` by the project of the run's issue (agent hours, runs, notional USD);
  * - cash: `finance_events` debit minus credit by project (else the issue's project), biller and currency;
  * - generations: distinct Studio `generationId` with net spend above 0 (Q17);
- * - unknown billing: `cost_events` with `billing_type = 'unknown'`.
+ * - unknown billing: `cost_events` with `billing_type = 'unknown'`;
+ * - ad spend: the Cockpit's own `client_ad_spend` copy of Paid ads' daily spend (`ad-spend.ts`), by scope (T6).
  *
  * No query selects a per-person column (`responsible_user_id`, `agent_id`, `description`): the report holds
  * company-level figures only (plan Q14). Assembly and rendering are in `cost-report-model.ts`.
@@ -14,12 +15,15 @@
 import type { PluginContext } from "@paperclipai/plugin-sdk";
 import { crmClients } from "./clients.js";
 import { readLinks } from "./client-cost.js";
+import { readAdSpend } from "./ad-spend.js";
 import {
   GENERATION_CATEGORIES,
+  adSpendDays,
   costReport,
   costReportCsv,
   costReportMarkdown,
   reportBounds,
+  type AdSpendByScope,
   type CashByBucket,
   type ClientLinks,
   type CostReport,
@@ -112,6 +116,17 @@ async function readClientLinks(env: Env, companyId: string): Promise<{ clients: 
   }
 }
 
+/** Ad spend per Paid-ads scope in the window. Null, with the reason, when it cannot be read this time. */
+async function readAdSpendFor(env: Env, companyId: string, bounds: ReportBounds): Promise<{ adSpend: AdSpendByScope[] | null; note: string | null }> {
+  try {
+    const days = adSpendDays(bounds);
+    return { adSpend: await readAdSpend(env.ctx, companyId, days.from, days.to), note: null };
+  } catch (error) {
+    env.ctx.logger.info("Cockpit cost report ad spend failed", { companyId, error: message(error) });
+    return { adSpend: null, note: message(error).slice(0, 200) };
+  }
+}
+
 export interface CostReportResult {
   report: CostReport;
   markdown: string;
@@ -123,7 +138,7 @@ export interface CostReportResult {
 export async function projectCostReport(env: Env, companyId: string, month: string): Promise<CostReportResult> {
   const started = Date.now();
   const bounds = reportBounds(month, env.now());
-  const [reads, links] = await Promise.all([readCostMonth(env.ctx, companyId, bounds), readClientLinks(env, companyId)]);
-  const report = costReport({ bounds, ...reads, clients: links.clients, clientsNote: links.note });
+  const [reads, links, ads] = await Promise.all([readCostMonth(env.ctx, companyId, bounds), readClientLinks(env, companyId), readAdSpendFor(env, companyId, bounds)]);
+  const report = costReport({ bounds, ...reads, clients: links.clients, clientsNote: links.note, adSpend: ads.adSpend, adSpendNote: ads.note });
   return { report, markdown: costReportMarkdown(report), csv: costReportCsv(report), elapsedMs: Date.now() - started };
 }
