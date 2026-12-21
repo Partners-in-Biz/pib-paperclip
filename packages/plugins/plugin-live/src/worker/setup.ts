@@ -152,7 +152,8 @@ export function setupLive(ctx: PluginContext, deps: LiveDeps = {}) {
     const link = run?.runId ? await store.runLink(run.runId) : null;
     return link && link.companyId === run.companyId ? link : null;
   }
-  const NO_LIVE = "This run has no live preview: its task's project does not have Live Build View enabled.";
+  // PAR-22033: since PAR-21544 a run links only on a task labelled `live`, so name the label first.
+  const NO_LIVE = "This run has no live preview: its task has no `live` label, or its project does not have Live Build View enabled. Add the `live` label; the preview starts with the next agent run.";
 
   guard.tool(TOOL_NAMES.note, declaration(TOOL_NAMES.note), async (params, run) => {
     const link = await runIssue(run);
