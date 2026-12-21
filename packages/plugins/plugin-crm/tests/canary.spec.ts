@@ -145,6 +145,23 @@ describe("the canary's lead form", () => {
     expect(issues[0]!.title).toBe("Lead for PiB Canary Co: Test Lead");
     await expect(handleLeadWebhook(booted.harness.ctx, delivery(body(normal.source.key), { "x-real-ip": "203.0.113.50" }))).rejects.toThrow(/permanent email/);
   });
+
+  it("with Turnstile on, the canary form takes a canary address without a token; any other address still needs the check", async () => {
+    const booted = await bootLeads({ config: { timezone: "Africa/Johannesburg", leads: { turnstileSiteKey: "0x4AAAAAAA", turnstileSecret: { type: "secret_ref", secretId: "sec-turnstile" } } } });
+    const canary = await tool<Record<string, any>>(booted.harness, "create-canary-client", {});
+    expect(canary.leadForm.turnstile).toBe(true);
+    const fetch = vi.spyOn(booted.harness.ctx.http, "fetch");
+    const consented = lead(canary.leadForm.key, { email: "yes@canary.invalid", name: "Consent Lead", consent: true, consentText: "Yes" });
+    expect(await handleLeadWebhook(booted.harness.ctx, delivery(consented, { "x-real-ip": "203.0.113.70" }))).toMatchObject({ status: "stored", client: `company:${ACCOUNT}` });
+    const none = lead(canary.leadForm.key, { email: "no@canary.invalid", name: "No Consent Lead" });
+    expect(await handleLeadWebhook(booted.harness.ctx, delivery(none, { "x-real-ip": "203.0.113.71" }))).toMatchObject({ status: "stored" });
+    expect(fetch).not.toHaveBeenCalled();
+    await expect(handleLeadWebhook(booted.harness.ctx, delivery(lead(canary.leadForm.key, { email: "real@acme.example.org" }), { "x-real-ip": "203.0.113.72" }))).rejects.toThrow(/spam check/);
+    // A normal form never skips the check, whatever the address.
+    const normal = await makeSource(booted, { label: "Real form" });
+    await expect(handleLeadWebhook(booted.harness.ctx, delivery(lead(normal.source.key, { email: "x@canary.invalid" }), { "x-real-ip": "203.0.113.73" }))).rejects.toThrow(/spam check/);
+    expect(booted.store.client_leads.map((row: Record<string, unknown>) => row.email).sort()).toEqual(["no@canary.invalid", "yes@canary.invalid"]);
+  });
 });
 
 describe("a sequence for the canary never emails", () => {

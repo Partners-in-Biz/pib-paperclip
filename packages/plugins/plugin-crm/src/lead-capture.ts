@@ -29,6 +29,7 @@
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { PLUGIN_RPC_ERROR_CODES, type PluginContext, type PluginWebhookInput } from "@paperclipai/plugin-sdk";
 import { configSaved, HANDOFF_EVENTS, isModuleEnabled, pluginEvent, PIB_PLUGINS, pluginUiBase, readConfig, SecretResolver, type ClientRef } from "@partnersinbiz/pib-plugin-kit";
+import { isCanaryEmail } from "./canary-flag.js";
 import { recordConsent } from "./consent.js";
 import { asRecord, getAccount, getContact } from "./db.js";
 import { CrmError, type Viewer } from "./domain.js";
@@ -396,7 +397,10 @@ export async function handleLeadWebhook(ctx: PluginContext, input: PluginWebhook
 
     const settings = await leadsConfig(ctx, source.companyId);
     let unverified = false;
-    if (!signed && source.turnstileSiteKey) {
+    // The canary's form skips Turnstile for a canary address only (PAR-21847): its journey sends a test enquiry with curl,
+    // which never has a token. Any other address on that form still needs the check; rate limits apply either way.
+    const canaryTest = source.canary && isCanaryEmail(cleanText(body.email, 300).toLowerCase());
+    if (!signed && source.turnstileSiteKey && !canaryTest) {
       const verdict = await verifyTurnstile(ctx, source.companyId, cleanText(body.turnstileToken, 4_000) || null, ip);
       if (verdict === "failed") throw new LeadRejected("Please complete the spam check and send again.", "bot_check");
       if (verdict === "misconfigured") throw new LeadRejected("This form is temporarily unavailable", "bot_check");
