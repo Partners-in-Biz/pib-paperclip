@@ -82,6 +82,7 @@ import {
   resolveHermesAgentSkillsDir,
 } from "./skills.js";
 import { guardEnvStrings, prepareQuery } from "./query-file.js";
+import { interruptGatewayTurn } from "./gateway-interrupt.js";
 import {
   parseSessionId,
   readPendingAdmissions,
@@ -1284,6 +1285,29 @@ async function executeHermes(
   parsed = stoppedTurn ? await parseAttempt({ ...result, stderr: parseStderr }) : (parsed ?? (await parseAttempt(result)));
   if (stoppedTurn?.reply) parsed.response = stoppedTurn.reply;
   if (stoppedTurn?.error && stoppedTurn.exitCode !== 0 && !parsed.errorMessage) parsed.errorMessage = stoppedTurn.error;
+
+  // PAR-21851: killing `hermes chat -Q` (timeout, no-progress watchdog, cancel)
+  // only detaches the client; its turn keeps running in the gateway. Stop it
+  // with the gateway's session.interrupt. Best effort, never fails the run.
+  if (!stoppedTurn && (result.timedOut || noProgress !== null || result.signal !== null || ctx.signal?.aborted)) {
+    await interruptGatewayTurn({
+      hermesCmd,
+      sessionId: checkpointedSessionId ?? parsed.sessionId ?? sessionId,
+      hermesHome: remote ? hermesStoreEnv.HERMES_HOME : (env.HERMES_HOME ?? hermesStoreEnv.HERMES_HOME),
+      run: remote
+        ? (command, args, options) => remote.run(command, args, options)
+        : (command, args, options) =>
+            runChildProcess(`${ctx.runId}:hermes-interrupt`, command, args, {
+              cwd,
+              env,
+              stdin: options.stdin,
+              timeoutSec: options.timeoutSec,
+              graceSec: 5,
+              onLog: async () => undefined,
+            }),
+      onLog: (line) => ctx.onLog("stdout", line),
+    });
+  }
   const lastMetered = meteredBox.last;
   if (lastMetered?.usage) {
     await ctx.onLog(

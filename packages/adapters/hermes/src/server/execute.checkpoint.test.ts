@@ -75,7 +75,8 @@ describe("hermes early session checkpoint", () => {
 
     const ctx = makeCtx();
     const result = await execute(ctx as never);
-    const args = vi.mocked(serverUtils.runChildProcess).mock.calls.at(-1)?.[2] as string[];
+    // The last call is the gateway interrupt of the killed run (PAR-21851).
+    const args = vi.mocked(serverUtils.runChildProcess).mock.calls.filter((call) => (call[2] as string[])[0] === "chat").at(-1)?.[2] as string[];
     expect(args).toContain("--format");
     expect(args).toContain("stream-json");
     expect(ctx.onSessionCheckpoint).toHaveBeenCalledWith({
