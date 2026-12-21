@@ -69,7 +69,7 @@ export const PROSPECTING_TOOLS: PluginToolDeclaration[] = [
       icpId,
       adapter: { type: "string", enum: ["csv", "agent", "mock", "native:companies-house", "native:sec-edgar"], description: "csv, agent, mock, native:companies-house or native:sec-edgar (US filers; queued: a job runs it; read it back with get-source-run)." },
       terms: { type: "array", items: { type: "string" }, maxItems: 5, description: "For native:companies-house and native:sec-edgar: company name words to search, each its own search (default: the ICP keywords)." },
-      sicCodes: { type: "array", items: { type: "string" }, maxItems: 20, description: "For native:companies-house (4 or 5 digits) and native:sec-edgar (4 digits): SIC codes the companies must have." },
+      sicCodes: { type: "array", items: { type: "string" }, maxItems: 20, description: "For native:companies-house (4 or 5 digits) and native:sec-edgar (4 digits): SIC codes the companies must have. For native:sec-edgar, limit counts companies examined, so a SIC filter can store fewer." },
       limit: { type: "integer", description: `Rows to ask for, 1 to ${MAX_RUN_ROWS}.` },
       csv: str("For adapter csv: the CSV text. Header columns: email, name, title, org, domain, size, industry, country, entity_type, email_status, url."),
       candidates: candidateList,
