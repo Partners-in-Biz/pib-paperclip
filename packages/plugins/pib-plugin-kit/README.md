@@ -92,6 +92,7 @@ ctx.tools.register(tool.name, tool, async (params, run) => {
 ```
 
 * `soon(companyId, waitMs?)` starts or joins the company's sync, waits at most `SKILL_SYNC_WAIT_MS` (2 s) and lets it finish behind the caller. After a failed sync it does not start another for that company for `SKILL_SYNC_RETRY_MS` (5 minutes). Use it in every tool call, page action, page load and API route.
+* `forceWithin(companyId, waitMs = 20 s)` (0.55.0, PAR-21941) is `force` for an action that must answer inside the host's 30 s RPC limit: the reset runs detached, the caller waits at most `waitMs` and gets `{ results, pending }`; `pending: true` means it still runs behind the call (a later failure is logged only).
 * `ensure`, `force` and `check` are unchanged and still wait: a new company's bootstrap, team wiring (`force`), the sweep and the health check (`check`).
 * A plugin with two syncers puts one guard over both: `createSkillSyncGuard(async (id) => [...(await a.ensure(id)), ...(await b.ensure(id))], { logger: ctx.logger })` (SEO and Social do).
 * `contract/skill-sync-wait-contract.spec.ts` fails when a plugin adds a waiting `ensure` that is not listed there with its reason.

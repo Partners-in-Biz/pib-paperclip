@@ -2657,8 +2657,9 @@ async function resyncAction(ctx: PluginContext, context: PluginPerformActionCont
 
 async function syncSkillsAction(ctx: PluginContext, context: PluginPerformActionContext) {
   const viewer = await actionViewer(ctx, context);
-  const results = skillSync ? await skillSync.force(viewer.companyId) : [];
-  return { ok: results.every((result) => result.action !== "failed"), results };
+  // The reset of every skill can outlast the host's 30 s RPC limit: wait for 20 s, then answer `pending` while it finishes (PAR-21941).
+  const { results, pending } = skillSync ? await skillSync.forceWithin(viewer.companyId) : { results: [], pending: false };
+  return { ok: results.every((result) => result.action !== "failed"), pending, results };
 }
 
 async function settingsStatusAction(ctx: PluginContext, context: PluginPerformActionContext) {

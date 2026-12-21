@@ -25,7 +25,7 @@ export async function isParCompany(ctx: PluginContext, companyId: string): Promi
 }
 
 /**
- * `createSkillSyncer` for skills only PAR may read. `ensure`, `soon`, `force` and
+ * `createSkillSyncer` for skills only PAR may read. `ensure`, `soon`, `force`, `forceWithin` and
  * `check` (so also the sweep, `syncAllCompanies`) return [] and touch nothing for
  * any other company, and for a company whose lookup failed. Pass `isEnabled` to
  * `syncAllCompanies` so the sweep records those companies as skipped.
@@ -45,6 +45,10 @@ export function createPibOnlySkillSyncer(ctx: PluginContext, skills: SkillDeclar
     /** For tool calls and page loads: the own-company lookup counts toward the wait too (kit `createSkillSyncGuard`). */
     soon: createSkillSyncGuard(ensure, { logger: ctx.logger }),
     force: gated((id) => inner.force(id)),
+    /** `force` that answers inside the host's RPC limit (see `createSkillSyncer.forceWithin`); another company gets nothing. */
+    async forceWithin(companyId: string, waitMs?: number): Promise<{ results: SkillSyncResult[]; pending: boolean }> {
+      return (await isParCompany(ctx, companyId)) ? inner.forceWithin(companyId, waitMs) : { results: [], pending: false };
+    },
     check: gated((id) => inner.check(id)),
   };
 }
