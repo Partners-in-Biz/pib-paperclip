@@ -63,6 +63,8 @@ async function fakeHermes(turn: string) {
   await fsp.writeFile(
     bin,
     `#!/usr/bin/env bash
+# The gateway interrupt after a killed run (PAR-21851).
+if [ "$1" = "--run-module" ]; then echo 'PCINTERRUPT:{"status": "interrupted"}'; exit 0; fi
 resume=""
 while [ $# -gt 0 ]; do
   if [ "$1" = "--resume" ]; then resume="$2"; fi
