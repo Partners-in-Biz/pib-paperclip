@@ -29,6 +29,15 @@ export const REFUSABLE_ACTIONS: ReadonlySet<string> = new Set([
   "social.mark-posted",
   "social.mark-destination-posted",
   "social.skip-destination",
+  // Account buttons: "it has published posts", "disconnect it first", "reconnect it".
+  "social.oauth-start",
+  "social.oauth-confirm",
+  "social.connect-bluesky",
+  "social.add-manual-account",
+  "social.update-account",
+  "social.refresh-account",
+  "social.disconnect-account",
+  "social.delete-account",
 ]);
 
 export function refusalAsResult(handler: Handler): Handler {

@@ -43,6 +43,13 @@ export function SetupBanners({ snapshot }: { snapshot: Snapshot }) {
   );
 }
 
+export function tokenLine(account: Pick<Account, "tokenExpiresAt" | "autoRenews">, timezone: Parameters<typeof fmtDate>[1]): string {
+  if (!account.tokenExpiresAt) return "Token does not expire";
+  // With the time: an X token lasts two hours, so a bare date never seems to change.
+  const until = fmtDate(account.tokenExpiresAt, timezone);
+  return account.autoRenews ? `Renews automatically · current token until ${until}` : `Token expires ${until}`;
+}
+
 export async function startConnect(
   run: RunAction,
   companyId: string,
@@ -368,6 +375,9 @@ export function AccountsTab({ snapshot, companyId, run }: {
 
   // The snapshot holds this scope's accounts only.
   const accounts = snapshot.accounts;
+  const [showHidden, setShowHidden] = useState(false);
+  const hiddenCount = accounts.filter((a) => a.hidden).length;
+  const listed = accounts.filter((a) => showHidden || !a.hidden);
   const connectedCount = (platform: string) => accounts.filter((a) => a.platform === platform && a.connected).length;
 
   async function connect(platform: SocialPlatform, extra: Record<string, unknown> = {}) {
@@ -496,7 +506,7 @@ export function AccountsTab({ snapshot, companyId, run }: {
         />
       ) : (
         <div style={{ display: "grid", gap: 8 }}>
-          {accounts.map((account) => {
+          {listed.map((account) => {
             const canRefresh = account.connected && !account.manual && !["bluesky", "mastodon", "dribbble"].includes(account.platform);
             return (
               <Card key={account.id} style={{ gap: 8, borderLeft: `3px solid ${tone(toneOf(ACCOUNT_TONE, account.status)).solid}` }}>
@@ -516,7 +526,7 @@ export function AccountsTab({ snapshot, companyId, run }: {
                       <Muted>
                         {account.manual
                           ? "Manual: a person posts by hand from the post page"
-                          : `Token ${account.tokenExpiresAt ? `expires ${fmtDate(account.tokenExpiresAt, snapshot.config.timezone, false)}` : "does not expire"}`}
+                          : tokenLine(account, snapshot.config.timezone)}
                       </Muted>
                     </div>
                   </Row>
@@ -541,6 +551,14 @@ export function AccountsTab({ snapshot, companyId, run }: {
                       {account.manual ? "Switch off" : "Disconnect"}
                     </SmallButton>
                   ) : (
+                    <>
+                    <SmallButton
+                      onClick={() => {
+                        run("social.update-account", { accountId: account.id, hidden: !account.hidden }, account.hidden ? "Account shown again" : "Account hidden").catch(ignore);
+                      }}
+                    >
+                      {account.hidden ? "Unhide" : "Hide"}
+                    </SmallButton>
                     <SmallButton
                       onClick={() => {
                         if (window.confirm(`Delete ${account.displayName}? It is removed from Social with its inbox items and post results; posts stay but no longer list it. This cannot be undone.`)) {
@@ -550,11 +568,19 @@ export function AccountsTab({ snapshot, companyId, run }: {
                     >
                       Delete
                     </SmallButton>
+                    </>
                   )}
                 </Row>
               </Card>
             );
           })}
+          {hiddenCount ? (
+            <Row>
+              <SmallButton onClick={() => setShowHidden(!showHidden)}>
+                {showHidden ? "Leave hidden accounts out" : `Show ${hiddenCount} hidden account${hiddenCount === 1 ? "" : "s"}`}
+              </SmallButton>
+            </Row>
+          ) : null}
         </div>
       )}
 

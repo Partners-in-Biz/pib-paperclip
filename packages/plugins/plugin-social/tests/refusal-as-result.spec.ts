@@ -29,7 +29,7 @@ describe("refusalAsResult", () => {
   });
 
   it("covers the approval buttons and leaves page loads alone", () => {
-    for (const key of ["social.approve", "social.review", "social.back-to-draft", "social.schedule"]) expect(REFUSABLE_ACTIONS.has(key)).toBe(true);
+    for (const key of ["social.approve", "social.review", "social.back-to-draft", "social.schedule", "social.delete-account", "social.refresh-account"]) expect(REFUSABLE_ACTIONS.has(key)).toBe(true);
     expect(REFUSABLE_ACTIONS.has("social.load")).toBe(false);
     expect(REFUSABLE_ACTIONS.has("social.get-post")).toBe(false);
   });

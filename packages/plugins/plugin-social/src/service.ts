@@ -1267,6 +1267,10 @@ export async function updateAccountRecord(ctx: PluginContext, viewer: Viewer, pa
     if (account.platform !== "pinterest") throw new SocialError("Only Pinterest accounts have a board");
     meta.boardId = optionalString(params, "boardId") ?? null;
   }
+  if (params.hidden !== undefined) {
+    if (params.hidden === true && account.status !== "disabled") throw new SocialError(`Disconnect ${account.display_name} first, then hide it`);
+    meta.hidden = params.hidden === true;
+  }
   let status: string | undefined;
   if (params.enabled === false) status = "disabled";
   if (params.enabled === true) {
@@ -1287,6 +1291,8 @@ export async function updateAccountRecord(ctx: PluginContext, viewer: Viewer, pa
 export async function disconnectAccountRecord(ctx: PluginContext, viewer: Viewer, accountId: string) {
   const userId = requireUser(viewer, "disconnect an account");
   const account = await requireAccount(ctx, viewer, accountId);
+  // A freshly disconnected account is listed again, even if it was hidden the last time.
+  if (accountMeta(account).hidden) await updateAccountSettings(ctx, viewer.companyId, account.id, { meta: { hidden: false } });
   if (isManual(account)) await disableManualAccount(ctx, viewer.companyId, account.id, `Switched off by a person (${userId})`);
   else await disconnectAccount(ctx, viewer.companyId, account.id, `Disconnected by a person (${userId})`);
   return { accountId: account.id, status: "disabled" };
