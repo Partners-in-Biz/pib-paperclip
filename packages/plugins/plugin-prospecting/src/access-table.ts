@@ -24,6 +24,8 @@ export const PROSPECTING_ACCESS_TABLE: AccessTable = Object.freeze({
   // Source runs (W1-16): they write candidates into the pool, so edit.
   "tool:run-source": leads("edit"),
   "tool:add-candidates": leads("edit"),
+  // A queued native run read back (W2-08): read only.
+  "tool:get-source-run": leads("view"),
   // The filter chain (W1-18): it moves candidates between new and excluded, so edit.
   "tool:filter-candidates": leads("edit"),
   // The scorer (W1-19): it moves new candidates to scored, so edit. It never accepts one.

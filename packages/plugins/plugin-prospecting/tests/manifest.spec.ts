@@ -14,7 +14,7 @@ async function hostManifestSchema(): Promise<SafeParse> {
   return ((await import(/* @vite-ignore */ url)) as { pluginManifestV1Schema: SafeParse }).pluginManifestV1Schema;
 }
 
-describe("Prospecting manifest 0.15.0", () => {
+describe("Prospecting manifest 0.16.0", () => {
   it("passes the host manifest validator", async () => {
     const result = (await hostManifestSchema()).safeParse(manifest);
     expect(result.success ? [] : result.error.issues.map((i) => `${i.path.join(".")}: ${i.message}`)).toEqual([]);
@@ -23,13 +23,23 @@ describe("Prospecting manifest 0.15.0", () => {
   it("is the kit's PIB_PLUGINS.prospecting, a guarded plugin, at one version everywhere", () => {
     expect(PLUGIN_ID).toBe(PIB_PLUGINS.prospecting);
     expect(isGuardedPlugin(PLUGIN_ID)).toBe(true);
-    expect([manifest.version, PLUGIN_VERSION, pkg.version]).toEqual(["0.15.0", "0.15.0", "0.15.0"]);
+    expect([manifest.version, PLUGIN_VERSION, pkg.version]).toEqual(["0.16.0", "0.16.0", "0.16.0"]);
   });
 
   it("declares exactly the wave 1 capabilities: outbound HTTP and secrets only for the scorer; no webhooks, routes, mail or CRM writes", () => {
     expect([...manifest.capabilities].sort()).toEqual([...CAPABILITIES].sort());
     expect(manifest.capabilities).toEqual(expect.arrayContaining(["events.subscribe", "jobs.schedule", "skills.managed", "http.outbound", "secrets.read-ref"]));
     for (const banned of ["webhooks.receive", "api.routes.register"]) expect(manifest.capabilities).not.toContain(banned);
+  });
+
+  it("declares the purge job and the queued native run job (W2-08), every minute", () => {
+    expect(manifest.jobs?.map((j) => [j.jobKey, j.schedule])).toEqual([["purge-candidates", "20 2 * * *"], ["run-native-sources", "* * * * *"]]);
+  });
+
+  it("the Companies House key is a secret-ref field only (W2-08)", () => {
+    const props = (manifest.instanceConfigSchema as { properties: Record<string, { properties?: Record<string, { format?: string; type?: string }> }> }).properties;
+    expect(props.companiesHouse?.properties?.apiKey).toMatchObject({ format: "secret-ref" });
+    expect(props.companiesHouse?.properties?.apiKey?.type).toBeUndefined();
   });
 
   it("every migration statement passes the host's migration guard and stays in the namespace", () => {

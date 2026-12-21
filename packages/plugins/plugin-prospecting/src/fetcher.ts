@@ -115,6 +115,11 @@ export interface FetchPageInput {
   /** The queued run: marked `refused` when the gate is off. */
   runId?: string;
   accept?: string;
+  /**
+   * An `Authorization` header for an API source (W2-08, Companies House). Live only: never sent in `fixtures`, never to
+   * robots.txt, and only to a hop on the first URL's own host (a redirect to another host goes without it). Never logged.
+   */
+  authorization?: string;
 }
 
 export interface FetchDeps {
@@ -141,7 +146,7 @@ interface WireResponse {
   headers: Headers;
   text(): Promise<string>;
 }
-type Transport = (url: string, accept: string) => Promise<WireResponse>;
+type Transport = (url: string, accept: string, authorization?: string) => Promise<WireResponse>;
 
 const message = (error: unknown) => (error instanceof Error ? error.message : String(error)).slice(0, 300);
 const sleepFor = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
@@ -230,14 +235,14 @@ class PoliteFetcher {
     private readonly deps: FetchDeps,
   ) {}
 
-  private transport: Transport = async (url, accept) => {
+  private transport: Transport = async (url, accept, authorization) => {
     if (this.mode === "fixtures") {
       const fixture = (this.deps.fixtures ?? NATIVE_FIXTURES).get(url);
       if (!fixture) throw new FetchRefusedError("no_fixture", url, "nativeDiscovery is fixtures and there is no recorded fixture for this URL. Nothing was fetched.");
       return { status: fixture.status, headers: new Headers(fixture.headers ?? {}), text: async () => fixture.body };
     }
     try {
-      return await this.ctx.http.fetch(url, { method: "GET", headers: { "user-agent": USER_AGENT, accept } });
+      return await this.ctx.http.fetch(url, { method: "GET", headers: { "user-agent": USER_AGENT, accept, ...(authorization ? { authorization } : {}) } });
     } catch (error) {
       throw new FetchRefusedError("host_refused", url, `The host refused or failed the request: ${message(error)}`);
     }
@@ -315,6 +320,7 @@ class PoliteFetcher {
     const accept = this.input.accept ?? "text/html, application/json;q=0.9, */*;q=0.5";
     const hops: string[] = [];
     let url = checkTarget(this.input.url);
+    const authHost = url.hostname;
     for (let hop = 0; ; hop += 1) {
       const policyInterval = await this.checkPoliciesFor(url);
       const robots = await this.robotsFile(new URL(url.origin), policyInterval);
@@ -322,7 +328,7 @@ class PoliteFetcher {
       if (!decision.allowed) throw new FetchRefusedError("robots", url.href, decision.reason);
       await this.slot(url.hostname, Math.max(policyInterval, robots.crawlDelayMs ?? 0));
       hops.push(url.href);
-      const res = await this.transport(url.href, accept);
+      const res = await this.transport(url.href, accept, url.hostname === authHost ? this.input.authorization : undefined);
       const location = res.headers.get("location");
       if (REDIRECTS.has(res.status) && location) {
         if (hop >= MAX_REDIRECTS) throw new FetchRefusedError("too_many_redirects", url.href, `More than ${MAX_REDIRECTS} redirects: refused.`);
