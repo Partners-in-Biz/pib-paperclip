@@ -1,5 +1,13 @@
 # Prospecting changelog
 
+## 0.19.0 (W2-16, PAR-21563: STOP-FIRST, migration 005, pilot spend counter, manual ledger, owner-only cap)
+
+- Migration `005_prospecting.sql` (004 was taken by W2-06): `spend_caps` (one counter per company, cap key `pilot`, `open_ids`), `spend_ledger` (kind `call` or `manual`, gross ZAR cents, USD amount with rate and date, a CHECK keeps a settled amount at or below the reserve), `source_runs.cost_cents` and `cap_cents`, `adapter_settings` (vendor slot, off). Additive: the 0.18.0 inserts run unchanged (`tests/spend.pg.spec.ts`). Rollback: reinstall 0.18.0 and leave the schema; 0.18.0 reads none of it.
+- `src/spend.ts`: reserve is two statements in this order, (a) INSERT the `reserved` row, (b) `UPDATE spend_caps ... WHERE spent_cents + $r <= cap_cents`; accepted on `rowCount = 1`, else the row is marked `refused`. No counter row reads as cap 0, so every paid call is refused until the owner sets one. A run cap (`source_runs.cap_cents`) is read first; a failed read throws and nothing is reserved. Settle is clipped to the reserve. Release gives a reservation back.
+- Job `sweep-spend-reservations` (every 5 minutes): releases `reserved` rows older than 15 minutes; the counter gives back only the ids it holds in `open_ids`, so a process killed between (a) and (b) never lowers it. It also brings the counter in line after a settle or release that died between its two statements. Every crash window over-counts.
+- Page action `prospecting.set-spend-cap` (`{capCents}`, 0 to R100,000): the company owner only; the role read fails closed; agents (key or run JWT) are refused. Page action `prospecting.record-spend`: a signed-in person records a purchase already paid (a CIPC extract); it counts on the counter at once, also above the cap. Monthly caps are cut (PAR-21470 17.12 item 15).
+- No paid call site exists yet (W2-18 vendor slot and W2-13 use `reserveSpend`). The cap stays 0 until PAR-21502 (H-N1) records Peet's answer.
+
 ## 0.18.0 (W2-10, PAR-21562: attach-org-domain and the company-site connector)
 
 - Tool `attach-org-domain` (`prospecting.leads` edit; an agent or a person): `{orgProspectId, domain, url}`. The URL the domain was found at is required. The source policy is read first and fails closed: a domain or URL host on a listed source that is refused, unknown, unchecked or stale is refused, a domain that is itself a listed source's host is refused, and `native:site` must be allowed. It stores the domain with its URL and the actor on the `org_prospects` row (one domain per row) and queues one `native:site` run (the same run again returns it). Nothing is fetched in the call.

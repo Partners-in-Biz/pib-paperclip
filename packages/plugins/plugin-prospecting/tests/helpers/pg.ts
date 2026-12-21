@@ -68,7 +68,7 @@ export interface PgHarness {
   openWorker: () => Promise<{ ctx: PluginContext; close: () => Promise<void> }>;
 }
 
-const TABLES = ["candidates", "org_prospects", "source_runs", "icps", "tombstones", "crm_contacts", "crm_companies", "suppressed_addresses", "suppressed_domains", "source_policy_audit", "fetch_hosts", "company_settings"];
+const TABLES = ["spend_ledger", "spend_caps", "adapter_settings", "candidates", "org_prospects", "source_runs", "icps", "tombstones", "crm_contacts", "crm_companies", "suppressed_addresses", "suppressed_domains", "source_policy_audit", "fetch_hosts", "company_settings"];
 
 export async function startPg(): Promise<PgHarness> {
   const { default: EmbeddedPostgres } = (await import(EMBEDDED)) as { default: new (opts: Record<string, unknown>) => { initialise: () => Promise<void>; start: () => Promise<void>; stop: () => Promise<void>; getPgClient: () => PgClient } };

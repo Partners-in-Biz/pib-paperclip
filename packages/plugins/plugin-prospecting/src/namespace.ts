@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 
 export const PLUGIN_ID = "partnersinbiz.prospecting";
-export const PLUGIN_VERSION = "0.18.0";
+export const PLUGIN_VERSION = "0.19.0";
 export const NAMESPACE_SLUG = "prospecting";
 
 export function pluginNamespace(pluginId = PLUGIN_ID, slug = NAMESPACE_SLUG): string {

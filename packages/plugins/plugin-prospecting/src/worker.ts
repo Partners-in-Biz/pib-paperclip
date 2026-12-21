@@ -22,6 +22,7 @@ import { PolicyWriteError, setSourcePolicy } from "./policy.js";
 import { prepareRollback, RollbackError, ROLLBACK_PERSON_ONLY } from "./rollback.js";
 import { NOTICE_WINDOW_PERSON_ONLY, NoticeWindowError, setNoticeWindow } from "./notice-window.js";
 import { NATIVE_DISCOVERY_PERSON_ONLY, NativeDiscoveryError, setNativeDiscovery } from "./native-discovery.js";
+import { recordManualSpend, setSpendCap, SPEND_CAP_OWNER_ONLY, SPEND_RECORD_PERSON_ONLY, SPEND_SWEEP_JOB_KEY, SpendError, sweepSpend } from "./spend.js";
 
 function requiredCompany(context: PluginPerformActionContext): string {
   const companyId = context.companyId;
@@ -35,6 +36,23 @@ export const SOURCE_POLICY_PERSON_ONLY = "Only a signed-in person can change a s
 function signedInUserId(context: PluginPerformActionContext): string | null {
   const actor = context.actor;
   return actor && actor.type === "user" && !actor.agentId && typeof actor.userId === "string" && actor.userId.trim() ? actor.userId.trim() : null;
+}
+
+/**
+ * Null when the caller is a signed-in owner of the company; else why not. The role read fails closed: an error refuses.
+ * Owner only (17.4): the pilot cap is money, which Peet may raise and an agent never.
+ */
+export async function spendCapRefusal(ctx: PluginContext, context: PluginPerformActionContext): Promise<string | null> {
+  const userId = signedInUserId(context);
+  const companyId = context.companyId;
+  if (!userId || !companyId) return SPEND_CAP_OWNER_ONLY;
+  try {
+    const members = await ctx.access.members.list({ companyId });
+    const role = members.find((m) => m.principalType === "user" && m.principalId === userId && m.status === "active")?.membershipRole;
+    return role === "owner" ? null : SPEND_CAP_OWNER_ONLY;
+  } catch {
+    return "Your role could not be read, so the spend cap was not changed.";
+  }
 }
 
 export interface ProspectingStatus {
@@ -88,6 +106,11 @@ const plugin = definePlugin({
     ctx.jobs.register(NATIVE_RUN_JOB_KEY, async (job) => {
       const result = await trackJob(ctx, NATIVE_RUN_JOB_KEY, () => runNativeTick(ctx));
       if (result.claimed) ctx.logger.info("Prospecting native runs tick", { ...result, trigger: job.trigger });
+    });
+    // Spend reservations older than 15 minutes (W2-16): released; the counter gives back only what it counted.
+    ctx.jobs.register(SPEND_SWEEP_JOB_KEY, async (job) => {
+      const result = await trackJob(ctx, SPEND_SWEEP_JOB_KEY, () => sweepSpend(ctx));
+      if (result.swept || result.counted) ctx.logger.info("Prospecting spend sweep", { ...result, trigger: job.trigger });
     });
     for (const tool of PROSPECTING_TOOLS) {
       guard.tool(tool.name, tool, async (params, run) => {
@@ -151,6 +174,30 @@ const plugin = definePlugin({
         return { ok: true, ...(await setNoticeWindow(ctx, requiredCompany(context), `user:${userId}`, params && typeof params === "object" ? (params as Record<string, unknown>) : {})) };
       } catch (error) {
         if (error instanceof NoticeWindowError) return { ok: false, error: error.message };
+        throw error;
+      }
+    });
+    // The pilot spend cap (W2-16): the company owner only; the role read fails closed. Every agent is refused.
+    guard.action("prospecting.set-spend-cap", async (params, context) => {
+      const refusal = await spendCapRefusal(ctx, context);
+      if (refusal) return { ok: false, error: refusal };
+      try {
+        const pilot = await setSpendCap(ctx, requiredCompany(context), `user:${signedInUserId(context)}`, params && typeof params === "object" ? (params as Record<string, unknown>) : {});
+        ctx.logger.info("Prospecting spend cap set", { companyId: context.companyId, capCents: pilot.capCents, setBy: pilot.setBy });
+        return { ok: true, pilot };
+      } catch (error) {
+        if (error instanceof SpendError) return { ok: false, error: error.message };
+        throw error;
+      }
+    });
+    // A purchase a person already paid (a CIPC extract, W2-16): counted on the pilot counter at once. Every agent is refused.
+    guard.action("prospecting.record-spend", async (params, context) => {
+      const userId = signedInUserId(context);
+      if (!userId) return { ok: false, error: SPEND_RECORD_PERSON_ONLY };
+      try {
+        return { ok: true, ...(await recordManualSpend(ctx, requiredCompany(context), `user:${userId}`, params && typeof params === "object" ? (params as Record<string, unknown>) : {})) };
+      } catch (error) {
+        if (error instanceof SpendError) return { ok: false, error: error.message };
         throw error;
       }
     });

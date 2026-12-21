@@ -3,6 +3,7 @@ import { jevConfigSchema, secretField } from "@partnersinbiz/pib-plugin-kit";
 import { PROSPECTING_TOOLS } from "./tools.js";
 import { SKILLS } from "./skills.js";
 import { NATIVE_RUN_JOB_KEY, NATIVE_RUN_JOB_SCHEDULE, PURGE_JOB_KEY, PURGE_JOB_SCHEDULE } from "./jobs.js";
+import { SPEND_SWEEP_JOB_KEY, SPEND_SWEEP_JOB_SCHEDULE } from "./spend.js";
 import { NAMESPACE_SLUG, PLUGIN_ID, PLUGIN_VERSION } from "./namespace.js";
 
 /**
@@ -76,6 +77,12 @@ const manifest: PaperclipPluginManifestV1 = {
       displayName: "Run queued native sources",
       description: "Every minute: works on queued native source runs (Companies House) under a lease, at most 4 minutes a tick, and stores company facts. Off unless a person set native discovery to fixtures or live.",
       schedule: NATIVE_RUN_JOB_SCHEDULE,
+    },
+    {
+      jobKey: SPEND_SWEEP_JOB_KEY,
+      displayName: "Release stale spend reservations",
+      description: "Every 5 minutes: a lead-data spend reservation older than 15 minutes is released. The pilot counter gives back only the cents it counted.",
+      schedule: SPEND_SWEEP_JOB_SCHEDULE,
     },
   ],
   database: { namespaceSlug: NAMESPACE_SLUG, migrationsDir: "migrations" },

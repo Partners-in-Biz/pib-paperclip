@@ -58,11 +58,32 @@ describe.skipIf(!available)("001_prospecting on a real database", () => {
     await pg.client.query(`INSERT INTO ${NAMESPACE}.source_runs (id, company_id, icp_id, adapter) VALUES ('r', $1, 'icp-a', 'provider:prospeo')`, [CO]);
   });
 
-  it("carries no spend: no cost columns on source_runs and no spend_ledger table (Stage 4)", async () => {
+  it("carries spend only from migration 005 (W2-16): source_runs.cost_cents and cap_cents, and the ledger, counter and vendor tables", async () => {
     const cols = (await pg.client.query(`SELECT column_name FROM information_schema.columns WHERE table_schema = $1 AND table_name = 'source_runs'`, [NAMESPACE])).rows.map((r) => (r as { column_name: string }).column_name);
-    expect(cols.filter((c) => /cost|cap/.test(c))).toEqual([]);
+    expect(cols.filter((c) => /cost|cap/.test(c)).sort()).toEqual(["cap_cents", "cost_cents"]);
     const tables = (await pg.client.query(`SELECT table_name FROM information_schema.tables WHERE table_schema = $1 ORDER BY table_name`, [NAMESPACE])).rows.map((r) => (r as { table_name: string }).table_name);
-    expect(tables).toEqual(["candidates", "company_settings", "crm_companies", "crm_contacts", "fetch_hosts", "icps", "org_prospects", "source_policies", "source_policy_audit", "source_runs", "suppressed_addresses", "suppressed_domains", "tombstones"]);
+    expect(tables).toEqual(["adapter_settings", "candidates", "company_settings", "crm_companies", "crm_contacts", "fetch_hosts", "icps", "org_prospects", "source_policies", "source_policy_audit", "source_runs", "spend_caps", "spend_ledger", "suppressed_addresses", "suppressed_domains", "tombstones"]);
+  });
+
+  it("005 checks: a settled amount above the reserve, a USD row with no rate, a bad status and an enabled vendor key that is not provider:* are refused", async () => {
+    const row = (over: Record<string, unknown>) => {
+      const r = { id: "l1", status: "reserved", reserved: 100, settled: null as number | null, currency: "ZAR", rate: null as string | null, date: null as string | null, ...over };
+      return pg.client.query(
+        `INSERT INTO ${NAMESPACE}.spend_ledger (id, company_id, kind, source_key, reserved_cents, settled_cents, status, price_currency, price_minor, fx_rate, fx_date, actor) VALUES ($1, $2, 'call', 'native:cipc', $3, $4, $5, $6, 100, $7, $8, 'user:u')`,
+        [r.id, CO, r.reserved, r.settled, r.status, r.currency, r.rate, r.date],
+      );
+    };
+    await expect(row({ status: "settled", settled: 101 })).rejects.toThrow(/spend_ledger_settle/);
+    await expect(row({ status: "settled" })).rejects.toThrow(/spend_ledger_settle/);
+    await expect(row({ settled: 50 })).rejects.toThrow(/spend_ledger_settle/);
+    await expect(row({ currency: "USD" })).rejects.toThrow(/spend_ledger_currency/);
+    await expect(row({ status: "pending" })).rejects.toThrow(/spend_ledger_status/);
+    await row({ status: "settled", settled: 100 });
+    await row({ id: "l2", currency: "USD", rate: "18.5", date: "2026-12-21" });
+    await expect(pg.client.query(`INSERT INTO ${NAMESPACE}.spend_caps (company_id, cap_key, cap_cents) VALUES ($1, 'monthly', 1)`, [CO])).rejects.toThrow(/spend_caps_key/);
+    await expect(pg.client.query(`INSERT INTO ${NAMESPACE}.adapter_settings (company_id, adapter_key, set_by) VALUES ($1, 'apollo', 'user:u')`, [CO])).rejects.toThrow(/adapter_settings_key/);
+    const vendor = await pg.client.query(`INSERT INTO ${NAMESPACE}.adapter_settings (company_id, adapter_key, set_by) VALUES ($1, 'provider:prospeo', 'user:u') RETURNING enabled, cap_cents`, [CO]);
+    expect(vendor.rows).toEqual([{ enabled: false, cap_cents: 0 }]);
   });
 
   it("keeps the CRM projection with the outreach facts", async () => {
