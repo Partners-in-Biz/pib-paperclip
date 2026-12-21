@@ -484,6 +484,19 @@ interface ExecuteGatewayToolInput {
   approvedActionRequestId?: string | null;
   idempotencyKey?: string | null;
   callerHeaders?: Record<string, string | string[] | undefined>;
+  /** The caller's own authenticated agent/run, checked against a pcgt_ session. */
+  caller?: ToolGatewaySessionCaller | null;
+}
+
+/**
+ * Who presented a pcgt_ session token, as proven by the request's own auth
+ * (agent key or run JWT) or named by its X-Paperclip-Run-Id header. Any value
+ * given must match the session's agent and run.
+ */
+export interface ToolGatewaySessionCaller {
+  agentId?: string | null;
+  runId?: string | null;
+  source?: string | null;
 }
 
 interface ExecuteTestCallInput {
@@ -2208,6 +2221,41 @@ export function createToolGatewayService(
     }
   }
 
+  // PAR-21073: a pcgt_ token is a bearer credential. When the caller also
+  // authenticated as an agent or named a run, that identity must be the
+  // session's own; otherwise a token read from a shared file lets one run act
+  // as another agent.
+  async function assertSessionCallerBinding(
+    row: typeof toolGatewaySessions.$inferSelect,
+    caller: ToolGatewaySessionCaller | null | undefined,
+  ) {
+    if (!caller) return;
+    const callerAgentId = caller.agentId?.trim() || null;
+    const callerRunId = caller.runId?.trim() || null;
+    if (callerAgentId && callerAgentId !== row.agentId) {
+      await writeSessionAuthFailure(row, "session_agent_mismatch", {
+        callerAgentId,
+        callerSource: caller.source ?? null,
+      });
+      throw new ToolGatewayHttpError(
+        403,
+        "Tool gateway session belongs to another agent",
+        "session_agent_mismatch",
+      );
+    }
+    if (callerRunId && callerRunId !== row.runId) {
+      await writeSessionAuthFailure(row, "session_run_mismatch", {
+        callerRunId,
+        callerSource: caller.source ?? null,
+      });
+      throw new ToolGatewayHttpError(
+        403,
+        "Tool gateway session belongs to another run",
+        "session_run_mismatch",
+      );
+    }
+  }
+
   async function getActiveSession(
     sessionToken: string,
     namedGatewayProtocol?: {
@@ -2216,6 +2264,7 @@ export function createToolGatewayService(
       protocolMethod: McpGatewayProtocolMethod;
       callerHeaders?: Record<string, string | string[] | undefined>;
     },
+    caller?: ToolGatewaySessionCaller | null,
   ): Promise<ToolGatewaySession> {
     const token = sessionToken.trim();
     if (!token) {
@@ -2280,6 +2329,7 @@ export function createToolGatewayService(
     }
 
     await assertSessionRunIsActive(row);
+    await assertSessionCallerBinding(row, caller);
 
     const now = new Date();
     await db
@@ -9750,10 +9800,10 @@ export function createToolGatewayService(
 
     async listToolsForSession(
       sessionToken: string,
-      options: { signal?: AbortSignal } = {},
+      options: { signal?: AbortSignal; caller?: ToolGatewaySessionCaller | null } = {},
     ): Promise<ToolGatewayDescriptor[]> {
       options.signal?.throwIfAborted();
-      const session = await getActiveSession(sessionToken);
+      const session = await getActiveSession(sessionToken, undefined, options.caller);
       const tools = await listToolsForContext(session, options.signal);
       await writeAudit({
         session,
@@ -10711,7 +10761,7 @@ export function createToolGatewayService(
         gatewayPublicId: input.gatewayPublicId ?? null,
         protocolMethod: "tools/call",
         callerHeaders: input.callerHeaders,
-      });
+      }, input.caller);
       await assertGatewayTokenAction(session, "tools/call");
       let invocationId = String(randomUUID());
       const startedAt = Date.now();

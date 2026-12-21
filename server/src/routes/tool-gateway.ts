@@ -14,7 +14,7 @@ import {
   updateToolMcpGatewaySchema,
 } from "@paperclipai/shared/validators/tool-access";
 import { assertBoard, assertBoardOrAgent, assertCompanyAccess, getActorInfo } from "./authz.js";
-import { ToolGatewayHttpError, type ToolGatewayService } from "../services/tool-gateway.js";
+import { ToolGatewayHttpError, type ToolGatewayService, type ToolGatewaySessionCaller } from "../services/tool-gateway.js";
 import { forbidden, HttpError } from "../errors.js";
 import { accessService } from "../services/index.js";
 import { agentKeyRunNamingError, toolRouteCallerError } from "../services/member-restriction/rule-group-h.js";
@@ -83,6 +83,20 @@ export function mcpToolCallResult(executionResult: unknown) {
 
 function gatewayToken(req: { header(name: string): string | undefined }) {
   return req.header("x-paperclip-tool-gateway-token")?.trim() || null;
+}
+
+/**
+ * PAR-21073: the caller's own agent and run, from its authentication (agent
+ * key or run JWT) or its X-Paperclip-Run-Id header. The gateway refuses a
+ * pcgt_ token whose session belongs to a different agent or run.
+ */
+function gatewaySessionCaller(req: Request): ToolGatewaySessionCaller | null {
+  const actor = req.actor;
+  if (!actor) return null;
+  const agentId = actor.type === "agent" ? actor.agentId ?? null : null;
+  const runId = actor.runId ?? null;
+  if (!agentId && !runId) return null;
+  return { agentId, runId, source: actor.source ?? null };
 }
 
 function bearerToken(req: { header(name: string): string | undefined }) {
@@ -621,7 +635,7 @@ export function toolGatewayRoutes(db: Db, toolGateway: ToolGatewayService) {
         res.status(401).json({ error: "Tool gateway session token is required" });
         return;
       }
-      const tools = await cancellableRequest(req, res, (signal) => toolGateway.listToolsForSession(token, { signal }));
+      const tools = await cancellableRequest(req, res, (signal) => toolGateway.listToolsForSession(token, { signal, caller: gatewaySessionCaller(req) }));
       res.json(tools);
     } catch (err) {
       sendGatewayError(res, err);
@@ -657,6 +671,7 @@ export function toolGatewayRoutes(db: Db, toolGateway: ToolGatewayService) {
           typeof body.approvedActionRequestId === "string" ? body.approvedActionRequestId : null,
         idempotencyKey: typeof body.idempotencyKey === "string" ? body.idempotencyKey : null,
         callerHeaders: callerHeaders(req),
+        caller: gatewaySessionCaller(req),
       }));
       res.json(result);
     } catch (err) {
