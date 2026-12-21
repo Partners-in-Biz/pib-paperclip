@@ -141,7 +141,7 @@ Commands:
   click     Click an element
   drag      Drag one element onto another (approval-gated like click)
   upload    Put a file in a file input or file chooser (approval-gated like click); the file must be
-            a regular file under PIB_BROWSER_UPLOAD_ROOT (default /home/paperclip/qa-evidence/uploads), 20 MB at most
+            a regular file under PIB_BROWSER_UPLOAD_ROOT (default /run/pib-browser/uploads), 20 MB at most
   fill      Fill a form field
   select    Pick an option in a <select> by label, else value (approval-gated like click)
   text      Get text from an element

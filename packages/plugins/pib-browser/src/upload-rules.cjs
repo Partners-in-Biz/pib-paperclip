@@ -3,7 +3,9 @@ const nodeFs = require('node:fs');
 const path = require('node:path');
 const { EXIT } = require('./exit-codes.cjs');
 
-const DEFAULT_UPLOAD_ROOT = '/home/paperclip/qa-evidence/uploads';
+// Under the daemon's RuntimeDirectory: both the CLI user (paperclip) and the daemon user (pib-browser, ProtectHome)
+// reach it. The unit needs `install -d -o pib-browser -g paperclip -m 2770 /run/pib-browser/uploads`.
+const DEFAULT_UPLOAD_ROOT = '/run/pib-browser/uploads';
 const MAX_UPLOAD_BYTES = 20 * 1024 * 1024;
 
 // An agent's upload. Only a regular file whose real path (symlinks and `..` resolved) is inside the upload

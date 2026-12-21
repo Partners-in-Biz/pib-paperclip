@@ -115,3 +115,50 @@ test('driver: record passes recordVideo (viewport size) and close returns the we
   assert.equal(opts.recordVideo, undefined);
   assert.equal(await off.close(), undefined);
 });
+
+test('defaults: record dir and upload root are shared paths (not /home, not tmpdir); record dir is 0770', () => {
+  const { DEFAULT_RECORD_DIR, makeRecordDir } = require('../src/record.cjs');
+  const { DEFAULT_UPLOAD_ROOT } = require('../src/upload-rules.cjs');
+  for (const d of [DEFAULT_RECORD_DIR, DEFAULT_UPLOAD_ROOT]) {
+    assert.ok(!d.startsWith('/home'), d);
+    assert.ok(!d.startsWith(os.tmpdir() + path.sep) && d !== os.tmpdir(), d);
+  }
+  const base = path.join(tmp, 'rec-base');
+  const dir = makeRecordDir({ env: { PIB_BROWSER_RECORD_DIR: base } });
+  assert.equal(fs.statSync(dir).mode & 0o777, 0o770);
+  assert.equal(path.dirname(dir), base);
+});
+
+test('makeRecordDir sweeps stale pib-rec-* dirs only', () => {
+  const { makeRecordDir } = require('../src/record.cjs');
+  const base = path.join(tmp, 'sweep');
+  fs.mkdirSync(base);
+  const old = path.join(base, 'pib-rec-old');
+  const other = path.join(base, 'keep-me');
+  fs.mkdirSync(old); fs.mkdirSync(other);
+  const past = new Date(Date.now() - 2 * 86400000);
+  fs.utimesSync(old, past, past); fs.utimesSync(other, past, past);
+  makeRecordDir({ env: { PIB_BROWSER_RECORD_DIR: base } });
+  assert.equal(fs.existsSync(old), false);
+  assert.equal(fs.existsSync(other), true);
+});
+
+test('cli close: refuses a non-webm path, reports ffmpeg stderr and timeout; empty rec dir removed on success', async () => {
+  const f = path.join(tmp, 'secret.txt');
+  fs.writeFileSync(f, 'x');
+  const r = await cliClose(f, () => { throw new Error('must not run'); }, true);
+  assert.notEqual(r.code, 0);
+  assert.equal(JSON.parse(r.out).reason, 'not_a_webm');
+  assert.equal(fs.existsSync(f), true);
+  const w = path.join(tmp, 'd.webm');
+  fs.writeFileSync(w, 'x');
+  const e = await cliClose(w, () => ({ status: 1, stderr: 'a\nBad codec\n' }), true);
+  assert.match(JSON.parse(e.out).reason, /exit 1 \(Bad codec\)/);
+  const t = await cliClose(w, () => ({ error: Object.assign(new Error('t'), { code: 'ETIMEDOUT' }) }), true);
+  assert.equal(JSON.parse(t.out).reason, 'ffmpeg_failed: timeout');
+  const dir = fs.mkdtempSync(path.join(tmp, 'pib-rec-'));
+  const w2 = path.join(dir, 'v.webm');
+  fs.writeFileSync(w2, 'x');
+  await cliClose(w2, (b, a) => { fs.writeFileSync(a[a.length - 1], 'm'); return { status: 0 }; }, true);
+  assert.equal(fs.existsSync(dir), false);
+});

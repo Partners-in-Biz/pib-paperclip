@@ -259,7 +259,7 @@ function createPlaywrightBrowser({ playwright, env = {}, profileRoot, displayPoo
         }
 
         if (record) {
-          videoDir = fs.mkdtempSync(path.join(env.PIB_BROWSER_RECORD_DIR || require('os').tmpdir(), 'pib-rec-'));
+          videoDir = require('./record.cjs').makeRecordDir({ env, fs });
         }
         try {
           context = await pw.chromium.launchPersistentContext(profilePath, {
@@ -520,7 +520,10 @@ function createPlaywrightBrowser({ playwright, env = {}, profileRoot, displayPoo
             if (context) {
               const rec = videoDir && page && page.video ? page.video() : null;
               await context.close();
-              if (rec) video = await rec.path();
+              if (rec) {
+                video = await rec.path();
+                try { fs.chmodSync(video, 0o660); } catch (e) {}
+              }
               context = null;
               page = null;
             }
