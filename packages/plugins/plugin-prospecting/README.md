@@ -4,6 +4,12 @@ Lead sourcing for Campaigns: ideal customer profiles (ICPs), source runs and the
 
 It can be uninstalled alone: no other plugin reads its tables or waits on it. Campaigns will call it only from the Leads tab (W1-20), which must show an "ask the owner" state when the plugin is missing or the person has no grant (W1-02 finding).
 
+## 0.14.0 (W2-07, PAR-21558): polite fetcher and the nativeDiscovery gate (G5)
+
+- **Fetcher** `fetchPage` (`src/fetcher.ts`): the only way a native source reaches the network. Gate, then per hop (at most 3 redirects): URL (http/https, port 80/443 for its scheme, no IP literal), source policy (the run's source and the host's own source), robots.txt, per-host rate (conditional `next_allowed_at` UPDATE). Pages over 2 MB dropped. Refusals are `FetchRefusedError` codes.
+- **Gate** `nativeDiscovery` (`src/native-discovery.ts`, `company_settings`): `off` (default; no call, queued native runs refused), `fixtures` (recorded answers from `src/fixtures.ts`, no network), `live`. **Action** `prospecting.set-native-discovery` (`{mode}`; a signed-in person only).
+- **Proof:** `tests/fetcher.pg.spec.ts`, `tests/robots.spec.ts`, `tests/no-direct-fetch.spec.ts`, `server/src/__tests__/prospecting-native-discovery-real-route.test.ts`, IPv4 literal cases in `server/src/__tests__/plugin-host-fetch-blocked-address.test.ts`.
+
 ## 0.13.0 (W2-06, PAR-21557): source policy (G1, default deny)
 
 - **Gate** `assertSourceAllowed` (`src/policy.ts`): unknown, `refused` and stale (over 180 days) or unchecked terms are refused; a company row only narrows the global row; a failed read throws, so refused. Call it before every native fetch (W2-07 onwards).

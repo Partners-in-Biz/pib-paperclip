@@ -131,6 +131,25 @@ describe("plugin ctx.http.fetch refuses private and reserved addresses (PAR-1439
     expect(redirect.connectedHosts).toEqual([]);
   });
 
+  // W2-07 (PAR-21558, plan PAR-21470 17.11 V6): decimal, octal and hex IPv4 literals. WHATWG URL normalises them to
+  // dotted quads before the guard sees them; these cases prove it instead of inferring it.
+  it.each([
+    ["decimal loopback", "http://2130706433/"],
+    ["octal loopback", "http://0177.0.0.1/"],
+    ["hex loopback", "http://0x7f000001/"],
+    ["hex dotted loopback", "http://0x7f.0x0.0x0.0x1/"],
+    ["short loopback", "http://127.1/"],
+    ["octal RFC 1918", "http://012.0.0.1/"],
+    ["decimal metadata 169.254.169.254", "http://2852039166/"],
+    ["hex Tailscale 100.64.0.1", "http://0x64400001/"],
+    ["mixed octal and hex RFC 1918", "http://0300.0xa8.1.1/"],
+  ])("%s literal %s is refused before connecting", async (_label, url) => {
+    redirect.port = serverPort;
+    await expect(pluginFetch(url)).rejects.toThrow(REFUSED);
+    expect(redirect.connectedHosts).toEqual([]);
+    expect(serverHits).toBe(0);
+  });
+
   it.each(["127.0.0.1", "10.1.2.3", "172.16.0.1", "192.168.1.1", "169.254.169.254", "::1", "fe80::1", "fd00::1"])(
     "address %s the old check refused is still refused",
     async (address) => {

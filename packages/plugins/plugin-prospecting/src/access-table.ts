@@ -44,4 +44,6 @@ export const PROSPECTING_ACCESS_TABLE: AccessTable = Object.freeze({
   // Source policy (W2-06): reading is view; the write is a signed-in person only (the worker refuses every agent as well).
   "tool:list-source-policies": settings("view"),
   "prospecting.set-source-policy": settings("edit"),
+  // The nativeDiscovery gate (W2-07): a signed-in person only (the worker refuses every agent as well).
+  "prospecting.set-native-discovery": settings("edit"),
 });
