@@ -1,6 +1,6 @@
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
-import { AGENT, CO, CONFIG, ISSUE, KEY, PLAIN_ISSUE, PROFILE, RUN, USER, runCtx, startLive, startRun, userActor, type Live } from "./helpers.js";
+import { AGENT, CO, CONFIG, ISSUE, KEY, PLAIN_ISSUE, UNLABELLED_ISSUE, CAPS_ISSUE, PROFILE, RUN, USER, runCtx, startLive, startRun, userActor, type Live } from "./helpers.js";
 import { AMBER_MS, COALESCE_MS, flatText, pageDataBlock, pinCommentBody } from "../src/worker/pins.js";
 import { previewCwd, WORKSPACE_RETRY_MS } from "../src/worker/lifecycle.js";
 import { safeWorkdir } from "../src/worker/config.js";
@@ -96,6 +96,20 @@ describe("run events", () => {
     for (let i = 0; i < 12; i++) await newer.advance(40_000);
     expect(state(newer)!.preview).toMatchObject({ status: "refused", runId: "run-2" });
     expect(newer.timers).toHaveLength(0);
+  });
+
+  it("a run on a task without the live label makes no gateway call, no run link and no preview state", async () => {
+    const live = await startLive();
+    await startRun(live, "run-unlabelled", UNLABELLED_ISSUE);
+    expect(live.gateway.calls).toEqual([]);
+    expect(state(live, UNLABELLED_ISSUE)).toBeUndefined();
+    expect(live.harness.getState({ scopeKind: "run", scopeId: "run-unlabelled", namespace: "live", stateKey: "issue" })).toBeUndefined();
+  });
+
+  it("the live label matches ignoring case", async () => {
+    const live = await startLive();
+    await startRun(live, "run-caps", CAPS_ISSUE);
+    expect(live.gateway.calls.filter((c) => c.method === "POST").length).toBe(2);
   });
 
   it("ignores runs on a project without live, and refuses a profile that declares egress without calling the gateway", async () => {
