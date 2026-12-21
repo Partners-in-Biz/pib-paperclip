@@ -103,6 +103,19 @@ describe.skipIf(!LINUX)("a killed Hermes run interrupts its gateway turn (PAR-21
     expect(logsOf(ctx)).toContain("Stopped the session's turn in the Hermes gateway");
   }, 30_000);
 
+  it("a client killed by a signal (cancel): calls session.interrupt too", async () => {
+    const ctx = makeCtx(await fakeHermes(`echo '{"type":"tool_use","name":"terminal"}'; kill -TERM $$; sleep 5`), {
+      noProgressTimeoutSec: 0,
+    });
+
+    const result = await execute(ctx as never);
+
+    expect(result.timedOut).toBe(false);
+    expect(result.signal).toBe("SIGTERM");
+    expect(await exists(path.join(home, "interrupt.stdin"))).toBe(true);
+    expect(logsOf(ctx)).toContain("Stopped the session's turn in the Hermes gateway");
+  }, 30_000);
+
   it("a failed interrupt is logged and changes nothing else", async () => {
     const ctx = makeCtx(
       await fakeHermes(`while true; do sleep 1; done`, `echo "Traceback: boom" >&2; exit 1`),
