@@ -1,5 +1,15 @@
 # Prospecting changelog
 
+## 0.16.0 (W2-08, PAR-21560: queued native runs with a lease; Companies House into `org_prospects`)
+
+- `run-source` takes `adapter: native:companies-house` (with optional `terms` and `sicCodes`; default terms are the ICP keywords). It only writes the run `queued` with its query and returns: nothing is fetched in the 30 s tool call. A limit outside 1 to `MAX_RUN_ROWS`, an ICP whose markets leave out GB, or nothing to search is written `refused`. New read-only tool `get-source-run` (leads view).
+- `src/native-runs.ts` and job `run-native-sources` (every minute): claims a queued run, or a running one whose lease ran out, with one `UPDATE ... SET status = 'running', lease_until = now() + interval '5 minutes' WHERE id = $1 AND (status = 'queued' OR (status = 'running' AND lease_until < now()))`. The lease value is the holder's token on every later write, so a tick that lost its lease writes nothing. After each page the `progress` cursor is written and the lease renewed. A tick stops taking pages at 4 min (`TICK_BUDGET_MS`; the host job timeout is 5 min) and puts an unfinished run back `queued`. A run stops at `requested` (never over `MAX_RUN_ROWS`).
+- Gate: `off` refuses the company's queued native runs; `fixtures` reads recorded answers from `api.companies-house.fixture.test` and never resolves the key; a gate that cannot be read puts the run back untouched.
+- `src/adapters/native/companies-house.ts`: advanced company search, active companies. Company facts only into `org_prospects` (name, number, status, type, created on, SIC, office locality, region, postcode, country), provenance `source_kind: register` with the register page URL, kept `RETENTION_DAYS`. No person name is read. Every text is `cleanText`ed (S7). A company another run stored is a duplicate (a repeat run stores 0); a page redone after a kill counts the run's own rows once.
+- API key: plugin config `companiesHouse.apiKey`, a secret ref only (text there is refused), resolved per run in `live`, sent as HTTP Basic. `fetcher.ts` gains `authorization`: live only, https only, never to robots.txt, never across a redirect to another host or to http on the same host.
+- Retries: 429, 5xx, a network error and our own `rate_limited` put the page back for a later tick; the third such try in a row fails the run (intended: a source busy for three ticks is reported, not retried forever).
+- No migration (003 has `progress`, `lease_until` and `org_prospects`). Rollback: reinstall 0.15.0; queued native runs stay queued and are not read, `org_prospects` rows stay until `prepare-rollback` or retention.
+
 ## 0.15.0 (W2-15, PAR-21559: person-keyed rights for rows with no email, s18 notice window)
 
 - `src/notice-window.ts`: `noticeWindowDays` in `company_settings` (default and cap `RETENTION_DAYS`, 30). `run-source.ts` sets `notice_due_by` at insert for a row with no email (now plus the window); a failed read of the window stops the run before that row is stored.

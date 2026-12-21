@@ -1,6 +1,6 @@
 {
   "name": "@partnersinbiz/plugin-prospecting",
-  "version": "0.15.0",
+  "version": "0.16.0",
   "private": true,
   "type": "module",
   "description": "Lead sourcing for Campaigns: ICPs, source runs and the candidate pool, with the CRM projection and a local suppression copy. Sends nothing and buys nothing.",

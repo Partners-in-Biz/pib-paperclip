@@ -16,7 +16,8 @@ import { acceptTranche, LeadsError, listLeads, rejectLeads } from "./leads.js";
 import { registerTrancheRoute } from "./tranche.js";
 import { registerPromoteRoute } from "./promote.js";
 import { purgeCandidates } from "./retention.js";
-import { PURGE_JOB_KEY } from "./jobs.js";
+import { NATIVE_RUN_JOB_KEY, PURGE_JOB_KEY } from "./jobs.js";
+import { runNativeTick } from "./native-runs.js";
 import { PolicyWriteError, setSourcePolicy } from "./policy.js";
 import { prepareRollback, RollbackError, ROLLBACK_PERSON_ONLY } from "./rollback.js";
 import { NOTICE_WINDOW_PERSON_ONLY, NoticeWindowError, setNoticeWindow } from "./notice-window.js";
@@ -82,6 +83,11 @@ const plugin = definePlugin({
     ctx.jobs.register(PURGE_JOB_KEY, async (job) => {
       const result = await trackJob(ctx, PURGE_JOB_KEY, () => purgeCandidates(ctx));
       ctx.logger.info("Prospecting purge finished", { purged: result.purged, more: result.more, trigger: job.trigger });
+    });
+    // Queued native source runs (W2-08): claimed under a lease, 4 minutes a tick at most.
+    ctx.jobs.register(NATIVE_RUN_JOB_KEY, async (job) => {
+      const result = await trackJob(ctx, NATIVE_RUN_JOB_KEY, () => runNativeTick(ctx));
+      if (result.claimed) ctx.logger.info("Prospecting native runs tick", { ...result, trigger: job.trigger });
     });
     for (const tool of PROSPECTING_TOOLS) {
       guard.tool(tool.name, tool, async (params, run) => {

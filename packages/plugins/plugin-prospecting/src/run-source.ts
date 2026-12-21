@@ -11,6 +11,8 @@
  *   (passed, with a proposed basis) or gives it its reason. So `new` always means "passed the filter", even when the
  *   run stops half-way; the next `filter-candidates` takes the `unfiltered` rows. The scorer is W1-19. Nothing here
  *   sends, buys, or writes the CRM.
+ * - A `native:*` run (W2-08, plan PAR-21470 17.11 V5b) is only written `queued` here, with its query, and returned: a native
+ *   source is too slow for the 30 s tool call. The job in `native-runs.ts` claims it under a lease and runs it.
  */
 import { randomUUID } from "node:crypto";
 import type { PluginContext } from "@paperclipai/plugin-sdk";
@@ -23,17 +25,21 @@ import { filterCandidates, type FilterSummary } from "./filter.js";
 import { getIcp, IcpError } from "./icps.js";
 import { NAMESPACE } from "./namespace.js";
 import { noticeDueBy, NoticeWindowError, readNoticeWindowDays } from "./notice-window.js";
+import { chQuery, CompaniesHouseError, CH_SOURCE_KEY } from "./adapters/native/companies-house.js";
 
 export const MAX_RUN_ROWS = 500;
 export const RUN_ADAPTERS = ["csv", "agent", "mock"] as const;
-export type RunAdapter = (typeof RUN_ADAPTERS)[number];
+/** Our own connectors: queued, then run by the job (`native-runs.ts`). */
+export const NATIVE_RUN_ADAPTERS = [CH_SOURCE_KEY] as const;
+export type RunAdapter = (typeof RUN_ADAPTERS)[number] | (typeof NATIVE_RUN_ADAPTERS)[number];
+const ALL_ADAPTERS: readonly string[] = [...RUN_ADAPTERS, ...NATIVE_RUN_ADAPTERS];
 
 export class RunSourceError extends Error {}
 
 export interface RunSummary {
   runId: string;
   adapter: RunAdapter;
-  status: "done" | "failed" | "refused";
+  status: "queued" | "done" | "failed" | "refused";
   requested: number;
   found: number;
   skipped: Partial<Record<SkipReason, number>>;
@@ -48,7 +54,7 @@ export interface RunDeps {
   now?: () => Date;
 }
 
-function buildAdapter(adapter: RunAdapter, input: Record<string, unknown>, now: () => Date): SourceAdapter {
+function buildAdapter(adapter: (typeof RUN_ADAPTERS)[number], input: Record<string, unknown>, now: () => Date): SourceAdapter {
   if (adapter === "csv") return createCsvAdapter(input.csv, now);
   if (adapter === "agent") return createAgentAdapter(input.candidates, now);
   return createMockAdapter(now);
@@ -64,7 +70,7 @@ async function finish(ctx: PluginContext, runId: string, status: RunSummary["sta
 export async function runSource(ctx: PluginContext, companyId: string, actor: string, input: Record<string, unknown>, deps: RunDeps = {}): Promise<RunSummary> {
   const now = deps.now ?? (() => new Date());
   const adapter = input.adapter;
-  if (typeof adapter !== "string" || !(RUN_ADAPTERS as readonly string[]).includes(adapter)) throw new RunSourceError(`adapter is one of ${RUN_ADAPTERS.join(", ")}`);
+  if (typeof adapter !== "string" || !ALL_ADAPTERS.includes(adapter)) throw new RunSourceError(`adapter is one of ${ALL_ADAPTERS.join(", ")}`);
   if (typeof input.icpId !== "string" || !input.icpId) throw new RunSourceError("icpId is required");
   const icp = await getIcp(ctx, companyId, input.icpId);
   if (!icp) throw new RunSourceError("ICP not found");
@@ -73,6 +79,7 @@ export async function runSource(ctx: PluginContext, companyId: string, actor: st
   if (typeof limit !== "number" || !Number.isInteger(limit)) throw new RunSourceError("limit is required: a whole number of rows");
 
   const runId = randomUUID();
+  if (adapter === CH_SOURCE_KEY) return queueNativeRun(ctx, companyId, actor, runId, icp, adapter, limit, input);
   const query = { limit, keywords: icp.keywords, markets: icp.markets };
   const refuse = limit < 1 || limit > MAX_RUN_ROWS;
   await ctx.db.execute(
@@ -89,7 +96,7 @@ export async function runSource(ctx: PluginContext, companyId: string, actor: st
   let filter: FilterSummary | null = null;
   const stored: string[] = [];
   try {
-    const source = deps.adapter ?? buildAdapter(adapter as RunAdapter, input, now);
+    const source = deps.adapter ?? buildAdapter(adapter as (typeof RUN_ADAPTERS)[number], input, now);
     const rows = (await source.find({ icpId: icp.id, keywords: icp.keywords, markets: icp.markets }, limit)) as unknown[];
     if (!Array.isArray(rows)) throw new RunSourceError("the adapter returned no list");
     const retrievedAt = now().toISOString();
@@ -121,4 +128,54 @@ export async function runSource(ctx: PluginContext, companyId: string, actor: st
     await finish(ctx, runId, "failed", found, skipped, filter, message);
     return { ...base, status: "failed", found, skipped, filter, error: message };
   }
+}
+
+/**
+ * Writes a native run `queued` (or `refused`, with the reason) and returns. Nothing is fetched here: the gate, the source
+ * policy and the key are checked by the job, every time it runs a slice. The Companies House register is UK only, so an ICP
+ * whose markets leave out GB is refused.
+ */
+async function queueNativeRun(ctx: PluginContext, companyId: string, actor: string, runId: string, icp: { id: string; keywords: string[]; markets: string[] }, adapter: RunAdapter, limit: number, input: Record<string, unknown>): Promise<RunSummary> {
+  let refusal: string | null = null;
+  let search: { terms: string[]; sicCodes: string[] } = { terms: [], sicCodes: [] };
+  if (limit < 1 || limit > MAX_RUN_ROWS) refusal = `limit must be between 1 and ${MAX_RUN_ROWS} rows; nothing was requested`;
+  else if (icp.markets.length > 0 && !icp.markets.includes("GB")) refusal = "Companies House is the UK register and this ICP's markets leave out GB; nothing was requested";
+  else {
+    try {
+      search = chQuery(input, icp.keywords);
+    } catch (error) {
+      if (!(error instanceof CompaniesHouseError)) throw error;
+      refusal = `${error.message}; nothing was requested`;
+    }
+  }
+  const query = { limit, keywords: icp.keywords, markets: icp.markets, ...search };
+  await ctx.db.execute(
+    `INSERT INTO ${NAMESPACE}.source_runs (id, company_id, icp_id, adapter, query, status, requested, error, created_by, finished_at)
+     VALUES ($1, $2, $3, $4, $5::jsonb, $6, $7, $8, $9, $10)`,
+    [runId, companyId, icp.id, adapter, JSON.stringify(query), refusal ? "refused" : "queued", Math.max(0, limit), refusal, actor, refusal ? new Date().toISOString() : null],
+  );
+  return { runId, adapter, requested: Math.max(0, limit), status: refusal ? "refused" : "queued", found: 0, skipped: {}, filter: null, error: refusal };
+}
+
+export interface SourceRunView {
+  runId: string;
+  adapter: string;
+  status: string;
+  requested: number;
+  found: number;
+  error: string | null;
+  progress: unknown;
+  createdAt: string;
+  finishedAt: string | null;
+}
+
+/** One run of this company, or null. */
+export async function getSourceRun(ctx: PluginContext, companyId: string, runId: string): Promise<SourceRunView | null> {
+  if (!runId) return null;
+  const rows = await ctx.db.query<{ id: string; adapter: string; status: string; requested: number; found: number; error: string | null; progress: unknown; created_at: string; finished_at: string | null }>(
+    `SELECT id, adapter, status, requested, found, error, progress, created_at, finished_at FROM ${NAMESPACE}.source_runs WHERE company_id = $1 AND id = $2`,
+    [companyId, runId],
+  );
+  const r = rows[0];
+  return r ? { runId: r.id, adapter: r.adapter, status: r.status, requested: r.requested, found: r.found, error: r.error, progress: r.progress, createdAt: r.created_at, finishedAt: r.finished_at } : null;
 }

@@ -1,8 +1,8 @@
 import type { JsonSchema, PaperclipPluginManifestV1 } from "@paperclipai/plugin-sdk";
-import { jevConfigSchema } from "@partnersinbiz/pib-plugin-kit";
+import { jevConfigSchema, secretField } from "@partnersinbiz/pib-plugin-kit";
 import { PROSPECTING_TOOLS } from "./tools.js";
 import { SKILLS } from "./skills.js";
-import { PURGE_JOB_KEY, PURGE_JOB_SCHEDULE } from "./jobs.js";
+import { NATIVE_RUN_JOB_KEY, NATIVE_RUN_JOB_SCHEDULE, PURGE_JOB_KEY, PURGE_JOB_SCHEDULE } from "./jobs.js";
 import { NAMESPACE_SLUG, PLUGIN_ID, PLUGIN_VERSION } from "./namespace.js";
 
 /**
@@ -39,7 +39,16 @@ const instanceConfigSchema: JsonSchema = {
   type: "object",
   title: "Prospecting settings",
   description: "Save these once for each company that scores leads. Without a key the scorer refuses and candidates stay new.",
-  properties: { jev: jevConfigSchema() as unknown as JsonSchema },
+  properties: {
+    jev: jevConfigSchema() as unknown as JsonSchema,
+    // W2-08: the Companies House key, a secret ref only (the job refuses text here). Used only with nativeDiscovery live.
+    companiesHouse: {
+      type: "object",
+      title: "Companies House",
+      description: "Optional. The UK company register, for native:companies-house runs with native discovery set to live.",
+      properties: { apiKey: secretField("Companies House API key", "A free REST API key from developer.company-information.service.gov.uk. Stored as a Paperclip secret.") as unknown as JsonSchema },
+    },
+  },
 };
 
 const manifest: PaperclipPluginManifestV1 = {
@@ -61,6 +70,12 @@ const manifest: PaperclipPluginManifestV1 = {
       displayName: "Purge old candidates",
       description: "Daily: deletes candidates nobody promoted into the CRM within 30 days of sourcing and keeps only the sha256 hash of their email, so they are not sourced again.",
       schedule: PURGE_JOB_SCHEDULE,
+    },
+    {
+      jobKey: NATIVE_RUN_JOB_KEY,
+      displayName: "Run queued native sources",
+      description: "Every minute: works on queued native source runs (Companies House) under a lease, at most 4 minutes a tick, and stores company facts. Off unless a person set native discovery to fixtures or live.",
+      schedule: NATIVE_RUN_JOB_SCHEDULE,
     },
   ],
   database: { namespaceSlug: NAMESPACE_SLUG, migrationsDir: "migrations" },

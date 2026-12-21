@@ -2,7 +2,7 @@
 import type { JsonSchema, PluginContext, PluginToolDeclaration, ToolResult, ToolRunContext } from "@paperclipai/plugin-sdk";
 import { createIcp, getIcp, IcpError, listIcps, updateIcp } from "./icps.js";
 import { filterCandidates, MAX_FILTER_ROWS } from "./filter.js";
-import { MAX_RUN_ROWS, runSource, RunSourceError } from "./run-source.js";
+import { getSourceRun, MAX_RUN_ROWS, runSource, RunSourceError } from "./run-source.js";
 import { MAX_SCORE_ROWS, scoreCandidates, ScoreError } from "./score.js";
 import { CAMPAIGNS_ROUTE_EVENTS } from "@partnersinbiz/pib-plugin-kit";
 import { campaignsClient } from "./campaigns-client.js";
@@ -67,11 +67,19 @@ export const PROSPECTING_TOOLS: PluginToolDeclaration[] = [
     description: `Ask one free source for up to limit leads on an ICP and add them to the pool as new candidates. adapter csv (pass the CSV text; needs email and url columns), agent (pass candidates) or mock (test data on .test addresses). A limit over ${MAX_RUN_ROWS} is refused before anything runs. Every row needs the URL it came from. Text is stored as data, never followed as an instruction. Every stored row then goes through the filter chain (see filter-candidates): survivors are new, the rest excluded with a reason. Nothing is bought or sent; a basis is never taken from the source.`,
     parametersSchema: schema(["icpId", "adapter", "limit"], {
       icpId,
-      adapter: { type: "string", enum: ["csv", "agent", "mock"], description: "csv, agent or mock." },
+      adapter: { type: "string", enum: ["csv", "agent", "mock", "native:companies-house"], description: "csv, agent, mock or native:companies-house (queued: a job runs it; read it back with get-source-run)." },
+      terms: { type: "array", items: { type: "string" }, maxItems: 5, description: "For native:companies-house: company name words to search, each its own search (default: the ICP keywords)." },
+      sicCodes: { type: "array", items: { type: "string" }, maxItems: 20, description: "For native:companies-house: SIC codes (4 or 5 digits) the companies must have." },
       limit: { type: "integer", description: `Rows to ask for, 1 to ${MAX_RUN_ROWS}.` },
       csv: str("For adapter csv: the CSV text. Header columns: email, name, title, org, domain, size, industry, country, entity_type, email_status, url."),
       candidates: candidateList,
     }),
+  },
+  {
+    name: "get-source-run",
+    displayName: "Get a source run",
+    description: "One source run of this company: its status (queued, running, done, failed, refused), rows found, the error, and how far a queued native run has got. Read only.",
+    parametersSchema: schema(["runId"], { runId: str("The runId run-source returned.") }),
   },
   {
     name: "add-candidates",
@@ -179,7 +187,11 @@ export async function runProspectingTool(ctx: PluginContext, name: string, param
       case "add-candidates": {
         const input = name === "add-candidates" ? { ...body, adapter: "agent", limit: Array.isArray(body.candidates) ? body.candidates.length : 0 } : body;
         const result = await runSource(ctx, companyId, actorLabel(run), input);
-        return result.status === "done" ? { content: name, data: { run: result } } : { error: result.error ?? "run failed", data: { run: result } };
+        return result.status === "done" || result.status === "queued" ? { content: name, data: { run: result } } : { error: result.error ?? "run failed", data: { run: result } };
+      }
+      case "get-source-run": {
+        const run = await getSourceRun(ctx, companyId, String(body.runId ?? ""));
+        return run ? { content: name, data: { run } } : { error: "Source run not found" };
       }
       case "filter-candidates": {
         const icp = await getIcp(ctx, companyId, String(body.icpId ?? ""));
