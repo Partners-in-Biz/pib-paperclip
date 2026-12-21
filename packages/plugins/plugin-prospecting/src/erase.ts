@@ -43,6 +43,15 @@ export function subjectName(subject: unknown): string | null {
 }
 
 /**
+ * A POSIX regex that matches the address only as a whole token: the characters either side are not address characters
+ * (a full stop that ends a sentence is allowed after it). The address is escaped first. Pure.
+ */
+export function addressTokenPattern(email: string): string {
+  const escaped = email.replace(/[\\^$.*+?()[\]{}|-]/g, "\\$&");
+  return `(^|[^a-z0-9._%+-])${escaped}($|[^a-z0-9._%+-]|[.]($|[^a-z0-9_%+-]))`;
+}
+
+/**
  * Null-email rows (migration 003, 17.12 item 3) are found by the email's domain: every row with no email at that domain
  * goes (they are unpromoted pool rows, so deleting a colleague's row only means it may be found again). A free-mail
  * domain names no company, so it matches none. With a name in the request, that person also gets a `person` tombstone.
@@ -51,7 +60,8 @@ export async function eraseCandidates(ctx: PluginContext, companyId: string, req
   const raw = typeof request.subject?.email === "string" ? request.subject.email : "";
   const email = raw ? suppressionEmail(raw) : "";
   if (!email) return { counts: { candidates: 0 } };
-  const { rowCount: byEmail } = await ctx.db.execute(`DELETE FROM ${NAMESPACE}.candidates WHERE company_id = $1 AND (lower(email) = $2 OR position($2 in lower(candidates::text)) > 0)`, [companyId, email]);
+  // The address as a whole token anywhere in the row (provenance included): `j@x.test` must not take `raj@x.test` with it.
+  const { rowCount: byEmail } = await ctx.db.execute(`DELETE FROM ${NAMESPACE}.candidates WHERE company_id = $1 AND (lower(email) = $2 OR lower(candidates::text) ~ $3)`, [companyId, email, addressTokenPattern(email)]);
   const domain = emailHost(email);
   let byDomain = 0;
   if (domain && !FREE_MAIL.has(domain)) {

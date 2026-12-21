@@ -13,7 +13,7 @@ vi.mock("../src/adapters/normalize.js", async (importOriginal) => {
   return { ...real, normalizeCandidate: (row: unknown, adapter: never, at: string) => real.normalizeCandidate(row, ((row as { native?: boolean })?.native ? "native:site" : adapter) as never, at) };
 });
 
-const { eraseCandidates, personHash, registerProspectingErasure } = await import("../src/erase.js");
+const { addressTokenPattern, eraseCandidates, personHash, registerProspectingErasure } = await import("../src/erase.js");
 const { filterCandidates } = await import("../src/filter.js");
 const { getIcp } = await import("../src/icps.js");
 const { rejectLeads } = await import("../src/leads.js");
@@ -153,6 +153,19 @@ describe.skipIf(!available)("erasure and the export for a person with no email",
     expect((await row(elsewhere))?.id).toBe(elsewhere);
     const left = (await pg.client.query(`SELECT count(*)::int AS n FROM ${NS}.candidates WHERE lower(candidates::text) LIKE '%ann@smile.test%'`)).rows[0];
     expect(left).toEqual({ n: 0 });
+  });
+
+  it("erasing j@x.test never takes raj@x.test (email or provenance); an exact provenance hit and the j@ row go", async () => {
+    const raj = await seed({ email: "raj@x.test", name: "Raj", domain: "x.test" });
+    const rajProv = await seed({ name: "Sue", domain: "y.test", provenanceUrl: "https://y.test/?contact=raj@x.test" });
+    const j = await seed({ email: "j@x.test", name: "Jay", domain: "x.test" });
+    const jProv = await seed({ name: "Tim", domain: "y.test", provenanceUrl: "https://y.test/?contact=j@x.test&a=1" });
+    const jDot = await seed({ name: "Una", domain: "z.test", provenanceUrl: "https://z.test/ask j@x.test." });
+    const longer = await seed({ name: "Val", domain: "z.test", provenanceUrl: "https://z.test/j@x.test.uk" });
+    await erase({ email: "j@x.test" });
+    expect([await row(j), await row(jProv), await row(jDot)]).toEqual([undefined, undefined, undefined]);
+    expect([(await row(raj))?.id, (await row(rajProv))?.id, (await row(longer))?.id]).toEqual([raj, rajProv, longer]);
+    expect(addressTokenPattern("a.b+c@x.test")).toContain("a\\.b\\+c@x\\.test");
   });
 
   it("with a name in the request the person also leaves a person tombstone, and the export of the same request hands out only that name", async () => {

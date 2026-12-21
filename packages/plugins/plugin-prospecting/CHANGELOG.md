@@ -5,7 +5,7 @@
 - `src/notice-window.ts`: `noticeWindowDays` in `company_settings` (default and cap `RETENTION_DAYS`, 30). `run-source.ts` sets `notice_due_by` at insert for a row with no email (now plus the window); a failed read of the window stops the run before that row is stored.
 - Person-only page action `prospecting.set-notice-window` (`{days}`, 1 to 30, `prospecting.settings` edit): lowers the window and shortens the waiting rows with no email (`LEAST` of their date and `created_at` plus the window). A raise above 30 or a non-integer is refused; every agent is refused.
 - Purge: a row with no email past `notice_due_by` goes in any status short of `promoting` and `promoted` (before: `accepted` only), with a `person` tombstone. Reject and erase already tombstoned by person (0.12.0).
-- Erasure by email now also deletes any row that holds the address in any column (provenance included). Rows with no email at the address domain still go whether or not the request names the person, because the CRM erase event carries no name yet; with a name the person also gets a `person` tombstone. The export stays name-gated (it hands out data).
+- Erasure by email now also deletes any row that holds the address as a whole token in any column (provenance included; `raj@x.test` is not `j@x.test`). Rows with no email at the address domain still go whether or not the request names the person, because the CRM erase event carries no name yet; with a name the person also gets a `person` tombstone. The export stays name-gated (it hands out data).
 - No migration. Rollback: reinstall 0.14.0; `noticeWindowDays` rows stay and are not read, and dates already set stay.
 
 ## 0.14.0 (W2-07, PAR-21558: polite fetcher and the nativeDiscovery gate, G5)
