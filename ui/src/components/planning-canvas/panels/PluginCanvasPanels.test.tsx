@@ -43,7 +43,7 @@ async function render() {
 }
 
 it("mounts a canvasPanel slot with the board props, without an iframe", async () => {
-  client.setQueryData(queryKeys.plugins.uiContributions, [contribution]);
+  client.setQueryData(queryKeys.plugins.uiContributionsFor("c1"), [contribution]);
   registerPluginReactComponent("fixture.canvas", "Panel", (p: Record<string, unknown>) => (
     <span data-testid="panel">{`${p.boardId}|${p.accessLevel}|${p.boardProjectId}|${(p.selection as string[]).join(",")}|${typeof p.applyOps}`}</span>
   ));
@@ -53,13 +53,13 @@ it("mounts a canvasPanel slot with the board props, without an iframe", async ()
 });
 
 it("renders nothing without a canvasPanel slot", async () => {
-  client.setQueryData(queryKeys.plugins.uiContributions, [{ ...contribution, slots: [] }]);
+  client.setQueryData(queryKeys.plugins.uiContributionsFor("c1"), [{ ...contribution, slots: [] }]);
   await render();
   expect(container.innerHTML).toBe("");
 });
 
 it("offers a Library sheet toggle for phones", async () => {
-  client.setQueryData(queryKeys.plugins.uiContributions, [contribution]);
+  client.setQueryData(queryKeys.plugins.uiContributionsFor("c1"), [contribution]);
   registerPluginReactComponent("fixture.canvas", "Panel", () => <span data-testid="panel">x</span>);
   await render();
   const open = container.querySelector<HTMLButtonElement>('[data-testid="canvas-plugin-panels-open"]');
@@ -73,7 +73,7 @@ it("offers a Library sheet toggle for phones", async () => {
 });
 
 it("collapses and expands the side panel on desktop/tablet and persists the choice", async () => {
-  client.setQueryData(queryKeys.plugins.uiContributions, [contribution]);
+  client.setQueryData(queryKeys.plugins.uiContributionsFor("c1"), [contribution]);
   registerPluginReactComponent("fixture.canvas", "Panel", () => <span data-testid="panel">x</span>);
   await render();
 
@@ -112,21 +112,21 @@ function probe() {
 }
 
 it("passes setBoardTheme at edit level to a plugin that declares canvas.theme.write", async () => {
-  client.setQueryData(queryKeys.plugins.uiContributions, [themed(["ui.sidebar.register", "canvas.theme.write"])]);
+  client.setQueryData(queryKeys.plugins.uiContributionsFor("c1"), [themed(["ui.sidebar.register", "canvas.theme.write"])]);
   probe();
   await renderWith(editController);
   expect(container.querySelector('[data-testid="panel"]')?.getAttribute("data-theme-prop")).toBe("function");
 });
 
 it("leaves setBoardTheme undefined below edit, and for a plugin without the capability", async () => {
-  client.setQueryData(queryKeys.plugins.uiContributions, [themed(["canvas.theme.write"])]);
+  client.setQueryData(queryKeys.plugins.uiContributionsFor("c1"), [themed(["canvas.theme.write"])]);
   probe();
   await renderWith(controller);
   expect(container.querySelector('[data-testid="panel"]')?.getAttribute("data-theme-prop")).toBe("undefined");
-  client.setQueryData(queryKeys.plugins.uiContributions, [themed(["ui.sidebar.register"])]);
+  client.setQueryData(queryKeys.plugins.uiContributionsFor("c1"), [themed(["ui.sidebar.register"])]);
   await renderWith(editController);
   expect(container.querySelector('[data-testid="panel"]')?.getAttribute("data-theme-prop")).toBe("undefined");
-  client.setQueryData(queryKeys.plugins.uiContributions, [contribution]);
+  client.setQueryData(queryKeys.plugins.uiContributionsFor("c1"), [contribution]);
   await renderWith(editController);
   expect(container.querySelector('[data-testid="panel"]')?.getAttribute("data-theme-prop")).toBe("undefined");
 });
@@ -138,7 +138,7 @@ it("a setBoardTheme call PUTs the theme for the host's board with the plugin as 
       : new Promise<Response>(() => {}),
   );
   vi.stubGlobal("fetch", fetchMock);
-  client.setQueryData(queryKeys.plugins.uiContributions, [themed(["canvas.theme.write"])]);
+  client.setQueryData(queryKeys.plugins.uiContributionsFor("c1"), [themed(["canvas.theme.write"])]);
   probe();
   await renderWith(editController);
   await act(async () => { (container.querySelector('[data-testid="panel"]') as HTMLButtonElement).click(); });

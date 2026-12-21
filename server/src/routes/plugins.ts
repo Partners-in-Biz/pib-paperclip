@@ -1056,16 +1056,22 @@ export function pluginRoutes(
    * ```
    *
    * A user restricted under `enforce` gets only the plugins open to him
-   * (PAR-12608 4.8, AC-K4); a failed restriction read is 503.
+   * (PAR-12608 4.8, AC-K4); a failed restriction read is 503. The optional
+   * `companyId` query names the company being viewed: only its restriction
+   * applies (PAR-21651). Without it, the lists of every company where he is
+   * restricted are intersected.
    *
    * Response: PluginUiContribution[]
    */
   router.get("/plugins/ui-contributions", async (req, res) => {
     assertBoardOrgAccess(req);
+    const rawCompanyId = req.query.companyId;
+    const companyId = rawCompanyId === undefined ? null : requirePluginConfigCompanyId(req, rawCompanyId);
     const plugins = await filterPluginsOpenForPerson(
       { db, resolve: resolveMemberRestriction },
       req.actor,
       await registry.listByStatus("ready"),
+      companyId,
     );
 
     const contributions: PluginUiContribution[] = plugins

@@ -22,7 +22,7 @@ function companyRelativeSegments(pathname: string, companyPrefix: string | undef
  * which the server already filters by the plugin gate (4.8).
  */
 export function MemberRestrictionGate() {
-  const { enforced, allowPersonalConnectors, loading } = useMemberRestriction();
+  const { enforced, allowPersonalConnectors, loading, companyId } = useMemberRestriction();
   const location = useLocation();
   const navigationType = useNavigationType();
   const { companyPrefix } = useParams<{ companyPrefix?: string }>();
@@ -35,8 +35,8 @@ export function MemberRestrictionGate() {
   const open = alwaysOpen || (!loading && isPageOpenForRestrictedMember(relativePath, allowPersonalConnectors));
   const mayBePluginPage = enforced && !open && segments.length > 0;
   const { data: contributions, isLoading: contributionsLoading } = useQuery({
-    queryKey: queryKeys.plugins.uiContributions,
-    queryFn: () => pluginsApi.listUiContributions(),
+    queryKey: queryKeys.plugins.uiContributionsFor(companyId),
+    queryFn: () => pluginsApi.listUiContributions(companyId),
     enabled: mayBePluginPage,
   });
 

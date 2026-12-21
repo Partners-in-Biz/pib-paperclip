@@ -355,9 +355,17 @@ export const pluginsApi = {
    *   row.launchers.filter((launcher) => launcher.placementZone === "toolbarButton"),
    * );
    * ```
+   *
+   * Pass the company being viewed: the server then applies only that
+   * company's member restriction (PAR-21651). Without it, a person restricted
+   * in any company gets the intersection of his open plugin lists.
    */
-  listUiContributions: () =>
-    api.get<PluginUiContribution[]>("/plugins/ui-contributions"),
+  listUiContributions: (companyId?: string | null) =>
+    api.get<PluginUiContribution[]>(
+      companyId
+        ? `/plugins/ui-contributions?companyId=${encodeURIComponent(companyId)}`
+        : "/plugins/ui-contributions",
+    ),
 
   // ===========================================================================
   // Plugin configuration endpoints

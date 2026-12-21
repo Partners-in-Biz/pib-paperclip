@@ -529,6 +529,10 @@ describe("persisted read cache", () => {
     expect(restored.client.getQueryData([...queryKeys.issues.detail("foreign"), "core"])).toBeUndefined();
     expect(persistedQueryScope(["agents", "company-one", "keys"], [], "alice", ["company-one"])).toBeUndefined();
     expect(persistedQueryScope(["agent-chats", "company-one", "bob"], [], "alice", ["company-one"])).toBeUndefined();
+    // PAR-21651: the company's Apps list is kept under its company; another company's is dropped.
+    expect(persistedQueryScope(queryKeys.plugins.uiContributionsFor("company-one"), [], "alice", ["company-one"])).toBe("company-one");
+    expect(persistedQueryScope(queryKeys.plugins.uiContributionsFor("other-company"), [], "alice", ["company-one"])).toBeUndefined();
+    expect(persistedQueryScope(queryKeys.plugins.uiContributionsFor(null), [], "alice", ["company-one"])).toBeNull();
   });
 
   it.each(["build", "expiry"])("discards snapshots after %s changes", kind => {

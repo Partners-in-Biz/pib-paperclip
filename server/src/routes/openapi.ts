@@ -9788,7 +9788,9 @@ registry.registerPath({
   path: "/api/plugins/ui-contributions",
   tags: ["plugins"],
   summary: "List plugin UI contributions",
-  responses: { 200: r.ok(), 401: r.unauthorized },
+  description: "Optional companyId applies only that company's member restriction; without it every restricted company's plugin list is intersected.",
+  request: { query: z.object({ companyId: z.string().optional() }) },
+  responses: { 200: r.ok(), 400: r.badRequest, 401: r.unauthorized, 403: r.forbidden },
 });
 
 registry.registerPath({

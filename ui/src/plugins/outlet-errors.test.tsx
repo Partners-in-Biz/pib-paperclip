@@ -73,7 +73,7 @@ afterEach(async () => {
 it("collapses silently and stays loading when contributions cannot be fetched during an outage", async () => {
   vi.spyOn(pluginsApi, "listUiContributions").mockRejectedValue(new TypeError("Failed to fetch"));
   await render();
-  await vi.waitFor(() => expect(client.getQueryState(queryKeys.plugins.uiContributions)?.status).toBe("error"));
+  await vi.waitFor(() => expect(client.getQueryState(queryKeys.plugins.uiContributionsFor("company-1"))?.status).toBe("error"));
   await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
   expect(container.textContent).not.toContain("unavailable");
   expect(container.textContent).not.toContain("Failed to fetch");
@@ -85,7 +85,7 @@ it("collapses silently and stays loading when contributions cannot be fetched du
 it("reports a readable message, never a raw code, for a real failure", async () => {
   vi.spyOn(pluginsApi, "listUiContributions").mockRejectedValue(new ApiError("access_denied", 403, { error: "access_denied" }));
   await render();
-  await vi.waitFor(() => expect(client.getQueryState(queryKeys.plugins.uiContributions)?.status).toBe("error"));
+  await vi.waitFor(() => expect(client.getQueryState(queryKeys.plugins.uiContributionsFor("company-1"))?.status).toBe("error"));
   await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
   expect(container.textContent).not.toContain("access_denied");
   expect(container.querySelector(".text-destructive")).toBeNull();
@@ -97,17 +97,17 @@ it("keeps the last loaded slots and launchers when a refetch fails", async () =>
   vi.spyOn(pluginsApi, "listUiContributions").mockRejectedValue(new ApiError("tenant_app_unavailable", 503, { error: "tenant_app_unavailable" }));
   registerPluginReactComponent("fixture.sidebar", "SidebarItem", () => <span>Fixture sidebar item</span>);
   registerPluginReactComponent("fixture.sidebar", "SidebarPanel", () => <span>Fixture sidebar panel</span>);
-  client.setQueryData(queryKeys.plugins.uiContributions, [contribution]);
+  client.setQueryData(queryKeys.plugins.uiContributionsFor("company-1"), [contribution]);
   await render();
   expect(container.textContent).toContain("Fixture sidebar item");
   expect(container.textContent).toContain("Fixture sidebar panel");
 
   await act(async () => {
-    await client.refetchQueries({ queryKey: queryKeys.plugins.uiContributions });
+    await client.refetchQueries({ queryKey: queryKeys.plugins.uiContributionsFor("company-1") });
     // React Query notifies observers on a timer; let the error render land.
     await new Promise((resolve) => setTimeout(resolve, 0));
   });
-  expect(client.getQueryState(queryKeys.plugins.uiContributions)?.status).toBe("error");
+  expect(client.getQueryState(queryKeys.plugins.uiContributionsFor("company-1"))?.status).toBe("error");
   expect(container.textContent).not.toContain("unavailable");
   expect(container.textContent).toContain("Fixture sidebar item");
   expect(container.textContent).toContain("Fixture sidebar panel");

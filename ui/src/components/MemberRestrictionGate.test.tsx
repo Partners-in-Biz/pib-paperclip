@@ -38,7 +38,8 @@ vi.mock("../api/auth", () => ({
     }),
   },
 }));
-vi.mock("../api/plugins", () => ({ pluginsApi: { listUiContributions: async () => contributions.rows } }));
+const listUiContributions = vi.hoisted(() => vi.fn(async (_companyId?: string | null) => contributions.rows));
+vi.mock("../api/plugins", () => ({ pluginsApi: { listUiContributions } }));
 
 /** The pages AC-G1 names, by their screen address (company-relative). */
 const AC_G1_PAGES = [
@@ -157,6 +158,8 @@ describe("member restriction on the screen (AC-G10)", () => {
     expect(pageText()).toBe("Plugin page");
     await renderAt("/PAR/billing");
     expect(pageText()).toContain("Not available for your access level");
+    // PAR-21651: the list is asked for this company, so another company's restriction never filters it.
+    expect(listUiContributions).toHaveBeenCalledWith(COMPANY.id);
   });
 
   it.each([
