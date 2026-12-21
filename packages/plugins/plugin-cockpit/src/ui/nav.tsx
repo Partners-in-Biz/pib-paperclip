@@ -96,7 +96,7 @@ export function nextOpenState(input: { stored: boolean | null; current: boolean 
 function NavGroupSidebar({ groupKey, companyId }: { groupKey: NavGroupKey; companyId: string | null | undefined }) {
   const navigation = useHostNavigation();
   const location = useHostLocation();
-  const contributions = useUiContributions();
+  const contributions = useUiContributions(companyId);
   const modules = useModules(companyId);
   const group = NAV_GROUPS[groupKey];
   const loading = contributions === undefined || modules === undefined;
