@@ -6,6 +6,7 @@ import {
   VALID_PROVIDERS,
 } from "../shared/constants.js";
 import { DEFAULT_POST_TURN_EXIT_GRACE_SEC } from "./post-turn-stop.js";
+import { DEFAULT_SLEEP_BUDGET_CALL_SEC, DEFAULT_SLEEP_BUDGET_RUN_SEC } from "./sleep-budget.js";
 
 function providerLabel(provider: string): string {
   if (provider === "auto") return "Auto";
@@ -51,6 +52,20 @@ export function getConfigSchema(): AdapterConfigSchema {
         type: "number",
         default: DEFAULT_POST_TURN_EXIT_GRACE_SEC,
         hint: "Seconds Hermes may keep running after its turn ended (background-process notifications) before it is stopped. 0 turns this off.",
+      },
+      {
+        key: "sleepBudgetCallSec",
+        label: "Longest wait per command (seconds)",
+        type: "number",
+        default: DEFAULT_SLEEP_BUDGET_CALL_SEC,
+        hint: "A terminal command that sleeps or polls longer than this is refused, and the agent is told to set an issue monitor and end the run. 0 turns this off.",
+      },
+      {
+        key: "sleepBudgetRunSec",
+        label: "Total wait per run (seconds)",
+        type: "number",
+        default: DEFAULT_SLEEP_BUDGET_RUN_SEC,
+        hint: "Total seconds a run may spend sleeping or polling in terminal commands. 0 turns this off.",
       },
       {
         key: "maxTurnsPerRun",
