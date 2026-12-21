@@ -47,10 +47,11 @@ const SHEET_PARTS: Array<[CanvasShapeVariant, string, number, number]> = [
   ["wf_toggle", "Toggle", 100, 36],
   ["wf_dropdown", "Dropdown", 240, 44],
   ["wf_image", "Image", 200, 120],
-  ["wf_nav", "Navigation", 320, 48],
   ["wf_card", "Card", 240, 160],
   ["wf_list", "List", 240, 160],
   ["wf_text_block", "Text block", 240, 100],
+  // Last, and wider than a 260 px column: it sits in the short bottom row beside the text block.
+  ["wf_nav", "Navigation", 320, 48],
 ];
 
 export const PLANNING_CANVAS_WIREFRAMES: readonly PlanningCanvasBlueprint[] = [

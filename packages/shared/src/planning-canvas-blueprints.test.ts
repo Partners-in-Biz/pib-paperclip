@@ -92,6 +92,20 @@ describe("planning canvas blueprints (PAR-13941, C14)", () => {
       const used = new Set(nodesOf("wireframe_component_sheet").map((item) => (item.kind === "shape" ? item.shape : "x")).filter((s) => s !== "x"));
       expect(used.size).toBe(10);
     });
+    it("no two stencils overlap in any wireframe template (PAR-21924)", () => {
+      const containers = new Set(["frame", "wf_phone", "wf_browser"]);
+      for (const id of PLANNING_CANVAS_WIREFRAME_IDS) {
+        const boxes = nodesOf(id).filter((item) => !(item.kind === "frame" || (item.kind === "shape" && containers.has(item.shape ?? ""))));
+        for (let a = 0; a < boxes.length; a++) {
+          for (let b = a + 1; b < boxes.length; b++) {
+            const p = boxes[a]!;
+            const q = boxes[b]!;
+            const apart = p.x + p.width! <= q.x || q.x + q.width! <= p.x || p.y + p.height! <= q.y || q.y + q.height! <= p.y;
+            expect(apart, `${id}: ${p.key} overlaps ${q.key}`).toBe(true);
+          }
+        }
+      }
+    });
     it("the mobile app has three screens and its buttons link screen to screen", () => {
       const nodes = nodesOf("wireframe_mobile_app");
       expect(nodes.filter((item) => item.kind === "frame").map((item) => item.key)).toEqual(["app-s1", "app-s2", "app-s3"]);
