@@ -1,5 +1,14 @@
 # Prospecting changelog
 
+## 0.14.0 (W2-07, PAR-21558: polite fetcher and the nativeDiscovery gate, G5)
+
+- `src/fetcher.ts` `fetchPage`: the only outbound HTTP path for native sources, over `ctx.http.fetch` with its own redirect loop (no kit change). Order: the `nativeDiscovery` gate; then on every hop (at most 3 redirects) the URL (http/https, the scheme's own port only, no credentials, no IP literal), the source policy of the run's source and of the hop host's own source (`SOURCE_HOSTS`, so a redirect to LinkedIn or a refused directory is refused), robots.txt and the per-host rate. Pages over 2 MB are dropped: a `Content-Length` pre-check and a post-check on the body (the host reads the body first). Every refusal is a `FetchRefusedError` with a code; every database read or write it depends on refuses when it throws.
+- Per-host rate: one conditional `UPDATE fetch_hosts SET next_allowed_at = now() + interval ... WHERE host = $1 AND next_allowed_at <= now()`, database clock, at least 1 s, the policy interval or robots `Crawl-delay` when longer. Two workers and a restart cannot beat it.
+- `src/robots.ts` (RFC 9309): our token group over `*`, longest match, `allow` wins a tie, `*` and `$`, `Crawl-delay`. 4xx allows; 5xx, 429 and a network error disallow. Cached in `fetch_hosts` a day (an hour after an error).
+- `src/native-discovery.ts`: the per-company gate in `company_settings` (`off | fixtures | live`, default `off`). `off` makes no call and marks queued native runs `refused`; `fixtures` answers from `src/fixtures.ts` and never calls the network, in production too.
+- Person-only page action `prospecting.set-native-discovery` (`{mode}`; `prospecting.settings` edit; every agent refused). No migration: 003 has both tables.
+- Rollback: reinstall 0.13.0. Nothing called the fetcher before 0.14.0; the `company_settings` and `fetch_hosts` rows stay and are not read.
+
 ## 0.13.0 (W2-06, PAR-21557: source policy, G1)
 
 - Migration 004: `source_policy_audit` and the global seed rows of plan 17.2 (`native:companies-house`, `native:sec-edgar`, `native:site`, and the refused ones; sources marked "until read" are `refused`). Every seed row has `terms_checked_on` empty, so nothing is usable until a person confirms the terms. Nia's `source-policy-seed` (W2-04) is applied later by a person, not by this code.

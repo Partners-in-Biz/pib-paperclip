@@ -19,6 +19,7 @@ import { purgeCandidates } from "./retention.js";
 import { PURGE_JOB_KEY } from "./jobs.js";
 import { PolicyWriteError, setSourcePolicy } from "./policy.js";
 import { prepareRollback, RollbackError, ROLLBACK_PERSON_ONLY } from "./rollback.js";
+import { NATIVE_DISCOVERY_PERSON_ONLY, NativeDiscoveryError, setNativeDiscovery } from "./native-discovery.js";
 
 function requiredCompany(context: PluginPerformActionContext): string {
   const companyId = context.companyId;
@@ -121,6 +122,17 @@ const plugin = definePlugin({
         return { ok: true, policy, auditId };
       } catch (error) {
         if (error instanceof PolicyWriteError) return { ok: false, error: error.message };
+        throw error;
+      }
+    });
+    // The nativeDiscovery gate (W2-07, G5): off, fixtures or live. A signed-in person only; off also refuses queued native runs.
+    guard.action("prospecting.set-native-discovery", async (params, context) => {
+      const userId = signedInUserId(context);
+      if (!userId) return { ok: false, error: NATIVE_DISCOVERY_PERSON_ONLY };
+      try {
+        return { ok: true, ...(await setNativeDiscovery(ctx, requiredCompany(context), `user:${userId}`, params && typeof params === "object" ? (params as Record<string, unknown>) : {})) };
+      } catch (error) {
+        if (error instanceof NativeDiscoveryError) return { ok: false, error: error.message };
         throw error;
       }
     });
