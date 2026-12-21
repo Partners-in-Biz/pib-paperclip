@@ -181,6 +181,9 @@ describe("jevEvaluate spend cap", () => {
 
 describe("decideBatch on a budget error", () => {
   it("makes no item-by-item calls and returns null for every item", async () => {
+    // decideBatch reads the real clock; pin it so the D() day key matches on every day.
+    vi.useFakeTimers({ toFake: ["Date"], now: NOW });
+    try {
     const { state, map } = fakeState();
     map.set(D(), 150_000);
     const f = scripted([() => new Response(okBody(), { status: 200 })]);
@@ -191,6 +194,9 @@ describe("decideBatch on a budget error", () => {
     expect(out).toEqual([null, null, null, null]);
     expect(f.count()).toBe(0);
     expect(warns).toEqual(["Gemini decision batch stopped: budget used up"]);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 
