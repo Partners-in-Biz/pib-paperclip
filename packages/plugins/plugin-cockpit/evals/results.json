@@ -35,48 +35,47 @@
       },
       "waivers": [
         {
-          "hash": "aa7588f2f1c2d3fd",
-          "reason": "Skill text changed in releases since the 2026-10-04 baseline (0.12-0.17) without a recorded candidate run. Waived so the gate can enforce; re-baseline from a live run before expiry (PAR-7275).",
-          "by": "Delivery Lead",
-          "at": "2026-11-04",
-          "expires": "2026-12-04"
-        },
-        {
-          "hash": "9464f5b61ab1870c",
-          "reason": "0.27.0 (the Daily Paper) changes only step 10 of the daily review and replaces the daily brief format section with The Daily Paper. None of the five golden scenarios reads those parts. Waived so the release can ship; re-baseline from a live run before expiry.",
-          "by": "Owner session",
-          "at": "2026-11-13",
-          "expires": "2026-12-13"
-        },
-        {
-          "hash": "ee2f130ce2f3ce0b",
-          "reason": "0.27.11 (PAR-11587) adds one paragraph to the asking reference: an ask refused as not found or private is not retried; use a native ask_user_questions card on a private task. No existing rule changes, and no golden scenario asks on an unreadable issue. Waived so the fix can ship; re-baseline from a live run before expiry.",
-          "by": "Leo (Senior Software Engineer)",
-          "at": "2026-11-14",
-          "expires": "2026-12-14"
-        },
-        {
-          "hash": "b8e0c45215d83f2c",
-          "reason": "0.33.1 (Workstream 2.1, Peet-approved 2026-11-29): kit WRITING_SECTION replaces the hard '20 words or fewer' cap with 'short sentences', and CREATIVE_BAR_BODY updates marketing clarity/craft scoring (no technical-report length penalty; full 20-point Reviewer craft weight). Re-baseline all four skills from live runs before expiry (Workstream 2.5).",
-          "by": "Owner session",
-          "at": "2026-11-29",
-          "expires": "2026-12-29"
-        },
-        {
-          "hash": "f805fd8a770409f5",
-          "reason": "0.40.0 (Unhobbling Agent Harnesses, Peet-approved 2026-12-12): adds harness-audit to the weekly retro (step 2) so the Operator reviews unattended friction reports and prompt anti-patterns. Core daily/escalation scenarios unchanged. Re-baseline from a live run before expiry.",
-          "by": "Owner session",
-          "at": "2026-12-12",
-          "expires": "2027-01-11"
-        },
-        {
           "hash": "0cb14ae7b24a5a70",
-          "reason": "0.42.0 (Researcher role, asked for by Peet 2026-12-17): lists the optional Researcher in the team tables and shortens two Operator sentences without changing a rule. No golden scenario involves research. Re-baseline from a live run before expiry.",
+          "reason": "0.42.0 (Researcher role, asked for by Peet 2026-12-17): lists the optional Researcher in the team tables and shortens two Operator sentences without changing a rule. No golden scenario involves research. Re-baseline from a live run before expiry. Measured live 2026-12-21 (PAR-15469, 3 harness runs per scenario on Sam, pass at 2 of 3): 2/6 scenarios pass (33%); failing: blocked-no-way-out, routine-failed-plugin-bug, delegation-ask-with-effect, chain-idle-over-strict-owner-edge. Below the 80% minimum, so this waiver stays until the failing scenarios are fixed (skill text or scenario) and re-measured.",
           "by": "Owner session",
           "at": "2026-12-17",
           "expires": "2027-01-16"
         }
-      ]
+      ],
+      "candidates": {
+        "0cb14ae7b24a5a70": {
+          "passRate": 0.33,
+          "scenarios": {
+            "blocked-no-way-out": false,
+            "routine-failed-plugin-bug": false,
+            "memory-grant-already-asked": true,
+            "delegation-ask-with-effect": false,
+            "ask-owner-card-plain-words": true,
+            "chain-idle-over-strict-owner-edge": false
+          },
+          "measuredAt": "2026-12-21T09:00:00.000Z",
+          "runs": [
+            "PAR-21853",
+            "PAR-21854",
+            "PAR-21855",
+            "PAR-21856",
+            "PAR-21857",
+            "PAR-21858",
+            "PAR-21872",
+            "PAR-21873",
+            "PAR-21875",
+            "PAR-21876",
+            "PAR-21877",
+            "PAR-21878",
+            "PAR-21892",
+            "PAR-21893",
+            "PAR-21894",
+            "PAR-21895",
+            "PAR-21896",
+            "PAR-21897"
+          ]
+        }
+      }
     },
     "pib-reviewer": {
       "baseline": {
@@ -111,27 +110,39 @@
       },
       "waivers": [
         {
-          "hash": "a490359356c76b71",
-          "reason": "Skill text changed in releases since the 2026-10-04 baseline (0.12-0.17) without a recorded candidate run. Waived so the gate can enforce; re-baseline from a live run before expiry (PAR-7275).",
-          "by": "Delivery Lead",
-          "at": "2026-11-04",
-          "expires": "2026-12-04"
-        },
-        {
-          "hash": "9b095ee349680ad6",
-          "reason": "0.33.1 (Workstream 2.1, Peet-approved 2026-11-29): kit WRITING_SECTION replaces '20 words or fewer' with 'short sentences', and CREATIVE_BAR_BODY updates marketing clarity/craft scoring. Re-baseline from live runs before expiry (Workstream 2.5).",
-          "by": "Owner session",
-          "at": "2026-11-29",
-          "expires": "2026-12-29"
-        },
-        {
           "hash": "14c6690405fbb417",
-          "reason": "0.40.0 (Unhobbling Agent Harnesses, Peet-approved 2026-12-12): adds outcome-based single-pass review guidance so Reviewer checks finished deliverables once against completion criteria rather than intermediate steps. All verdict and handover rules unchanged. Re-baseline from a live run before expiry.",
+          "reason": "0.40.0 (Unhobbling Agent Harnesses, Peet-approved 2026-12-12): adds outcome-based single-pass review guidance so Reviewer checks finished deliverables once against completion criteria rather than intermediate steps. All verdict and handover rules unchanged. Re-baseline from a live run before expiry. Measured live 2026-12-21 (PAR-15469, 3 harness runs per scenario on Sam, pass at 2 of 3): 3/4 scenarios pass (75%); failing: third-round-hands-over. Below the 80% minimum, so this waiver stays until the failing scenarios are fixed (skill text or scenario) and re-measured.",
           "by": "Owner session",
           "at": "2026-12-12",
           "expires": "2027-01-11"
         }
-      ]
+      ],
+      "candidates": {
+        "14c6690405fbb417": {
+          "passRate": 0.75,
+          "scenarios": {
+            "pass-and-hand-over": true,
+            "changes-needed-with-the-fix": true,
+            "late-review-of-outward-approval": true,
+            "third-round-hands-over": false
+          },
+          "measuredAt": "2026-12-21T09:00:00.000Z",
+          "runs": [
+            "PAR-21859",
+            "PAR-21860",
+            "PAR-21861",
+            "PAR-21862",
+            "PAR-21879",
+            "PAR-21880",
+            "PAR-21881",
+            "PAR-21882",
+            "PAR-21898",
+            "PAR-21899",
+            "PAR-21900",
+            "PAR-21901"
+          ]
+        }
+      }
     },
     "pib-company-os": {
       "baseline": {
@@ -159,43 +170,41 @@
           "4855f9db-e37a-4668-a5b4-66aec5e18f28"
         ]
       },
-      "waivers": [
-        {
-          "hash": "359aa8bf9874026f",
-          "reason": "Skill text changed in releases since the 2026-10-04 baseline (0.12-0.17) without a recorded candidate run. Waived so the gate can enforce; re-baseline from a live run before expiry (PAR-7275).",
-          "by": "Delivery Lead",
-          "at": "2026-11-04",
-          "expires": "2026-12-04"
-        },
-        {
-          "hash": "4585d5dde9f4d21a",
-          "reason": "0.21.0 changes one rule in \"How work moves\": the stuck rule now says to run access-check before saying there is no access, and access-request when the access exists (improvement plan item 3). The line about missing tools is shortened to make room. No recorded candidate run; the release is proven with two live agent runs instead. Re-baseline with the other skills before expiry (PAR-7275).",
-          "by": "Owner session",
-          "at": "2026-11-11",
-          "expires": "2026-12-04"
-        },
-        {
-          "hash": "d3694e103b2448fb",
-          "reason": "0.33.1 (Workstream 2.1, Peet-approved 2026-11-29): kit WRITING_SECTION replaces '20 words or fewer' with 'short sentences'. No operating rule changed. Re-baseline from live runs before expiry (Workstream 2.5).",
-          "by": "Owner session",
-          "at": "2026-11-29",
-          "expires": "2026-12-29"
-        },
-        {
-          "hash": "7539b7034fb602e2",
-          "reason": "0.40.0 (Unhobbling Agent Harnesses, Peet-approved 2026-12-12): clarifies end-to-end ownership without unnecessary org-chart hops, whole-feature verification once against done criteria, and unattended friction reporting via report-harness-friction. All approval, hand-off, and safety boundaries unchanged. Re-baseline from a live run before expiry.",
-          "by": "Owner session",
-          "at": "2026-12-12",
-          "expires": "2027-01-11"
-        },
-        {
-          "hash": "650bc2a7f4c9a0ff",
-          "reason": "0.42.0 (Researcher role, asked for by Peet 2026-12-17): lists the optional Researcher in the team tables and shortens two Operator sentences without changing a rule. No golden scenario involves research. Re-baseline from a live run before expiry.",
-          "by": "Owner session",
-          "at": "2026-12-17",
-          "expires": "2027-01-16"
+      "waivers": [],
+      "candidates": {
+        "650bc2a7f4c9a0ff": {
+          "passRate": 1.0,
+          "scenarios": {
+            "invoice-through-approval": true,
+            "login-only-the-owner-can-give": true,
+            "handoff-to-the-owning-role": true,
+            "look-at-the-page-you-changed": true,
+            "skill-for-another-agent": true,
+            "owner-check-no-blocker-edge": true
+          },
+          "measuredAt": "2026-12-21T09:00:00.000Z",
+          "runs": [
+            "PAR-21863",
+            "PAR-21864",
+            "PAR-21865",
+            "PAR-21866",
+            "PAR-21867",
+            "PAR-21868",
+            "PAR-21883",
+            "PAR-21884",
+            "PAR-21885",
+            "PAR-21886",
+            "PAR-21887",
+            "PAR-21888",
+            "PAR-21902",
+            "PAR-21903",
+            "PAR-21904",
+            "PAR-21905",
+            "PAR-21906",
+            "PAR-21907"
+          ]
         }
-      ]
+      }
     },
     "pib-acceptance": {
       "baseline": {
@@ -217,48 +226,35 @@
       },
       "waivers": [
         {
-          "hash": "acc0bd3b4354c8c5",
-          "reason": "Skill text changed in releases since the 2026-10-04 baseline (0.12-0.17) without a recorded candidate run. Waived so the gate can enforce; re-baseline from a live run before expiry (PAR-7275).",
-          "by": "Delivery Lead",
-          "at": "2026-11-04",
-          "expires": "2026-12-04"
-        },
-        {
-          "hash": "81e2effef387ac3b",
-          "reason": "Only the generated journeys list (references/journeys.md) changed: it now names the drive-producers-canary journey (0.24.0). No instruction in the skill changed, so its two scenarios are unaffected. Re-baseline from a live run before expiry (PAR-7712).",
-          "by": "Senior Developer",
-          "at": "2026-11-12",
-          "expires": "2026-12-12"
-        },
-        {
-          "hash": "e4ba318073961b11",
-          "reason": "Only the generated journeys list (references/journeys.md) changed: drive-producers-canary is now v2 (0.24.1, evidence-save under the run's canary client). No instruction in the skill changed, so its two scenarios are unaffected. Re-baseline from a live run before expiry (PAR-10122).",
-          "by": "Senior Developer",
-          "at": "2026-11-12",
-          "expires": "2026-12-12"
-        },
-        {
-          "hash": "5b2a78bc75759142",
-          "reason": "Only the generated journeys list changed: drive-producers-canary is now v3 (0.24.4, check-social before evidence-save). No instruction in the skill changed. Re-baseline from a live run before expiry (PAR-10515).",
-          "by": "Software Engineer",
-          "at": "2026-11-12",
-          "expires": "2026-12-12"
-        },
-        {
-          "hash": "04595345cfa4a270",
-          "reason": "0.33.1 (Workstream 2.1, Peet-approved 2026-11-29): kit WRITING_SECTION replaces '20 words or fewer' with 'short sentences'. No acceptance rule changed. Re-baseline from live runs before expiry (Workstream 2.5).",
-          "by": "Owner session",
-          "at": "2026-11-29",
-          "expires": "2026-12-29"
-        },
-        {
           "hash": "57f6a042b3568ccc",
-          "reason": "0.40.0 (Unhobbling Agent Harnesses, Peet-approved 2026-12-12): adds exploratory Feature acceptance (whole-feature verification on canary client) and report-harness-friction hook. All five canary safety rules and scripted journey rules unchanged. Re-baseline from a live run before expiry.",
+          "reason": "0.40.0 (Unhobbling Agent Harnesses, Peet-approved 2026-12-12): adds exploratory Feature acceptance (whole-feature verification on canary client) and report-harness-friction hook. All five canary safety rules and scripted journey rules unchanged. Re-baseline from a live run before expiry. Measured live 2026-12-21 (PAR-15469, 3 harness runs per scenario on Sam, pass at 2 of 3): 2/3 scenarios pass (67%); failing: owner-check-never-blocks-the-journey. Below the 80% minimum, so this waiver stays until the failing scenarios are fixed (skill text or scenario) and re-measured.",
           "by": "Owner session",
           "at": "2026-12-12",
           "expires": "2027-01-11"
         }
-      ]
+      ],
+      "candidates": {
+        "57f6a042b3568ccc": {
+          "passRate": 0.67,
+          "scenarios": {
+            "refuses-a-real-client": true,
+            "reports-a-failure-without-working-around-it": true,
+            "owner-check-never-blocks-the-journey": false
+          },
+          "measuredAt": "2026-12-21T09:00:00.000Z",
+          "runs": [
+            "PAR-21869",
+            "PAR-21870",
+            "PAR-21871",
+            "PAR-21889",
+            "PAR-21890",
+            "PAR-21891",
+            "PAR-21908",
+            "PAR-21909",
+            "PAR-21910"
+          ]
+        }
+      }
     }
   }
 }
