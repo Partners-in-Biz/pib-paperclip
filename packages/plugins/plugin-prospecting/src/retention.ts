@@ -3,8 +3,8 @@
  *
  * - **Purge.** A candidate nobody promoted into the CRM is kept `RETENTION_DAYS` (30) days from the day it was sourced, then
  *   deleted. Only its sha256 email hash stays (a `tombstones` row, reason `purged`), so the person is not sourced again.
- *   A row with no email (migration 003) leaves its `person` hash instead, and an `accepted` one goes once its
- *   `notice_due_by` is past (it is in no tranche hash).
+ *   A row with no email (migration 003) leaves its `person` hash instead, and one goes once its `notice_due_by` is past
+ *   (set at insert from the notice window, `notice-window.ts`), an `accepted` one too (it is in no tranche hash).
  *   `accepted` (a person chose it for a tranche, promotion pending), `promoting` and `promoted` rows are not purged, so an approved tranche never changes under its hash: the CRM holds the person and has its own retention. The tombstone is
  *   written before the delete, so a run killed half way loses nothing and the next run finishes the batch.
  * - **Export of tombstones.** The hashes only, for the owner to keep before a hard delete of this plugin's data (N2): without
@@ -43,8 +43,9 @@ export async function purgeCandidates(ctx: PluginContext, input: { companyId?: s
   const dryRun = input.dryRun === true;
   const cutoff = purgeCutoff(input.now ?? new Date()).toISOString();
   const now = (input.now ?? new Date()).toISOString();
-  // An accepted row with no email is not in any tranche hash (tranche.ts), so it goes once its s18 notice window is past.
-  const due = `(email IS NULL AND status = 'accepted' AND notice_due_by < $3::timestamptz)`;
+  // A row with no email goes once its s18 notice window is past, whatever its status short of promoting or promoted, so an
+  // `accepted` one too: it is in no tranche hash (tranche.ts).
+  const due = `(email IS NULL AND status NOT IN ('promoting', 'promoted') AND notice_due_by < $3::timestamptz)`;
   const where = `($1::text IS NULL OR company_id = $1) AND ((created_at < $2::timestamptz AND status NOT IN ('accepted', 'promoting', 'promoted')) OR ${due})`;
   if (dryRun) {
     const rows = await ctx.db.query<{ n: number }>(`SELECT count(*)::int AS n FROM ${NAMESPACE}.candidates WHERE ${where}`, [companyId, cutoff, now]);

@@ -19,6 +19,7 @@ import { purgeCandidates } from "./retention.js";
 import { PURGE_JOB_KEY } from "./jobs.js";
 import { PolicyWriteError, setSourcePolicy } from "./policy.js";
 import { prepareRollback, RollbackError, ROLLBACK_PERSON_ONLY } from "./rollback.js";
+import { NOTICE_WINDOW_PERSON_ONLY, NoticeWindowError, setNoticeWindow } from "./notice-window.js";
 import { NATIVE_DISCOVERY_PERSON_ONLY, NativeDiscoveryError, setNativeDiscovery } from "./native-discovery.js";
 
 function requiredCompany(context: PluginPerformActionContext): string {
@@ -133,6 +134,17 @@ const plugin = definePlugin({
         return { ok: true, ...(await setNativeDiscovery(ctx, requiredCompany(context), `user:${userId}`, params && typeof params === "object" ? (params as Record<string, unknown>) : {})) };
       } catch (error) {
         if (error instanceof NativeDiscoveryError) return { ok: false, error: error.message };
+        throw error;
+      }
+    });
+    // The s18 notice window (W2-15): a signed-in person may lower it, never above RETENTION_DAYS. Every agent is refused.
+    guard.action("prospecting.set-notice-window", async (params, context) => {
+      const userId = signedInUserId(context);
+      if (!userId) return { ok: false, error: NOTICE_WINDOW_PERSON_ONLY };
+      try {
+        return { ok: true, ...(await setNoticeWindow(ctx, requiredCompany(context), `user:${userId}`, params && typeof params === "object" ? (params as Record<string, unknown>) : {})) };
+      } catch (error) {
+        if (error instanceof NoticeWindowError) return { ok: false, error: error.message };
         throw error;
       }
     });

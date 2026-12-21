@@ -22,6 +22,7 @@ import type { SourceAdapter } from "./adapters/types.js";
 import { filterCandidates, type FilterSummary } from "./filter.js";
 import { getIcp, IcpError } from "./icps.js";
 import { NAMESPACE } from "./namespace.js";
+import { noticeDueBy, NoticeWindowError, readNoticeWindowDays } from "./notice-window.js";
 
 export const MAX_RUN_ROWS = 500;
 export const RUN_ADAPTERS = ["csv", "agent", "mock"] as const;
@@ -92,16 +93,18 @@ export async function runSource(ctx: PluginContext, companyId: string, actor: st
     const rows = (await source.find({ icpId: icp.id, keywords: icp.keywords, markets: icp.markets }, limit)) as unknown[];
     if (!Array.isArray(rows)) throw new RunSourceError("the adapter returned no list");
     const retrievedAt = now().toISOString();
+    // Read once, and only when a row with no email needs it (s18, W2-15). A failed read stops the run before that row is stored.
+    let noticeDays: number | undefined;
     for (const row of rows.slice(0, limit)) {
       const n = normalizeCandidate(row, adapter as RunAdapter, retrievedAt);
       if ("skip" in n) { skip(n.skip); continue; }
       const c = n.candidate;
       const id = randomUUID();
       const res = await ctx.db.execute(
-        `INSERT INTO ${NAMESPACE}.candidates (id, company_id, icp_id, run_id, person_name, title, email, email_status, org_name, org_domain, org_size, industry, country, entity_type, basis_proposed, provenance, status, excluded_reason)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16::jsonb, 'excluded', 'unfiltered')
+        `INSERT INTO ${NAMESPACE}.candidates (id, company_id, icp_id, run_id, person_name, title, email, email_status, org_name, org_domain, org_size, industry, country, entity_type, basis_proposed, provenance, status, excluded_reason, notice_due_by)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16::jsonb, 'excluded', 'unfiltered', $17::timestamptz)
          ON CONFLICT DO NOTHING`,
-        [id, companyId, icp.id, runId, c.personName, c.title, c.email, c.emailStatus, c.orgName, c.orgDomain, c.orgSize, c.industry, c.country, c.entityType, c.basisProposed, JSON.stringify(c.provenance)],
+        [id, companyId, icp.id, runId, c.personName, c.title, c.email, c.emailStatus, c.orgName, c.orgDomain, c.orgSize, c.industry, c.country, c.entityType, c.basisProposed, JSON.stringify(c.provenance), c.email ? null : noticeDueBy(now(), noticeDays ??= await readNoticeWindowDays(ctx, companyId)).toISOString()],
       );
       if (res.rowCount) {
         found++;
@@ -113,7 +116,7 @@ export async function runSource(ctx: PluginContext, companyId: string, actor: st
     return { ...base, status: "done", found, skipped, filter, error: null };
   } catch (error) {
     // An adapter's own message can echo its input, so only our own error classes are passed on; the rest is generic.
-    const message = error instanceof RunSourceError || error instanceof CsvError || error instanceof IcpError ? (cleanText(error.message, 300) ?? "run failed") : "the source failed";
+    const message = error instanceof RunSourceError || error instanceof CsvError || error instanceof IcpError || error instanceof NoticeWindowError ? (cleanText(error.message, 300) ?? "run failed") : "the source failed";
     if (message === "the source failed") ctx.logger.error("Source run failed", { runId, adapter, error: error instanceof Error ? error.message.slice(0, 300) : "unknown" });
     await finish(ctx, runId, "failed", found, skipped, filter, message);
     return { ...base, status: "failed", found, skipped, filter, error: message };
