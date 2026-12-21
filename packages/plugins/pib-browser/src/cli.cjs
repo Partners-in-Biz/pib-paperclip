@@ -6,8 +6,10 @@ const { parseRegion } = require('./redact.cjs');
 const { parseViewport } = require('./netlog.cjs');
 const { writeShot, writeNet } = require('./shot.cjs');
 const { probeAll } = require('./probe.cjs');
+const { checkUploadFile } = require('./upload-rules.cjs');
+const { convertRecording } = require('./record.cjs');
 
-const COMMANDS = ['open', 'goto', 'click', 'drag', 'fill', 'select', 'text', 'shot', 'net', 'close'];
+const COMMANDS = ['open', 'goto', 'click', 'drag', 'upload', 'fill', 'select', 'text', 'shot', 'net', 'close'];
 const MAX_RESPONSE_BYTES = 32 * 1024 * 1024;
 // open launches Chromium and waits for networkidle (~7 s on Paperclip), so 5 s was too short.
 const SOCKET_TIMEOUT_MS = Number(process.env.PIB_BROWSER_CLI_TIMEOUT_MS) || 60000;
@@ -84,6 +86,10 @@ function parseArgs(argv) {
       args.json = true;
     } else if (arg === '--force') {
       args.force = true;
+    } else if (arg === '--record') {
+      args.record = true;
+    } else if (arg === '--file') {
+      args.file = argv[++i];
     } else if (arg === '--all') {
       args.all = true;
     } else if (arg === '--identities') {
@@ -134,6 +140,8 @@ Commands:
   goto      Navigate to a URL
   click     Click an element
   drag      Drag one element onto another (approval-gated like click)
+  upload    Put a file in a file input or file chooser (approval-gated like click); the file must be
+            a regular file under PIB_BROWSER_UPLOAD_ROOT (default /home/paperclip/qa-evidence/uploads), 20 MB at most
   fill      Fill a form field
   select    Pick an option in a <select> by label, else value (approval-gated like click)
   text      Get text from an element
@@ -149,6 +157,8 @@ Options:
   --issue PAR-N         Issue identifier (required)
   --url URL            URL to navigate to (for goto)
   --selector SEL       CSS selector (for click, fill, text)
+  --record              open: record the session; close writes <evidence root>/<PAR-n>/<PAR-n>-<step>-<time>.mp4
+  --file PATH           File to upload (for upload, with --selector)
   --viewport WxH       Viewport for open/goto, 320x320 up to 3840x2160 (e.g. 390x844)
   --from SEL --to SEL  Drag source and target selectors (for drag)
   --value VAL          Value to fill (fill) or option label/value (select)
@@ -326,6 +336,11 @@ async function run(argv, env, deps = {}) {
   // Build request
   const args = {};
   if (parsed.viewport !== undefined) args.viewport = parsed.viewport;
+  if (parsed.record && cmd !== 'open') {
+    stderr.write('Error: --record is only for open\n');
+    return 2;
+  }
+  if (parsed.record) args.record = true;
   if (cmd === 'goto') {
     if (!parsed.url) {
       stderr.write('Error: --url is required for goto\n');
@@ -348,6 +363,19 @@ async function run(argv, env, deps = {}) {
     }
     args.from = parsed.from;
     args.to = parsed.to;
+    if (parsed.approval) args.approval = parsed.approval;
+  } else if (cmd === 'upload') {
+    if (!parsed.selector || !parsed.file) {
+      stderr.write('Error: --selector and --file are required for upload\n');
+      return 2;
+    }
+    const f = checkUploadFile(parsed.file, { fs: fsLib, env });
+    if (!f.ok) {
+      stderr.write(`Error: ${f.reason}\n`);
+      return f.exit;
+    }
+    args.selector = parsed.selector;
+    args.file = f.path;
     if (parsed.approval) args.approval = parsed.approval;
   } else if (cmd === 'fill') {
     if (!parsed.selector || !parsed.value) {
@@ -450,6 +478,21 @@ async function run(argv, env, deps = {}) {
       for (const e of entries) stdout.write(`${e.time} ${e.method} ${e.status} ${e.url}\n`);
       stdout.write(`Network log written to ${w.path}\n`);
     }
+    return 0;
+  }
+
+  if (cmd === 'close' && exitCode === 0 && ok && data && data.video) {
+    const evidenceRoot = env.PIB_EVIDENCE_ROOT || '/home/paperclip/qa-evidence';
+    const r = convertRecording({
+      webm: data.video, root: evidenceRoot, issue, step: parsed.step || 'session',
+      now: typeof now === 'function' ? now() : now, fs: fsLib, ...(deps.spawnSync ? { spawnSync: deps.spawnSync } : {})
+    });
+    if (!r.ok) {
+      if (parsed.json) stdout.write(JSON.stringify({ ok: false, webm: r.webm, reason: r.reason }) + '\n');
+      stderr.write(`Error: recording not converted (${r.reason}); webm kept at ${r.webm}\n`);
+      return 3;
+    }
+    stdout.write(parsed.json ? JSON.stringify({ path: r.path }) + '\n' : `Recording written to ${r.path}\n`);
     return 0;
   }
 

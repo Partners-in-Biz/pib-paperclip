@@ -12,9 +12,10 @@ const { checkFill: defaultCheckFill } = require('./fill-rules.cjs');
 const { createErrorLog } = require('./errlog.cjs');
 const { createHandoffSessions, DEFAULT_TIMEOUT_MS } = require('./handoff-session.cjs');
 const { COMMAND_DEADLINE_MS } = require('./auto-login.cjs');
+const { checkUploadFile } = require('./upload-rules.cjs');
 
 // The agent verbs. They all need an agent token and act on that agent's own session.
-const COMMANDS = Object.freeze(['open', 'goto', 'click', 'drag', 'fill', 'select', 'text', 'shot', 'net', 'close']);
+const COMMANDS = Object.freeze(['open', 'goto', 'click', 'drag', 'upload', 'fill', 'select', 'text', 'shot', 'net', 'close']);
 // Person hand-off (PAR-14022): authorised by root's flag, not by an agent token. Opens a window only a person
 // on the VNC screen can use; no agent verb can reach it.
 const HANDOFF_COMMANDS = Object.freeze(['handoff-open']);
@@ -247,6 +248,7 @@ function createDispatcher(deps = {}) {
               guard: makeGuard(origins),
               identity: identityStr,
               ...(viewport ? { viewport } : {}),
+              ...(args.record ? { record: true } : {}),
               ...(alEntry ? { loginTools: true, disablePasswordSaving: alEntry.mode === 'enforce' } : {})
             });
 
@@ -337,13 +339,21 @@ function createDispatcher(deps = {}) {
           return violation || { exit: EXIT.DONE, ok: true };
         }
 
-        if (cmd === 'click' || cmd === 'drag' || cmd === 'select') {
+        if (cmd === 'click' || cmd === 'drag' || cmd === 'select' || cmd === 'upload') {
           const { text, approval } = args;
           const { from, to } = args;
           // A drag is gated like a click on both ends: the destructive-word check sees both selectors.
           const selector = cmd === 'drag' ? (from && to ? `${from} => ${to}` : '') : args.selector;
           if (cmd === 'select' && selector && !args.value) {
             return { exit: EXIT.USAGE, ok: false, reason: 'selector_and_value_required' };
+          }
+          // An upload is gated like a click, after its file passes the upload-root rule (again: the CLI checked it too).
+          let uploadPath;
+          if (cmd === 'upload') {
+            if (!selector) return { exit: EXIT.USAGE, ok: false, reason: 'selector_required' };
+            const f = checkUploadFile(args.file, { env: deps.env || process.env });
+            if (!f.ok) return { exit: f.exit, ok: false, reason: f.reason };
+            uploadPath = f.path;
           }
           if (!selector) {
             return { exit: EXIT.USAGE, ok: false, reason: cmd === 'drag' ? 'from_and_to_required' : 'selector_required' };
@@ -413,6 +423,7 @@ function createDispatcher(deps = {}) {
           }
 
           if (cmd === 'drag') await ctx.drag(from, to);
+          else if (cmd === 'upload') await ctx.upload(selector, uploadPath);
           else if (cmd === 'select') await ctx.select(selector, args.value);
           else {
             const refused = await checkForce({ args, verifyApproval, identityStr, action: [selector, text].filter(Boolean), auth, token, verified: approvalVerified });
@@ -555,9 +566,10 @@ function createDispatcher(deps = {}) {
         }
 
         if (cmd === 'close') {
-          await ctx.close();
+          const closed = await ctx.close();
           sessions.delete(sessionKey);
-          return { exit: EXIT.DONE, ok: true };
+          // A recorded session hands back the webm; the CLI turns it into an mp4 in the evidence folder.
+          return closed && closed.video ? { exit: EXIT.DONE, ok: true, data: { video: closed.video } } : { exit: EXIT.DONE, ok: true };
         }
 
         return { exit: EXIT.USAGE, ok: false, reason: 'unknown_command' };

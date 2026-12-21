@@ -210,11 +210,12 @@ function createPlaywrightBrowser({ playwright, env = {}, profileRoot, displayPoo
     // fetchFromPage, clearSiteCookies, clearNet). Off by default, so an ordinary session's context has
     // exactly the keys it had before. disablePasswordSaving: turn Chromium's password saving off in the
     // profile before launch (the enforce identity only).
-    newContext({ origins = [], guard, identity, viewport, loginTools = false, disablePasswordSaving = false }) {
+    newContext({ origins = [], guard, identity, viewport, record = false, loginTools = false, disablePasswordSaving = false }) {
       const netLog = createNetLog();
       let context = null;
       let page = null;
       let displayLease = null;
+      let videoDir = null;
       const violations = [];
       let initialized = false;
 
@@ -257,6 +258,9 @@ function createPlaywrightBrowser({ playwright, env = {}, profileRoot, displayPoo
           }
         }
 
+        if (record) {
+          videoDir = fs.mkdtempSync(path.join(env.PIB_BROWSER_RECORD_DIR || require('os').tmpdir(), 'pib-rec-'));
+        }
         try {
           context = await pw.chromium.launchPersistentContext(profilePath, {
             headless,
@@ -272,7 +276,8 @@ function createPlaywrightBrowser({ playwright, env = {}, profileRoot, displayPoo
               ? { viewport: { width: 390, height: 844 }, deviceScaleFactor: 3, isMobile: true, hasTouch: true,
                   userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1' }
               : {}),
-            ...(viewport ? { viewport } : {})
+            ...(viewport ? { viewport } : {}),
+            ...(record ? { recordVideo: { dir: videoDir, size: viewport || (env.PIB_BROWSER_MOBILE === '1' ? { width: 390, height: 844 } : { width: 1280, height: 720 }) } } : {})
           });
         } catch (e) {
           if (displayLease) {
@@ -375,6 +380,19 @@ function createPlaywrightBrowser({ playwright, env = {}, profileRoot, displayPoo
         drag: async (from, to) => {
           await ensureInitialized();
           await page.locator(from).dragTo(page.locator(to));
+        },
+
+        // A file input takes the file directly; any other target is clicked and answers with a file chooser.
+        upload: async (selector, file) => {
+          await ensureInitialized();
+          const loc = page.locator(selector);
+          const isFileInput = await loc.evaluate((el) => el.tagName === 'INPUT' && el.type === 'file');
+          if (isFileInput) {
+            await loc.setInputFiles(file);
+          } else {
+            const [chooser] = await Promise.all([page.waitForEvent('filechooser'), loc.click()]);
+            await chooser.setFiles(file);
+          }
         },
 
         click: async (selector, text, opts = {}) => {
@@ -497,9 +515,12 @@ function createPlaywrightBrowser({ playwright, env = {}, profileRoot, displayPoo
         },
 
         close: async () => {
+          let video = null;
           try {
             if (context) {
+              const rec = videoDir && page && page.video ? page.video() : null;
               await context.close();
+              if (rec) video = await rec.path();
               context = null;
               page = null;
             }
@@ -510,6 +531,7 @@ function createPlaywrightBrowser({ playwright, env = {}, profileRoot, displayPoo
               try { await lease.release(); } catch (e) {}
             }
           }
+          return video ? { video } : undefined;
         },
 
         violations: () => violations
