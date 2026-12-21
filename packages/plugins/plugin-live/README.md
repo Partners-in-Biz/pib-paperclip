@@ -13,8 +13,13 @@ Wave 1 pilot is the Paperclip UI Storybook; no Honk contact.
 ## Worker (T6b, `src/worker/`)
 
 Company config (owner-set): `signingKey` (a Paperclip secret) and `projects`, a list of `{ projectId, profile }`.
-A profile is `{ name, command: [argv], workdir (relative to the task's workspace), env, nodeEnv }`. A profile that
-declares `egress` is refused (wave 1 has no outbound network); the gateway validates it again.
+A profile is `{ name, command: [argv], workdir (relative to the task's workspace), env, nodeEnv, limits }`. A profile
+that declares `egress` is refused (wave 1 has no outbound network); the gateway validates it again.
+
+`limits` is optional: `{ memoryMax (bytes, 64 MiB to 6 GiB), pidsMax (16-1024) }`, the gateway's ranges. The worker
+always sends a `memoryMax` to `/start`: the profile's, or 4 GiB when it sets none. The gateway's own default (1.5 GiB)
+OOM-kills a cold `storybook dev` while Vite bundles dependencies (PAR-21979: the process tree peaked at 3.0 GiB RSS in
+a fresh pib-paperclip worktree with the page loaded). `pidsMax` is sent only when set (gateway default 256).
 
 Events:
 - `agent.run.started` on a task in an enabled project: `POST /previews`, then `POST /previews/:id/start` with the

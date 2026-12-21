@@ -9,7 +9,7 @@
  */
 import { posix } from "node:path";
 import type { PluginContext, PluginEvent } from "@paperclipai/plugin-sdk";
-import { LiveConfigError, projectConfig, readLiveConfig } from "./config.js";
+import { LiveConfigError, projectConfig, readLiveConfig, startLimits } from "./config.js";
 import type { GatewayClient } from "./gateway.js";
 import type { LiveIssueState, LiveStore, PreviewRecord } from "./state.js";
 
@@ -109,7 +109,8 @@ export function createLifecycle({ ctx, store, gateway, now, emit, schedule }: Li
     if (!reg.ok || !str(reg.body.id) || !str(reg.body.host)) return refused(reg.body.message ?? `The preview gateway refused (${reg.body.error ?? reg.status}).`);
     const ids = { id: reg.body.id, host: reg.body.host };
     const { name, command, env, nodeEnv } = entry.profile;
-    const started = await gateway.start(ids.id, { name, command, cwd, env, ...(nodeEnv ? { nodeEnv } : {}) });
+    const limits = startLimits(entry.profile);
+    const started = await gateway.start(ids.id, { name, command, cwd, env, ...(nodeEnv ? { nodeEnv } : {}), limits });
     if (!started.ok) return refused(started.body.message ?? `The preview did not start (${started.body.error ?? started.status}).`, ids);
     await record(issueId, companyId, { ...base, ...ids, profile: name, status: "running", error: null });
   }

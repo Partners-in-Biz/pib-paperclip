@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 import { AGENT, CO, CONFIG, ISSUE, KEY, PLAIN_ISSUE, UNLABELLED_ISSUE, CAPS_ISSUE, PROFILE, RUN, USER, runCtx, startLive, startRun, userActor, type Live } from "./helpers.js";
 import { AMBER_MS, COALESCE_MS, flatText, pageDataBlock, pinCommentBody } from "../src/worker/pins.js";
 import { previewCwd, WORKSPACE_RETRY_MS } from "../src/worker/lifecycle.js";
-import { safeWorkdir } from "../src/worker/config.js";
+import { DEFAULT_MEMORY_MAX, LiveConfigError, parseProfile, safeWorkdir } from "../src/worker/config.js";
 import { checkPersonForIssue } from "../src/worker/authz.js";
 
 // The gateway's own verifier: a token the worker mints must pass it (tests the shared format, not a copy of it).
@@ -11,6 +11,10 @@ const gatewayToken = (await import(fileURLToPath(new URL("../../../../services/p
   verifyToken: (keyring: unknown, token: string, opts: Record<string, unknown>) => { previewId: string; userId: string };
   createKeyring: (o: { current: string }) => unknown;
   JtiStore: new () => unknown;
+};
+// The gateway's own profile parser: the /start body the worker sends must pass it.
+const gatewayProfile = (await import(fileURLToPath(new URL("../../../../services/pib-live-gateway/src/lifecycle/profile.mjs", import.meta.url)))) as {
+  parseProfile: (spec: unknown, opts?: Record<string, unknown>) => { limits: { memoryMax: number; pidsMax: number } };
 };
 
 const comments = async (live: Live, issueId = ISSUE) => live.posted.filter((c) => c.issueId === issueId);
@@ -34,8 +38,41 @@ describe("run events", () => {
     const posts = live.gateway.calls.filter((c) => c.method === "POST");
     expect(posts.map((c) => c.path.replace(/pv\d+/, ":id"))).toEqual(["/previews", "/previews/:id/start"]);
     expect(posts[0]!.body).toEqual({ issueId: ISSUE, companyId: CO, profile: "storybook" });
-    expect(posts[1]!.body).toEqual({ profile: { name: "storybook", command: PROFILE.command, cwd: "/srv/wt/PAR-1/ui", env: PROFILE.env } });
+    expect(posts[1]!.body).toEqual({
+      profile: { name: "storybook", command: PROFILE.command, cwd: "/srv/wt/PAR-1/ui", env: PROFILE.env, limits: { memoryMax: DEFAULT_MEMORY_MAX } },
+    });
     expect(state(live)!.preview).toMatchObject({ status: "running", runId: RUN, profile: "storybook", error: null });
+  });
+
+  it("a profile without limits starts with the 4 GiB memory default, which the gateway accepts over its own 1.5 GiB", async () => {
+    expect(DEFAULT_MEMORY_MAX).toBe(4 * 1024 ** 3);
+    const live = await startLive();
+    await startRun(live);
+    const start = live.gateway.calls.find((c) => c.path.endsWith("/start"))!.body as { profile: Record<string, unknown> };
+    expect(start.profile.limits).toEqual({ memoryMax: DEFAULT_MEMORY_MAX });
+    expect(gatewayProfile.parseProfile(start.profile, { checkCwd: false }).limits).toEqual({ memoryMax: DEFAULT_MEMORY_MAX, pidsMax: 256 });
+  });
+
+  it("profile limits pass through to /start as set, and the gateway accepts them", async () => {
+    const limits = { memoryMax: 5 * 1024 ** 3, pidsMax: 512 };
+    const live = await startLive({ ...CONFIG, projects: [{ projectId: "proj-live", profile: { ...PROFILE, limits } }] });
+    await startRun(live);
+    const start = live.gateway.calls.find((c) => c.path.endsWith("/start"))!.body as { profile: Record<string, unknown> };
+    expect(start.profile.limits).toEqual(limits);
+    expect(gatewayProfile.parseProfile(start.profile, { checkCwd: false }).limits).toEqual(limits);
+
+    // Only pidsMax set: memory still gets the default.
+    const pidsOnly = await startLive({ ...CONFIG, projects: [{ projectId: "proj-live", profile: { ...PROFILE, limits: { pidsMax: 128 } } }] });
+    await startRun(pidsOnly);
+    const body = pidsOnly.gateway.calls.find((c) => c.path.endsWith("/start"))!.body as { profile: Record<string, unknown> };
+    expect(body.profile.limits).toEqual({ memoryMax: DEFAULT_MEMORY_MAX, pidsMax: 128 });
+  });
+
+  it("limits outside the gateway's ranges are refused on the card and never reach the gateway", async () => {
+    const live = await startLive({ ...CONFIG, projects: [{ projectId: "proj-live", profile: { ...PROFILE, limits: { memoryMax: 8 * 1024 ** 3 } } }] });
+    await startRun(live);
+    expect(live.gateway.calls).toEqual([]);
+    expect(state(live)!.preview).toMatchObject({ status: "refused", error: expect.stringMatching(/memoryMax must be 64 MiB to 6 GiB/) });
   });
 
   it("a fresh isolated task whose workspace is attached after run.started still gets its preview", async () => {
@@ -371,6 +408,29 @@ describe("helpers", () => {
     expect(previewCwd("relative/path", "ui")).toBeNull();
     for (const bad of ["../x", "/etc", "a/../../b", "a\\b"]) expect(() => safeWorkdir(bad), bad).toThrow();
     expect(safeWorkdir("./ui/")).toBe("ui");
+  });
+
+  it("parseProfile validates limits against the gateway's ranges", () => {
+    const base = { name: "storybook", command: ["storybook"] };
+    expect(parseProfile(base).limits).toBeUndefined();
+    expect(parseProfile({ ...base, limits: { memoryMax: 64 * 1024 ** 2, pidsMax: 16 } }).limits).toEqual({ memoryMax: 64 * 1024 ** 2, pidsMax: 16 });
+    expect(parseProfile({ ...base, limits: { memoryMax: 6 * 1024 ** 3, pidsMax: 1024 } }).limits).toEqual({ memoryMax: 6 * 1024 ** 3, pidsMax: 1024 });
+    const bad = [
+      { memoryMax: 64 * 1024 ** 2 - 1 },
+      { memoryMax: 6 * 1024 ** 3 + 1 },
+      { memoryMax: 1.5e9 + 0.5 },
+      { memoryMax: "3G" },
+      { pidsMax: 15 },
+      { pidsMax: 1025 },
+      { cpuMax: 1 },
+      [],
+      "3G",
+    ];
+    for (const limits of bad) expect(() => parseProfile({ ...base, limits }), JSON.stringify(limits)).toThrow(LiveConfigError);
+    // The gateway refuses the same values.
+    for (const limits of bad) {
+      expect(() => gatewayProfile.parseProfile({ ...base, cwd: "/srv", limits }, { checkCwd: false }), JSON.stringify(limits)).toThrow();
+    }
   });
 });
 
