@@ -5,7 +5,7 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { NAME_PATTERN } from "../../plugin-crm/src/drive/save.js";
 import { ORIGIN, ORIGIN_ID } from "../src/constants.js";
-import { costCsvName } from "../src/cost-report-job.js";
+import { costCsvName, runCostReport } from "../src/cost-report-job.js";
 import { saveTeam } from "../src/roles.js";
 import { COMPANY, embeddedAvailable } from "./helpers/pg.js";
 import { startWorlds, type Hybrid } from "./helpers/hybrid.js";
@@ -67,5 +67,14 @@ d("monthly cost report job (Postgres)", () => {
     await w.jobs.get("cost-report-month")!();
     expect(reports(w)).toHaveLength(1);
     expect(reports(w)[0]!.id).toBe(issue!.id);
+  });
+
+  it("still opens the issue when Drive never answers, and says the CSV was not saved", async () => {
+    const w = await make();
+    (w.ctx.events as { emit: unknown }).emit = async () => undefined; // no ack
+    const out = await runCostReport(w.env, A, OP, "2026-11", 50);
+    expect(out.action).toBe("opened");
+    expect(reports(w)).toHaveLength(1);
+    expect(reports(w)[0]!.description).toContain("CSV not saved to Drive");
   });
 });

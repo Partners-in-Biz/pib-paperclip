@@ -22,7 +22,7 @@ export function costCsvName(now: Date, month: string): string {
 export type CostReportAction = { action: "opened" | "updated"; issueId: string } | { action: "no_operator"; issueId: null };
 
 /** One company's report for a closed month: one issue per company-month; a rerun updates its description. */
-export async function runCostReport(env: Env, companyId: string, operatorAgentId: string | null, month = previousMonth(env.now())): Promise<CostReportAction> {
+export async function runCostReport(env: Env, companyId: string, operatorAgentId: string | null, month = previousMonth(env.now()), ackTimeoutMs = COST_CSV_ACK_TIMEOUT_MS): Promise<CostReportAction> {
   if (!operatorAgentId) return { action: "no_operator", issueId: null };
   const report = await projectCostReport(env, companyId, month);
   // A Drive that does not answer never fails the report: the issue says the CSV was not saved.
@@ -34,7 +34,7 @@ export async function runCostReport(env: Env, companyId: string, operatorAgentId
     bytes: Buffer.from(report.csv, "utf8"),
     subfolder: "04 Reports",
     ownWork: true,
-    timeoutMs: COST_CSV_ACK_TIMEOUT_MS,
+    timeoutMs: ackTimeoutMs,
   });
   const csvLine = saved.status === "saved" ? `CSV on Drive: ${saved.url}` : `CSV not saved to Drive (${saved.status === "failed" ? saved.reason : "no answer"}); the next run saves it.`;
   if (saved.status !== "saved") env.ctx.logger.info("Cost report CSV not saved", { companyId, month, status: saved.status });
