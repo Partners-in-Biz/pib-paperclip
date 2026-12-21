@@ -277,7 +277,7 @@ export async function startPg(): Promise<PgHarness> {
       );
     },
     async reset() {
-      for (const table of ["memory_feedback", "memory_briefs", "memory_facts", "crm_companies", "crm_contacts", "asks", "activity", "onboarding", "health_warnings", "company_profile", "attestations", "client_revenue", "client_closers", "closeout_reviews", "improvements", "goals", "goal_values", "business_reviews", "credentials", "roles", "health_issues", "brief_issues", "snapshots", "acceptance_runs", "acceptance_requests", "plugin_versions", "eval_results", "repairs", "growth_ledger", "growth_metrics", "hosted_usage"]) await client.query(`DELETE FROM ${NAMESPACE}.${table}`);
+      for (const table of ["memory_feedback", "memory_briefs", "memory_facts", "crm_companies", "crm_contacts", "asks", "activity", "onboarding", "health_warnings", "company_profile", "attestations", "client_revenue", "client_closers", "closeout_reviews", "improvements", "goals", "goal_values", "business_reviews", "credentials", "roles", "health_issues", "brief_issues", "snapshots", "acceptance_runs", "acceptance_requests", "plugin_versions", "eval_results", "repairs", "growth_ledger", "growth_metrics", "hosted_usage", "client_ad_spend"]) await client.query(`DELETE FROM ${NAMESPACE}.${table}`);
       await client.query("DELETE FROM public.heartbeat_runs");
       await client.query("DELETE FROM public.finance_events");
       await client.query("DELETE FROM public.cost_events");

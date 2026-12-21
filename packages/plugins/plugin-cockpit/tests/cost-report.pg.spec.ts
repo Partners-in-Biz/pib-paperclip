@@ -184,7 +184,8 @@ d("project cost report (Postgres)", () => {
     // c2 links B's project id too: it is not a project of A, so nothing of B is added.
     expect(clients[1]).toMatchObject({ runs: 0, cashUsd: 0.95 });
     expect(out.data.sharedProjects).toEqual([{ projectId: P.seo, label: "SEO", clients: ["Agency", "Velox Ltd"] }]);
-    expect(out.data.markdown).toContain("not yet attributed");
+    // The ad spend was read (none this month): no ad cell says "not yet attributed".
+    expect(out.data.markdown).not.toContain("not yet attributed");
   });
 
   it("every statement the report ran passed the host's read rules and names no per-person column", async () => {

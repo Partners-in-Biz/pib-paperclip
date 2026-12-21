@@ -1,5 +1,9 @@
 # Cockpit changelog
 
+## 0.48.0
+
+- STOP-FIRST (new migration `018_client_ad_spend.sql`; no new capability: `events.subscribe` was already listed). Ad spend per client in the project cost report (PAR-21595, PAR-21483 T6). The Cockpit subscribes to Paid ads' `ads.spend.daily {scopeKey, day, currency, spendMinor, asOf}` (Ads 0.6.0) and upserts one row per scope, day and currency in `client_ad_spend`. The value is the full day, so a restated day replaces it, and an older read that arrives late never overwrites a newer one (`as_of`). `project-cost-report` and the monthly job now show, per plan Q15: `company:` scopes as "Client media spend (pass-through)" on that client's row (a scope whose company the CRM list did not return still gets a client row); `contact:` scopes on one row "Client media spend, contact scope (not matched to a CRM company)", with the CSV listing each contact; and `own` on "Own ad spend (company cost)", in a new column of its own (CSV `own_ad_spend`), counted in the totals but never added to cash AI. Ad spend is never put on a project row, and client media spend is never in the totals. The amounts stay in the ad currency. If the ad spend cannot be read, the ad cells say "not yet attributed" and a note gives the reason. **Rollback:** reinstall 0.47.0. The table is then ignored and can be dropped.
+
 ## 0.47.0
 
 - Src and manifest, no new capability (normal release; PAR-21588, PAR-21483 T2b). New monthly job `cost-report-month` (`0 5 1 * *`, `src/cost-report-job.ts`): for the month that just ended, one Operator issue per company-month (`originId cockpit:cost-month:<companyId>:<YYYY-MM>`, no project; a rerun updates the description) and the CSV saved to the company Drive as `YYYY-MM-DD Project cost report YYYY-MM v1.csv` (kind `company`, `04 Reports`). A Drive that does not answer leaves a line in the issue; it never fails the report. Does nothing for a company without an Operator. **Rollback:** reinstall 0.46.0; opened issues stay.

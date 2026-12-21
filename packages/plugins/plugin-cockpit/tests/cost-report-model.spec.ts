@@ -6,7 +6,10 @@ import {
   COST_COLUMNS,
   CSV_HEADER,
   NOTIONAL_HEADER,
+  CONTACT_AD_SPEND,
   NOT_YET_ATTRIBUTED,
+  OWN_AD_SPEND,
+  adSpendDays,
   costReport,
   costReportCsv,
   costReportMarkdown,
@@ -142,11 +145,55 @@ describe("rendering", () => {
 
   it("CSV: quoted, formula-safe, per-plugin rows instead of the shared total", () => {
     const csv = costReportCsv(closed).split("\r\n");
-    expect(csv[0]).toBe('row_kind,row_key,label,agent_hours,runs,"notional, covered by subscription",cash_usd,cash_other_currencies,cash_by_biller,generations,unknown_billing,client_media_spend');
-    expect(csv).toContain(`project,${P2},"'=HYPERLINK(evil), Inc",0.00,0,0.00,0.25,,google USD 0.25,0,2,`);
-    expect(csv.filter((l) => l.startsWith("shared_plugin,"))).toEqual(["shared_plugin,plugin:partnersinbiz.crm,Shared plugin AI: partnersinbiz.crm,0.00,0,0.00,0.10,,google USD 0.10,0,0,", "shared_plugin,plugin:partnersinbiz.seo,Shared plugin AI: partnersinbiz.seo,0.00,0,0.00,0.05,,google USD 0.05,0,0,"]);
+    expect(csv[0]).toBe('row_kind,row_key,label,agent_hours,runs,"notional, covered by subscription",cash_usd,cash_other_currencies,cash_by_biller,generations,unknown_billing,client_media_spend,own_ad_spend');
+    expect(csv).toContain(`project,${P2},"'=HYPERLINK(evil), Inc",0.00,0,0.00,0.25,,google USD 0.25,0,2,,`);
+    expect(csv.filter((l) => l.startsWith("shared_plugin,"))).toEqual(["shared_plugin,plugin:partnersinbiz.crm,Shared plugin AI: partnersinbiz.crm,0.00,0,0.00,0.10,,google USD 0.10,0,0,,", "shared_plugin,plugin:partnersinbiz.seo,Shared plugin AI: partnersinbiz.seo,0.00,0,0.00,0.05,,google USD 0.05,0,0,,"]);
     expect(csvField("-1.20")).toBe("-1.20");
     expect(csvField("@cmd")).toBe("'@cmd");
+  });
+});
+
+describe("ad spend rows (plan Q15)", () => {
+  const withAds = (adSpend: CostReportInput["adSpend"]) =>
+    costReport(
+      input({
+        adSpend,
+        clients: [{ clientRef: "company:c1", name: "Velox Ltd", projectIds: [P1] }],
+      }),
+    );
+
+  it("not read: the client cells say not yet attributed and a note gives the reason", () => {
+    const r = costReport(input({ adSpend: null, adSpendNote: "db down" }));
+    expect(r.adSpendRead).toBe(false);
+    expect(r.notes.join("\n")).toContain("Ad spend not read this time (db down)");
+    expect(costReportMarkdown(r)).toContain(NOT_YET_ATTRIBUTED);
+  });
+
+  it("company on the client row, contact on one row, own on its own row and column; never on a project row or in cash", () => {
+    const r = withAds([
+      { scopeKey: "company:c1", currency: "ZAR", spendMinor: 1000 },
+      { scopeKey: "company:c1", currency: "USD", spendMinor: 50 },
+      { scopeKey: "contact:k1", currency: "ZAR", spendMinor: 300 },
+      { scopeKey: "own", currency: "ZAR", spendMinor: 700 },
+    ]);
+    expect(r.rows.filter((x) => x.kind === "project").every((x) => !Object.keys(x.mediaSpend).length && !Object.keys(x.ownAdSpend).length)).toBe(true);
+    expect(r.rows.find((x) => x.key === "company:c1")).toMatchObject({ kind: "client", mediaSpend: { USD: 50, ZAR: 1000 } });
+    expect(r.rows.find((x) => x.kind === "contact_ads")).toMatchObject({ label: CONTACT_AD_SPEND, mediaSpend: { ZAR: 300 } });
+    expect(r.rows.find((x) => x.kind === "own_ads")).toMatchObject({ label: OWN_AD_SPEND, ownAdSpend: { ZAR: 700 }, cashUsd: 0 });
+    const base = costReport(input({ adSpend: [] }));
+    expect(r.totals.cashUsd).toBe(base.totals.cashUsd);
+    expect(r.totals.cashOther).toEqual(base.totals.cashOther);
+    expect(r.totals.ownAdSpend).toEqual({ ZAR: 700 });
+    // The kind order: projects, No project, Shared plugin AI, own ads, contact scope, clients.
+    const kinds = r.rows.map((x) => x.kind);
+    expect(kinds.indexOf("own_ads")).toBeLessThan(kinds.indexOf("contact_ads"));
+    expect(kinds.indexOf("contact_ads")).toBeLessThan(kinds.indexOf("client"));
+    expect(costReportMarkdown(r)).toContain("| **Total (projects, No project, Shared plugin AI, Own ad spend)** |");
+  });
+
+  it("adSpendDays: a closed month is its calendar days; a partial month runs through today", () => {
+    expect(adSpendDays(reportBounds("2026-11", NOW))).toEqual({ from: "2026-11-01", to: "2026-12-01" });
+    expect(adSpendDays(reportBounds("2026-12", NOW))).toEqual({ from: "2026-12-01", to: "2026-12-22" });
   });
 });
 

@@ -77,6 +77,7 @@ import { HIRE_MATCH_ROLES, HIRE_ROLES } from "./hire.js";
 import { activeAgentIdsOf, parseSnapshot, teamSignature } from "./merge.js";
 import { NAMESPACE } from "./namespace.js";
 import { onDealWon, onInvoicePaid } from "./onboarding.js";
+import { ADS_SPEND_DAILY_EVENT, onAdSpendDaily } from "./ad-spend.js";
 import { onSocialPostsAtRisk } from "./social-at-risk.js";
 import { onOutreachLoosenRequested } from "./outreach-loosen.js";
 import { ownSetupStatus, ownSnapshot } from "./own.js";
@@ -315,6 +316,14 @@ export function registerCockpit(ctx: PluginContext, env: Env = createEnv(ctx)): 
       await onInvoicePaid(env, event);
     } catch (error) {
       ctx.logger.info("Cockpit invoice.paid handling failed", { error: message(error) });
+    }
+  });
+  // Paid ads' spend per scope per day, for the monthly cost report (PAR-21483 T6): the full day's value, so a restated day replaces it.
+  ctx.events.on(pluginEvent(PIB_PLUGINS.ads, ADS_SPEND_DAILY_EVENT), async (event) => {
+    try {
+      await onAdSpendDaily(ctx, event, env.now());
+    } catch (error) {
+      ctx.logger.info("Cockpit ads.spend.daily handling failed", { error: message(error) });
     }
   });
   // Social's posts 12 h or less from their time and still not scheduled: one owner card per scope, no effect (PAR-17962).

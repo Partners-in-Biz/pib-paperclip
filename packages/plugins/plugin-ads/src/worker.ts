@@ -75,6 +75,7 @@ import { adsSetupStatus } from "./setup-status.js";
 import { sweepCaps } from "./sweeper.js";
 import { campaignCapsRecord, setCampaignCap } from "./campaign-caps.js";
 import { syncCompany } from "./sync.js";
+import { RESEND_DAYS, emitAdSpend } from "./spend-event.js";
 import { SKILLS } from "./skills.js";
 import { ADS_TOOLS } from "./tools.js";
 
@@ -552,14 +553,25 @@ const plugin = definePlugin({
     registerJob(ctx, "sync-insights", async () => {
       const runs = await forEachCompany(ctx, async (rt) => {
         const sync = await syncCompany(rt);
+        // The days this sync read, as full per-scope totals for the Cockpit cost report (PAR-21483 T6). Never fails the sync.
+        const readDays = Math.max(0, ...sync.results.filter((r) => r.ok).map((r) => r.days));
+        const spend = readDays > 0 ? await emitAdSpend(rt, readDays).catch((error) => {
+          rt.ctx.logger.info("Ad spend events skipped", { error: errorMessage(error) });
+          return { sent: 0, failed: 1 };
+        }) : { sent: 0, failed: 0 };
         const evaluated = await evaluateCompany(rt);
         // The daily results report is a convenience on top of the alerts: a failure here must never fail the sync job.
         const report = await postDailyReports(rt).catch((error) => {
           rt.ctx.logger.info("Ads daily report skipped", { error: errorMessage(error) });
           return { day: "", reports: 0 };
         });
-        return { accounts: sync.accounts, ok: sync.ok, failed: sync.failed, skipped: sync.skipped, alertsNew: evaluated.alertsNew, issuesOpened: evaluated.issuesOpened, pauseRequests: evaluated.pauseRequests, errors: evaluated.errors.length, reports: report.reports };
+        return { accounts: sync.accounts, ok: sync.ok, failed: sync.failed, skipped: sync.skipped, alertsNew: evaluated.alertsNew, issuesOpened: evaluated.issuesOpened, pauseRequests: evaluated.pauseRequests, errors: evaluated.errors.length, reports: report.reports, spendEvents: spend.sent };
       });
+      return { companies: runs.length, failed: runs.filter((r) => r.error).length, runs };
+    });
+    // Daily: send the last 35 days of ad spend again, so a Cockpit that missed an event (or was installed later) heals (PAR-21483 T6).
+    registerJob(ctx, "resend-ad-spend", async () => {
+      const runs = await forEachCompany(ctx, (rt) => emitAdSpend(rt, RESEND_DAYS));
       return { companies: runs.length, failed: runs.filter((r) => r.error).length, runs };
     });
     // Keep tokens alive, resolve old alerts, tidy sign-in sessions, link a hire whose agent has appeared.

@@ -59,6 +59,12 @@ const manifest: PaperclipPluginManifestV1 = {
       schedule: "11 */3 * * *",
     },
     {
+      jobKey: "resend-ad-spend",
+      displayName: "Send ad spend to the cost report",
+      description: "Daily: sends the Cockpit each scope's spend per day for the last 35 days (the full day's value, so a restated day replaces the old one), so the monthly project cost report has client media spend and own ad spend even after a missed event. Read-only; never changes an ad.",
+      schedule: "41 4 * * *",
+    },
+    {
       jobKey: "refresh-connections",
       displayName: "Keep sign-ins alive",
       description: "Renews tokens before they lapse (Meta's long-lived token within 10 days of the end, Google's access token within minutes), flags a sign-in that must be done again, resolves old alerts.",
