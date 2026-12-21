@@ -1,5 +1,9 @@
 # Crm changelog
 
+## 0.69.1
+
+- Src-only (PAR-21847). The canary client's lead form takes an unsigned enquiry from a canary address (`@canary.invalid` or another `.invalid` name) without a Turnstile token, so the acceptance journey's `leadForm.curl` and dogfood can seed canary leads once the company has Turnstile on. Any other address on the canary form, and every address on every other form, still needs the check; rate limits, honeypot and spam checks still apply. Spec `tests/canary.spec.ts`. No migration, no new capability. Rollback: deploy 0.69.0.
+
 ## 0.69.0
 
 - Every full share (nightly and `crm.resync`) ends with `company.present` and `contact.present`: the live company and contact ids of that Paperclip company, with `asOf` taken before the reads (PAR-21841, kit 0.54.0). Consumers on kit 0.54.0 drop the records the CRM no longer has, which heals deletes they missed (the canary stayed in Campaigns because its second `company.deleted` was deduped before PAR-20852). The 15-minute window sends no lists. Spec `tests/sync.spec.ts`. No migration, no new capability; a normal plugin reload. Rollback: deploy 0.68.1 (consumers simply get no lists).
