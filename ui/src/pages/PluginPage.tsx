@@ -50,8 +50,8 @@ export function PluginPage() {
   );
 
   const { data: contributions } = useQuery({
-    queryKey: queryKeys.plugins.uiContributions,
-    queryFn: () => pluginsApi.listUiContributions(),
+    queryKey: queryKeys.plugins.uiContributionsFor(resolvedCompanyId),
+    queryFn: () => pluginsApi.listUiContributions(resolvedCompanyId),
     enabled: !!resolvedCompanyId && (!!pluginId || !!pluginRoutePath),
   });
 

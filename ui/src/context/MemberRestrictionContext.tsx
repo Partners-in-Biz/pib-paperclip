@@ -16,6 +16,8 @@ export interface MemberRestrictionContextValue extends MemberRestrictionState {
   loading: boolean;
   /** True when the screen hides a menu entry for this company-relative path. */
   isPageHidden: (path: string) => boolean;
+  /** The route's company, whose restriction this is; the Apps list is fetched for it (PAR-21651). */
+  companyId?: string | null;
 }
 
 const UNRESTRICTED_CONTEXT: MemberRestrictionContextValue = {
@@ -46,7 +48,12 @@ export function MemberRestrictionProvider({ children }: { children: ReactNode })
 
   const value = useMemo<MemberRestrictionContextValue>(() => {
     const state = memberRestrictionFor(session?.memberRestrictions, routeCompanyId);
-    return { ...state, loading: isLoading, isPageHidden: (path) => isPageHiddenForMember(state, path) };
+    return {
+      ...state,
+      loading: isLoading,
+      isPageHidden: (path) => isPageHiddenForMember(state, path),
+      companyId: routeCompanyId ?? null,
+    };
   }, [isLoading, routeCompanyId, session?.memberRestrictions]);
 
   return <MemberRestrictionContext.Provider value={value}>{children}</MemberRestrictionContext.Provider>;

@@ -160,6 +160,44 @@ describeDb("Apps menu: ui-contributions lists only his open plugins (PAR-12608 4
     }
   });
 
+  it("PAR-21651: with companyId only that company's restriction applies; without it the intersection stays", async () => {
+    await db.insert(companyMemberships).values(
+      { companyId: id.X!, principalType: "user", principalId: R, membershipRole: "owner", status: "active" });
+    try {
+      await setList(id.Y!, [CRM]);
+      actor = await boardFor(R);
+      const scoped = async (app: express.Express, companyId: string) => {
+        const res = await request(app).get(`/api/plugins/ui-contributions?companyId=${companyId}`);
+        expect(res.status, JSON.stringify(res.body)).toBe(200);
+        return (res.body as Array<{ pluginKey: string }>).map((row) => row.pluginKey).sort();
+      };
+      for (const app of [bare, guarded]) {
+        expect(await scoped(app, id.X!)).toEqual([CRM, WIKI].sort());
+        expect(await scoped(app, id.Y!)).toEqual([CRM]);
+        expect(await listed(app)).toEqual([CRM]);
+      }
+      // Without the carried membership the restriction is read from the database.
+      actor = { type: "board", userId: R, source: "session", companyIds: [id.X!, id.Y!] };
+      expect(await scoped(bare, id.X!)).toEqual([CRM, WIKI].sort());
+      expect(await scoped(bare, id.Y!)).toEqual([CRM]);
+      await setMode("report");
+      actor = await boardFor(R);
+      expect(await scoped(guarded, id.Y!)).toEqual([CRM, WIKI].sort());
+    } finally {
+      await db.delete(companyMemberships).where(and(eq(companyMemberships.companyId, id.X!), eq(companyMemberships.principalId, R)));
+    }
+  });
+
+  it("PAR-21651: a companyId he is no member of is 403 and lists nothing; an empty one is 400", async () => {
+    await setList(id.Y!, [CRM]);
+    actor = await boardFor(R);
+    const denied = await request(guarded).get(`/api/plugins/ui-contributions?companyId=${id.X}`);
+    expect(denied.status).toBe(403);
+    expect(JSON.stringify(denied.body)).not.toContain(WIKI);
+    const empty = await request(bare).get("/api/plugins/ui-contributions?companyId=");
+    expect(empty.status).toBe(400);
+  });
+
   it.each(["report", "off"] as const)("mode %s filters nothing", async (mode) => {
     await setMode(mode);
     actor = await boardFor(R);
@@ -180,6 +218,15 @@ describeDb("Apps menu: ui-contributions lists only his open plugins (PAR-12608 4
     expect(res.status).toBe(503);
     expect(res.body).toMatchObject({ code: "MEMBER_RESTRICTION_UNAVAILABLE" });
     expect(Array.isArray(res.body)).toBe(false);
+    expect(JSON.stringify(res.body)).not.toContain(CRM);
+  });
+
+  it("PAR-21651: failing read with companyId is 503 and lists no plugin (fail-closed per company)", async () => {
+    actor = await boardFor(R);
+    failRead.on = true;
+    const res = await request(bare).get(`/api/plugins/ui-contributions?companyId=${id.Y}`);
+    expect(res.status).toBe(503);
+    expect(res.body).toMatchObject({ code: "MEMBER_RESTRICTION_UNAVAILABLE" });
     expect(JSON.stringify(res.body)).not.toContain(CRM);
   });
 });

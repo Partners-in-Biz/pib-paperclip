@@ -76,7 +76,10 @@ export async function assertPluginOpenForActor(
 }
 
 /**
- * The Apps menu (4.8, AC-K4): `GET /plugins/ui-contributions` names no
+ * The Apps menu (4.8, AC-K4). With `companyId` (the company being viewed,
+ * access already checked by the route) only that company's restriction
+ * applies: unrestricted there, he gets every plugin; restricted under
+ * `enforce`, only his list (PAR-21651). Without `companyId` the call names no
  * company, so for a signed-in user restricted under `enforce` in any company
  * it keeps only the plugins open to him in every such company. A person who is
  * owner in X and restricted in Y therefore sees Y's list in X too, the rule of
@@ -89,9 +92,17 @@ export async function filterPluginsOpenForPerson<T extends { pluginKey: string }
   actor: { type: string; userId?: string | null; source?: string; isInstanceAdmin?: boolean;
     memberships?: Array<Partial<ActorCompanyMembership> & { companyId: string }> },
   rows: T[],
+  companyId: string | null = null,
 ): Promise<T[]> {
   const personId = actor.type === "board" ? actor.userId : null;
   if (!personId || actor.source === "local_implicit" || actor.isInstanceAdmin || memberRestrictionKillSwitchOn()) return rows;
+  if (companyId) {
+    const carried = actor.memberships?.find((membership) => membership.companyId === companyId) ?? null;
+    const restriction = await memberRestrictionForMembership(deps.resolve, personId, companyId, carried);
+    if (!restriction.restricted || restriction.mode !== "enforce") return rows;
+    const open = new Set(restriction.pluginKeys);
+    return rows.filter((row) => open.has(row.pluginKey));
+  }
   const memberships = actor.memberships ?? await loadActorMemberships(deps.db, { userId: personId, activeOnly: false });
   const openLists: ReadonlyArray<string>[] = [];
   for (const membership of memberships) {

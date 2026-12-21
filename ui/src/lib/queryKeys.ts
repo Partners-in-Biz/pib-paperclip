@@ -774,7 +774,11 @@ export const queryKeys = {
     examples: ["plugins", "examples"] as const,
     detail: (pluginId: string) => ["plugins", pluginId] as const,
     health: (pluginId: string) => ["plugins", pluginId, "health"] as const,
+    /** No company (instance-wide intersection); also the prefix of every company key. */
     uiContributions: ["plugins", "ui-contributions"] as const,
+    /** Scoped to the company being viewed: its restriction alone filters the list (PAR-21651). */
+    uiContributionsFor: (companyId: string | null | undefined) =>
+      companyId ? (["plugins", "ui-contributions", companyId] as const) : (["plugins", "ui-contributions"] as const),
     config: (pluginId: string, companyId: string) =>
       ["plugins", pluginId, "companies", companyId, "config"] as const,
     localFolders: (pluginId: string, companyId: string) =>

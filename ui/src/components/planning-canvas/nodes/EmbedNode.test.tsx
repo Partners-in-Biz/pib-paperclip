@@ -28,7 +28,7 @@ beforeEach(() => {
   vi.stubGlobal("__paperclipPluginBridge__", {});
   vi.stubGlobal("fetch", vi.fn(() => new Promise<Response>(() => {})));
   client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } });
-  client.setQueryData(queryKeys.plugins.uiContributions, [contribution]);
+  client.setQueryData(queryKeys.plugins.uiContributionsFor("c1"), [contribution]);
   client.setQueryData(queryKeys.auth.session, { memberRestrictions: [] });
   container = document.createElement("div"); document.body.append(container); root = createRoot(container);
 });
@@ -69,7 +69,7 @@ const ENTITY_EMBEDS = [
 
 it("draws No access, never the not-installed card, for every entity embed of a restricted viewer", async () => {
   // The route table closes the plugin list for him: ui-contributions answers [].
-  client.setQueryData(queryKeys.plugins.uiContributions, []);
+  client.setQueryData(queryKeys.plugins.uiContributionsFor("c1"), []);
   client.setQueryData(queryKeys.auth.session, {
     memberRestrictions: [{ companyId: "c1", restricted: true, mode: "enforce", allowPersonalConnectors: false }],
   });
@@ -83,7 +83,7 @@ it("draws No access, never the not-installed card, for every entity embed of a r
 });
 
 it("keeps the not-installed card for a restricted member under report (a full operator there)", async () => {
-  client.setQueryData(queryKeys.plugins.uiContributions, []);
+  client.setQueryData(queryKeys.plugins.uiContributionsFor("c1"), []);
   client.setQueryData(queryKeys.auth.session, {
     memberRestrictions: [{ companyId: "c1", restricted: true, mode: "report", allowPersonalConnectors: false }],
   });

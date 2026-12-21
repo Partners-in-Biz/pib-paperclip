@@ -291,8 +291,8 @@ export function usePluginLaunchers(
 ): UsePluginLaunchersResult {
   const queryEnabled = filters.enabled ?? true;
   const query = useQuery({
-    queryKey: queryKeys.plugins.uiContributions,
-    queryFn: () => pluginsApi.listUiContributions(),
+    queryKey: queryKeys.plugins.uiContributionsFor(filters.companyId),
+    queryFn: () => pluginsApi.listUiContributions(filters.companyId),
     enabled: queryEnabled,
   });
   const { data, isLoading, error } = query;
