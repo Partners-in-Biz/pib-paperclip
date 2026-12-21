@@ -165,7 +165,7 @@ describe.skipIf(!available)("erasure and the export for a person with no email",
     await erase({ email: "j@x.test" });
     expect([await row(j), await row(jProv), await row(jDot)]).toEqual([undefined, undefined, undefined]);
     expect([(await row(raj))?.id, (await row(rajProv))?.id, (await row(longer))?.id]).toEqual([raj, rajProv, longer]);
-    expect(addressTokenPattern("a.b+c@x.test")).toContain("a\\.b\\+c@x\\.test");
+    expect(addressTokenPattern("a.b+c@x.test")).toContain(String.raw`a\.b\+c@x\.test`);
   });
 
   it("with a name in the request the person also leaves a person tombstone, and the export of the same request hands out only that name", async () => {
