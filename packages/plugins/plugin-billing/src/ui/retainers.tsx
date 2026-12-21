@@ -3,7 +3,7 @@ import { DataTable } from "@paperclipai/plugin-sdk/ui";
 import { Button, Field, Input, Modal, Select } from "@partnersinbiz/pib-plugin-ui";
 import { Card, ClientSelect, Muted, Row, SmallButton, Status, TaxCodeSelect, fmtDate, money, toMinor, today, useBilling, words } from "./parts.js";
 import { documentLabel } from "./series.js";
-import { invoiceNumberLabel } from "../invoice-number.js";
+import { repeatingRows } from "./repeating.js";
 
 const PERIODS = ["monthly", "quarterly", "yearly"];
 
@@ -90,19 +90,7 @@ export function RetainersTab({ onOpenInvoice, part = "retainers" }: { onOpenInvo
                 );
               } },
             ]}
-            rows={recurring.map((r) => {
-              const inv = snapshot.invoices.find((i) => i.id === r.templateInvoiceId);
-              const note = inv?.notes?.split("\n").map((l) => l.trim()).find(Boolean);
-              return {
-                id: r.id,
-                customer: inv ? (inv.customerName ?? inv.customerRef) : "—",
-                number: inv ? invoiceNumberLabel(inv.number) : "the invoice",
-                what: note ?? (inv ? `Copy of this ${inv.status === "draft" ? "draft" : "invoice"}, same lines each time` : "Invoice not in view"),
-                amount: inv ? `${money(inv.totalMinor, inv.currency)} ${r.frequency}` : "—",
-                status: r.isActive ? "active" : "paused",
-                next: `${r.isActive ? fmtDate(r.nextRunAt) : "—"}${r.endsAt ? ` · until ${fmtDate(r.endsAt)}` : ""}${r.autoSend ? " · sends itself" : ""}`,
-              };
-            })}
+            rows={repeatingRows(recurring, snapshot.invoices, { money, fmtDate })}
           />
         )}
       </Card>
