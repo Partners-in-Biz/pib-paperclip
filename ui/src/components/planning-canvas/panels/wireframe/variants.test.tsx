@@ -6,8 +6,8 @@ import type { CanvasNode } from "@paperclipai/shared";
 import { VariantBar } from "@/components/planning-canvas/panels/wireframe/VariantBar";
 import { buildVariant, nextVariantLetter, variantGroup } from "@/components/planning-canvas/panels/wireframe/variants";
 
-const engage = vi.hoisted(() => ({ off: false }));
-vi.mock("@/components/planning-canvas/panels/engage/engage-hooks", () => ({ useEngageBoard: () => ({ reactions: [], off: engage.off, ready: true }) }));
+const engage = vi.hoisted(() => ({ off: false, calls: 0 }));
+vi.mock("@/components/planning-canvas/panels/engage/engage-hooks", () => ({ useEngageBoard: () => (engage.calls++, { reactions: [], off: engage.off, ready: true }) }));
 vi.mock("@/components/planning-canvas/nodes/PollNode", () => ({ startPollSession: vi.fn(async () => undefined) }));
 
 const n = (id: string, kind: CanvasNode["kind"], x: number, y: number, width: number, height: number, title = ""): CanvasNode =>
@@ -56,6 +56,12 @@ describe("VariantBar", () => {
   }
   const label = (host: HTMLElement, text: string) => [...host.querySelectorAll("button")].find((b) => b.textContent?.includes(text));
 
+  it("makes no engage request when no frame is selected", () => {
+    engage.calls = 0;
+    const { host } = mount(base(), "b1");
+    expect(host.innerHTML).toBe("");
+    expect(engage.calls).toBe(0);
+  });
   it("Make variant commits the frame and its parts", () => {
     const { host, commit } = mount(base(), "f1");
     act(() => label(host, "Make variant")!.click());

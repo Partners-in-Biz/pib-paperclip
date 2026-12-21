@@ -7,6 +7,7 @@ import { startPollSession } from "@/components/planning-canvas/nodes/PollNode";
 import { useEngageBoard } from "@/components/planning-canvas/panels/engage/engage-hooks";
 import { canEditBoard } from "@/components/planning-canvas/panels/related/related-source";
 import { buildVariant, variantBase, variantGroup } from "@/components/planning-canvas/panels/wireframe/variants";
+import type { CanvasNode } from "@paperclipai/shared";
 import type { CanvasController } from "@/components/planning-canvas/state/useCanvasController";
 
 /**
@@ -14,11 +15,16 @@ import type { CanvasController } from "@/components/planning-canvas/state/useCan
  * "Vote on variants" starts a vote over the variant frames (hidden when engage is switched off, or with fewer than two).
  */
 export function VariantBar({ c }: { c: CanvasController }) {
+  // The gate runs no hook, so a board with no frame selected makes no engage request.
+  const frame = c.selectedNodeIds.length === 1 ? c.nodeById.get(c.selectedNodeIds[0]!) : undefined;
+  if (!frame || frame.kind !== "frame" || c.editingNodeId || !canEditBoard(c.activeBoard)) return null;
+  return <VariantBarInner c={c} frame={frame} />;
+}
+
+function VariantBarInner({ c, frame }: { c: CanvasController; frame: CanvasNode }) {
   const { off } = useEngageBoard(c.selectedCompanyId, c.activeBoard?.id);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const frame = c.selectedNodeIds.length === 1 ? c.nodeById.get(c.selectedNodeIds[0]!) : undefined;
-  if (!frame || frame.kind !== "frame" || c.editingNodeId || !canEditBoard(c.activeBoard)) return null;
   const group = variantGroup(frame, c.nodes);
   const make = () => {
     const { copies, frameId } = buildVariant(frame, c.nodes, c.nextZIndex, createCanvasId);
