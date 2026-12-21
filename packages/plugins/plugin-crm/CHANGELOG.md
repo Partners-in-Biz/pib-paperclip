@@ -1,5 +1,9 @@
 # Crm changelog
 
+## 0.69.2
+
+- `crm.sync-skills` no longer times out at the 30 s plugin RPC limit (PAR-21941, kit 0.55.0). The reset of every CRM skill ran inside the action and took longer than 30 s for most companies on each deploy. It now runs detached; the action waits at most 20 s and answers `ok: true, pending: true` if the reset is still running. Read `ok` as "started, no failure yet", not "synced": a failure after the answer reaches the plugin log only. Spec `tests/sync-skills-slow.spec.ts`. No migration, no new capability. Rollback: deploy 0.69.1.
+
 ## 0.69.1
 
 - Src-only (PAR-21847). The canary client's lead form takes an unsigned enquiry from a canary address (`@canary.invalid` or another `.invalid` name) without a Turnstile token, so the acceptance journey's `leadForm.curl` and dogfood can seed canary leads once the company has Turnstile on. Any other address on the canary form, and every address on every other form, still needs the check; rate limits, honeypot and spam checks still apply. Spec `tests/canary.spec.ts`. No migration, no new capability. Rollback: deploy 0.69.0.

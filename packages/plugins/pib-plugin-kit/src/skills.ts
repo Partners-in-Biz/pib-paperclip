@@ -79,9 +79,9 @@ export async function syncManagedSkills(
 /** How long a tool call or a page load waits for the skill sync before it goes on without it. */
 export const SKILL_SYNC_WAIT_MS = 2_000;
 /** After a failed sync, `soon` does not start another for that company before this long. */
+export const SKILL_SYNC_RETRY_MS = 5 * 60_000;
 /** How long a forced sync action waits before it answers `pending` (the host's RPC limit is 30 s). */
 export const SKILL_FORCE_WAIT_MS = 20_000;
-export const SKILL_SYNC_RETRY_MS = 5 * 60_000;
 
 export interface SkillSyncGuardOptions {
   /** The clock for the retry window, in ms (tests). Defaults to `Date.now`. */
