@@ -352,6 +352,43 @@ describe.skipIf(!available)("live: the API key from a secret ref", () => {
     }
   });
 
+  it("a plugin config that cannot be read fails the run; no key is resolved and nothing is fetched", async () => {
+    const f = fakes({ config: KEY_REF });
+    (f.ctx as unknown as { config: { get: () => Promise<never> } }).config.get = async () => Promise.reject(new Error("config store down"));
+    const out = await enqueue(f.ctx);
+    await runNativeTick(f.ctx);
+    expect(await run(out.runId)).toMatchObject({ status: "failed" });
+    expect((await run(out.runId)).error).toMatch(/could not be read/);
+    expect(f.resolve).not.toHaveBeenCalled();
+    expect(f.calls).toEqual([]);
+  });
+
+  it("a claim or a lease read that throws fails the tick before any key read or call; a later tick recovers the run", async () => {
+    for (const marker of ["SET status = 'running'", "lease_until::text"]) {
+      await pg.client.query(`DELETE FROM ${NAMESPACE}.source_runs`);
+      const base = pg.ctx;
+      const failing = (sql: string) => sql.includes(marker);
+      const broken = {
+        ...base,
+        db: {
+          ...base.db,
+          query: async (sql: string, params?: unknown[]) => (failing(sql) ? Promise.reject(new Error("db down")) : base.db.query(sql, params)),
+          execute: async (sql: string, params?: unknown[]) => (failing(sql) ? Promise.reject(new Error("db down")) : base.db.execute(sql, params)),
+        },
+      } as unknown as PluginContext;
+      const f = fakes({ base: broken, config: KEY_REF });
+      const out = await enqueue(fakes().ctx);
+      await expect(runNativeTick(f.ctx)).rejects.toThrow("db down");
+      expect(f.resolve).not.toHaveBeenCalled();
+      expect(f.calls).toEqual([]);
+      // The run is queued (claim failed) or leased (lease read failed); once the lease runs out a healthy tick takes it.
+      await pg.client.query(`UPDATE ${NAMESPACE}.source_runs SET lease_until = now() - interval '1 second' WHERE id = $1 AND status = 'running'`, [out.runId]);
+      const ok = fakes({ config: KEY_REF, pages: { [searchUrl]: { body: JSON.stringify({ hits: 3, items: CH_FIXTURE_ITEMS }) } } });
+      await pg.client.query(`DELETE FROM ${NAMESPACE}.org_prospects`);
+      expect(await runNativeTick(ok.ctx)).toMatchObject({ claimed: 1, done: 1 });
+    }
+  });
+
   it("a 401 from the register fails the run; a 5xx puts it back with its cursor until the third try", async () => {
     const denied = fakes({ config: KEY_REF, pages: { [searchUrl]: { status: 401, body: "{}" } } });
     const a = await enqueue(denied.ctx);
