@@ -31,7 +31,7 @@ export const DEFAULT_MIN_INTERVAL_MS = 1000;
 export const ROBOTS_TTL_MS = 86_400_000;
 export const ROBOTS_ERROR_TTL_MS = 3_600_000;
 export const DEFAULT_MAX_WAIT_MS = 15_000;
-export const USER_AGENT = "PartnersInBizBot/1.0 (+https://partnersinbiz.online)";
+export const USER_AGENT = "PartnersInBizBot/1.0 (+https://partnersinbiz.online/book-a-call)";
 const REDIRECTS = new Set([301, 302, 303, 307, 308]);
 
 export type FetchRefusalCode =

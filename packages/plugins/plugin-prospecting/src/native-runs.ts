@@ -15,7 +15,9 @@
  * - **Gate.** `nativeDiscovery` is read before any work: `off` refuses the company's queued runs (and this one); `fixtures`
  *   reads the recorded answers in `fixtures.ts` from a `.test` host and never resolves the key; a gate that cannot be read
  *   puts the run back, untouched.
- * - **Data.** Companies House rows go into `org_prospects` as company facts (no person names), kept `RETENTION_DAYS`. The
+ * - **EDGAR (W2-09).** `native:sec-edgar` runs the same way through `workEdgar`: no key, the cursor is an index into the
+ *   name matches of the tickers file, and each company is one submissions request.
+ * - **Data.** Companies House and EDGAR rows go into `org_prospects` as company facts (no person names), kept `RETENTION_DAYS`. The
  *   API key comes from the plugin config `companiesHouse.apiKey`, a secret ref only (a raw string there is refused).
  */
 import { randomUUID } from "node:crypto";
@@ -40,6 +42,20 @@ import {
   parseChPage,
   type ChQuery,
 } from "./adapters/native/companies-house.js";
+import {
+  edgarSubmissionsUrl,
+  edgarTickersUrl,
+  EdgarError,
+  EDGAR_DATA,
+  EDGAR_FIXTURE_DATA,
+  EDGAR_FIXTURE_WWW,
+  EDGAR_SOURCE_KEY,
+  EDGAR_WWW,
+  parseEdgarSubmissions,
+  parseEdgarTickers,
+  type EdgarMatch,
+  type EdgarOrg,
+} from "./adapters/native/edgar.js";
 
 export const LEASE_MINUTES = 5;
 /** Per tick. Under the host's 5 min job timeout, with a minute to spare for the last page. */
@@ -178,6 +194,7 @@ class NativeRun {
   }
 
   async work(mode: Exclude<NativeDiscoveryMode, "off">): Promise<Outcome> {
+    if (this.run.adapter === EDGAR_SOURCE_KEY) return this.workEdgar(mode);
     if (this.run.adapter !== CH_SOURCE_KEY) return this.settle("failed", `No connector for ${cleanText(this.run.adapter, 80) ?? "this source"} yet.`);
     let authorization: string | undefined;
     if (mode === "live") {
@@ -197,31 +214,15 @@ class NativeRun {
       if (p.seen >= this.limit || p.term >= query.terms.length) return this.settle("done", null);
       if (clock() >= this.deadline) return this.settle("queued", null);
       const url = chSearchUrl(base, query, p.term, p.start, size);
-      let body: string;
-      try {
-        const res = await fetchPage(
-          this.ctx,
-          { companyId: this.run.company_id, sourceKey: CH_SOURCE_KEY, url, runId: this.run.id, accept: "application/json", authorization },
-          { ...this.deps.fetch, ...(this.deps.fixtures ? { fixtures: this.deps.fixtures } : {}) },
-        );
-        if (res.status === 404) {
-          // The search answers 404 when nothing (more) matches: this term is finished.
-          this.nextTerm();
-          if (!(await this.saveProgress())) return "lost";
-          continue;
-        }
-        if (res.status === 401 || res.status === 403) return this.settle("failed", `Companies House refused the request (HTTP ${res.status}): check the API key secret.`);
-        if (res.status === 429 || res.status >= 500 || res.status < 200 || res.status >= 300) return this.retryLater(`Companies House answered HTTP ${res.status}.`);
-        body = res.body;
-      } catch (error) {
-        if (error instanceof FetchRefusedError) {
-          if (error.code === "gate_off") return "refused"; // fetchPage marked the run refused already.
-          if (["rate_limited", "rate_unreadable", "policy_unreadable", "robots_unreadable", "gate_unreadable", "host_refused"].includes(error.code)) return this.retryLater(error.message);
-          const policy = ["refused", "unknown_source", "terms_unchecked", "terms_stale", "invalid_key"].includes(error.code);
-          return this.settle(policy ? "refused" : "failed", cleanText(error.message, 300));
-        }
-        throw error;
+      const got = await this.get(url, authorization);
+      if ("outcome" in got) return got.outcome;
+      if (got.notFound) {
+        // The search answers 404 when nothing (more) matches: this term is finished.
+        this.nextTerm();
+        if (!(await this.saveProgress())) return "lost";
+        continue;
       }
+      const body = got.body;
       let parsed;
       try {
         parsed = parseChPage(body);
@@ -236,7 +237,7 @@ class NativeRun {
       room -= invalidHere;
       for (const org of parsed.orgs.slice(0, room)) {
         p.seen += 1;
-        if (await this.store(org, url)) p.found += 1;
+        if (await this.store(CH_SOURCE_KEY, org, url)) p.found += 1;
         else p.duplicate += 1;
       }
       await this.deps.afterInsert?.(this.run.id, page);
@@ -246,6 +247,78 @@ class NativeRun {
       p.retries = 0;
       if (!(await this.saveProgress())) return "lost";
     }
+  }
+
+  /** One polite fetch of the run's source. A body, a 404, or the outcome this tick ends with. */
+  private async get(url: string, authorization?: string): Promise<{ body: string; notFound?: false } | { notFound: true } | { outcome: Outcome }> {
+    const source = this.run.adapter === EDGAR_SOURCE_KEY ? { sourceKey: EDGAR_SOURCE_KEY, name: "SEC EDGAR" } : { sourceKey: CH_SOURCE_KEY, name: "Companies House" };
+    try {
+      const res = await fetchPage(
+        this.ctx,
+        { companyId: this.run.company_id, sourceKey: source.sourceKey, url, runId: this.run.id, accept: "application/json", authorization },
+        { ...this.deps.fetch, ...(this.deps.fixtures ? { fixtures: this.deps.fixtures } : {}) },
+      );
+      if (res.status === 404) return { notFound: true };
+      if (res.status === 401 || res.status === 403) return { outcome: await this.settle("failed", `${source.name} refused the request (HTTP ${res.status})${source.sourceKey === CH_SOURCE_KEY ? ": check the API key secret" : ""}.`) };
+      if (res.status === 429 || res.status >= 500 || res.status < 200 || res.status >= 300) return { outcome: await this.retryLater(`${source.name} answered HTTP ${res.status}.`) };
+      return { body: res.body };
+    } catch (error) {
+      if (!(error instanceof FetchRefusedError)) throw error;
+      if (error.code === "gate_off") return { outcome: "refused" }; // fetchPage marked the run refused already.
+      if (["rate_limited", "rate_unreadable", "policy_unreadable", "robots_unreadable", "gate_unreadable", "host_refused"].includes(error.code)) return { outcome: await this.retryLater(error.message) };
+      const policy = ["refused", "unknown_source", "terms_unchecked", "terms_stale", "invalid_key"].includes(error.code);
+      return { outcome: await this.settle(policy ? "refused" : "failed", cleanText(error.message, 300)) };
+    }
+  }
+
+  /**
+   * SEC EDGAR (W2-09): the tickers file once per tick, matched against the run's terms, then one submissions file per match
+   * from the cursor (`progress.start` is an index into the matches). No key; the declared User-Agent and the policy's
+   * interval are the fetcher's. A company the SIC filter drops, an answer that is not that company's, or one with no
+   * filing counts as `invalid`: read, not stored.
+   */
+  private async workEdgar(mode: "fixtures" | "live"): Promise<Outcome> {
+    const www = mode === "live" ? EDGAR_WWW : EDGAR_FIXTURE_WWW;
+    const data = mode === "live" ? EDGAR_DATA : EDGAR_FIXTURE_DATA;
+    const clock = this.deps.clock ?? Date.now;
+    const q = this.run.query ?? {};
+    const list = (v: unknown) => (Array.isArray(v) ? v.filter((s): s is string => typeof s === "string") : []);
+    const sic = list(q.sicCodes);
+    const tickers = await this.get(edgarTickersUrl(www));
+    if ("outcome" in tickers) return tickers.outcome;
+    if (tickers.notFound) return this.settle("failed", "SEC EDGAR has no company list at the expected address.");
+    let matches: EdgarMatch[];
+    try {
+      matches = parseEdgarTickers(tickers.body, list(q.terms));
+    } catch (error) {
+      if (error instanceof EdgarError) return this.settle("failed", error.message);
+      throw error;
+    }
+    const p = this.progress;
+    while (p.seen < this.limit && p.start < matches.length) {
+      if (clock() >= this.deadline) return this.settle("queued", null);
+      const match = matches[p.start] as EdgarMatch;
+      const url = edgarSubmissionsUrl(data, match.cik);
+      const got = await this.get(url);
+      if ("outcome" in got) return got.outcome;
+      let org: EdgarOrg | null = null;
+      if (!got.notFound) {
+        try {
+          org = parseEdgarSubmissions(got.body, match);
+        } catch (error) {
+          if (!(error instanceof EdgarError)) throw error;
+        }
+      }
+      p.seen += 1;
+      p.start += 1;
+      if (!org || (sic.length > 0 && !sic.includes(org.facts.sic ?? ""))) p.invalid += 1;
+      else if (await this.store(EDGAR_SOURCE_KEY, org, url)) p.found += 1;
+      else p.duplicate += 1;
+      await this.deps.afterInsert?.(this.run.id, p.start);
+      p.retries = 0;
+      if (!(await this.saveProgress())) return "lost";
+    }
+    return this.settle("done", null);
   }
 
   private nextTerm(): void {
@@ -265,7 +338,7 @@ class NativeRun {
    * True when the company is this run's: new, or stored by this same run before a kill (the redo of a page, a no-op
    * update). A company another run stored is left as it is: a duplicate.
    */
-  private async store(org: ReturnType<typeof parseChPage>["orgs"][number], searchUrl: string): Promise<boolean> {
+  private async store(sourceKey: string, org: { registerId: string; name: string; country: string; facts: object; url: string }, searchUrl: string): Promise<boolean> {
     const { rowCount } = await this.ctx.db.execute(
       `INSERT INTO ${NAMESPACE}.org_prospects AS o (id, company_id, icp_id, run_id, source_key, register_id, name, country, facts, provenance, retain_until)
        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::jsonb, $10::jsonb, now() + interval '${RETENTION_DAYS} days')
@@ -275,7 +348,7 @@ class NativeRun {
         this.run.company_id,
         this.run.icp_id,
         this.run.id,
-        CH_SOURCE_KEY,
+        sourceKey,
         org.registerId,
         org.name,
         org.country,
