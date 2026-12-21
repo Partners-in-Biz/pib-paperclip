@@ -24,14 +24,23 @@ import { randomUUID } from "node:crypto";
 import type { PluginContext } from "@paperclipai/plugin-sdk";
 import { isSecretRef, readConfig, valueAtPath } from "@partnersinbiz/pib-plugin-kit";
 import { NAMESPACE } from "./namespace.js";
-import { MAX_RUN_ROWS } from "./run-source.js";
+import { insertCandidate, MAX_RUN_ROWS } from "./run-source.js";
 import { RETENTION_DAYS } from "./retention.js";
 import { GATE_OFF_REASON, readNativeDiscovery, refuseNativeRuns, type NativeDiscoveryMode } from "./native-discovery.js";
-import { fetchPage, FetchRefusedError, type FetchDeps } from "./fetcher.js";
+import { fetchPage, FetchRefusedError, type FetchDeps, type FetchedPage } from "./fetcher.js";
 import type { RecordedResponse } from "./fixtures.js";
-import { cleanText } from "./adapters/normalize.js";
+import { cleanText, normalizeCandidate, type NormalizedCandidate } from "./adapters/normalize.js";
+import { extractPage, parseName } from "./extract.js";
+import { filterCandidates } from "./filter.js";
+import { getIcp } from "./icps.js";
+import { NoticeWindowError, noticeDueBy, readNoticeWindowDays } from "./notice-window.js";
+import { assertSourceAllowed, SourceRefusedError } from "./policy.js";
+import { normaliseDomain, onSite, PeopleCollector, registeredCompany, SitePlanner, SITE_SOURCE_KEY } from "./adapters/native/site.js";
 import {
   chAuthorization,
+  chOfficersPage,
+  chOfficersUrl,
+  parseChOfficers,
   CH_API_BASE,
   CH_FIXTURE_BASE,
   CH_MAX_START_INDEX,
@@ -195,6 +204,7 @@ class NativeRun {
 
   async work(mode: Exclude<NativeDiscoveryMode, "off">): Promise<Outcome> {
     if (this.run.adapter === EDGAR_SOURCE_KEY) return this.workEdgar(mode);
+    if (this.run.adapter === SITE_SOURCE_KEY) return this.workSite(mode);
     if (this.run.adapter !== CH_SOURCE_KEY) return this.settle("failed", `No connector for ${cleanText(this.run.adapter, 80) ?? "this source"} yet.`);
     let authorization: string | undefined;
     if (mode === "live") {
@@ -250,8 +260,8 @@ class NativeRun {
   }
 
   /** One polite fetch of the run's source. A body, a 404, or the outcome this tick ends with. */
-  private async get(url: string, authorization?: string): Promise<{ body: string; notFound?: false } | { notFound: true } | { outcome: Outcome }> {
-    const source = this.run.adapter === EDGAR_SOURCE_KEY ? { sourceKey: EDGAR_SOURCE_KEY, name: "SEC EDGAR" } : { sourceKey: CH_SOURCE_KEY, name: "Companies House" };
+  private async get(url: string, authorization?: string, sourceKey?: string): Promise<{ body: string; notFound?: false } | { notFound: true } | { outcome: Outcome }> {
+    const source = (sourceKey ?? this.run.adapter) === EDGAR_SOURCE_KEY ? { sourceKey: EDGAR_SOURCE_KEY, name: "SEC EDGAR" } : { sourceKey: CH_SOURCE_KEY, name: "Companies House" };
     try {
       const res = await fetchPage(
         this.ctx,
@@ -319,6 +329,154 @@ class NativeRun {
       if (!(await this.saveProgress())) return "lost";
     }
     return this.settle("done", null);
+  }
+
+  /**
+   * One page of a company site (W2-10). A page that cannot be read for a reason of its own (robots.txt, a 4xx, too large, a
+   * redirect to another site or to a refused source) is skipped, not a failure of the run; our own limits and a 429 or 5xx put
+   * the run back; a refusal on the site's own host (policy, gate) ends it.
+   */
+  private async getSitePage(url: string, domain: string): Promise<{ page: FetchedPage } | { skip: true } | { outcome: Outcome }> {
+    try {
+      const page = await fetchPage(
+        this.ctx,
+        { companyId: this.run.company_id, sourceKey: SITE_SOURCE_KEY, url, runId: this.run.id, accept: "text/html" },
+        { ...this.deps.fetch, ...(this.deps.fixtures ? { fixtures: this.deps.fixtures } : {}) },
+      );
+      if (page.status === 429 || page.status >= 500) return { outcome: await this.retryLater(`The site answered HTTP ${page.status}.`) };
+      return page.status >= 200 && page.status < 300 ? { page } : { skip: true };
+    } catch (error) {
+      if (!(error instanceof FetchRefusedError)) throw error;
+      if (error.code === "gate_off") return { outcome: "refused" };
+      if (["rate_limited", "rate_unreadable", "policy_unreadable", "robots_unreadable", "gate_unreadable"].includes(error.code)) return { outcome: await this.retryLater(error.message) };
+      const policy = ["refused", "unknown_source", "terms_unchecked", "terms_stale", "invalid_key"].includes(error.code);
+      if (policy && onSite(error.url, domain)) return { outcome: await this.settle("refused", cleanText(error.message, 300)) };
+      return { skip: true };
+    }
+  }
+
+  /**
+   * The company-site connector (W2-10): one organisation's own site, at most `MAX_SITE_PAGES` pages (the policy's `max_pages`
+   * lowers it). Pages are read by `extract.ts` rules only; people go into the pool as `native:site` candidates (an address only
+   * when listed on the page, else null) and, for a Companies House organisation, its current officers by company number.
+   * Nothing is stored before every read that decides it has worked: a read that throws puts the run back.
+   */
+  private async workSite(mode: "fixtures" | "live"): Promise<Outcome> {
+    const clock = this.deps.clock ?? Date.now;
+    const orgId = typeof this.run.query?.orgProspectId === "string" ? this.run.query.orgProspectId : "";
+    let org: { name: string; country: string | null; source_key: string; register_id: string | null; domain: string | null; reg_type: string | null } | undefined;
+    try {
+      org = (await this.ctx.db.query<NonNullable<typeof org>>(`SELECT name, country, source_key, register_id, domain, facts->>'type' AS reg_type FROM ${NAMESPACE}.org_prospects WHERE company_id = $1 AND id = $2`, [this.run.company_id, orgId]))[0];
+    } catch (error) {
+      return this.retryLater(`The organisation could not be read: ${errText(error)}`);
+    }
+    if (!org?.domain) return this.settle("failed", "The organisation has no domain (or it was deleted).");
+    let domain: string;
+    try {
+      domain = normaliseDomain(org.domain);
+    } catch {
+      return this.settle("failed", "The organisation's domain is not a host name.");
+    }
+    let maxPages: number | null;
+    try {
+      maxPages = (await assertSourceAllowed(this.ctx, this.run.company_id, SITE_SOURCE_KEY)).maxPages;
+    } catch (error) {
+      if (error instanceof SourceRefusedError && error.code !== "policy_unreadable") return this.settle("refused", cleanText(error.message, 300));
+      return this.retryLater(`The source policy could not be read: ${errText(error)}`);
+    }
+    if (clock() >= this.deadline) return this.settle("queued", null);
+
+    const planner = new SitePlanner(domain, maxPages);
+    const collector = new PeopleCollector({ name: org.name, domain, country: org.country, entityType: registeredCompany(org.source_key, org.reg_type) }, new Date().toISOString());
+    const p = this.progress;
+    for (let url = planner.next(); url; url = planner.next()) {
+      if (clock() >= this.deadline) return this.settle("queued", null);
+      const got = await this.getSitePage(url, domain);
+      if ("outcome" in got) return got.outcome;
+      p.seen = planner.pages;
+      if (!("skip" in got) && onSite(got.page.url, domain) && /html/i.test(got.page.contentType ?? "text/html")) {
+        planner.markSeen(got.page.url);
+        const read = extractPage(got.page.body, got.page.url, domain);
+        if (!read.walled) {
+          planner.addLinks(read.links);
+          collector.add(read, got.page.url);
+        }
+      }
+      if (!(await this.saveProgress())) return "lost";
+    }
+
+    if (org.source_key === CH_SOURCE_KEY && org.register_id) {
+      const officers = await this.readOfficers(mode, org.register_id);
+      if ("outcome" in officers) return officers.outcome;
+      for (const o of officers.list) {
+        const name = parseName(o.name);
+        if (name) collector.addOfficer(name, cleanText(o.role, 60), chOfficersPage(org.register_id));
+      }
+    }
+
+    // The notice window is read once, before anything is stored: a failed read stores nothing (W2-15).
+    const retrievedAt = new Date().toISOString();
+    const candidates: NormalizedCandidate[] = [];
+    for (const row of collector.rows()) {
+      const n = normalizeCandidate(row, SITE_SOURCE_KEY, retrievedAt);
+      if ("skip" in n) p.invalid += 1;
+      else candidates.push(n.candidate);
+    }
+    let days: number | undefined;
+    if (candidates.some((c) => !c.email)) {
+      try {
+        days = await readNoticeWindowDays(this.ctx, this.run.company_id);
+      } catch (error) {
+        if (!(error instanceof NoticeWindowError)) throw error;
+        return this.retryLater(error.message);
+      }
+    }
+    const stored: string[] = [];
+    for (const c of candidates) {
+      const id = randomUUID();
+      const res = await insertCandidate(this.ctx, this.run.company_id, this.run.icp_id, this.run.id, id, c, c.email || days === undefined ? null : noticeDueBy(new Date(), days));
+      if (res.rowCount) {
+        p.found += 1;
+        stored.push(id);
+      } else p.duplicate += 1;
+      await this.deps.afterInsert?.(this.run.id, stored.length);
+    }
+    try {
+      const icp = await getIcp(this.ctx, this.run.company_id, this.run.icp_id);
+      if (icp) await filterCandidates(this.ctx, this.run.company_id, icp, stored);
+    } catch (error) {
+      // The rows stay `excluded` (unfiltered): never `new` until the filter chain has judged them. The next filter-candidates takes them.
+      this.ctx.logger.warn("Prospecting site run: the filter chain failed; rows stay unfiltered", { runId: this.run.id, error: errText(error) });
+    }
+    return this.settle("done", null);
+  }
+
+  /** The current officers of a Companies House organisation, when the policy lets us store officer names. A refused or unreadable policy reads none. */
+  private async readOfficers(mode: "fixtures" | "live", number: string): Promise<{ list: Array<{ name: string; role: string }> } | { outcome: Outcome }> {
+    try {
+      const policy = await assertSourceAllowed(this.ctx, this.run.company_id, CH_SOURCE_KEY);
+      if (!policy.mayStoreFields.includes("officer_name")) return { list: [] };
+    } catch (error) {
+      if (error instanceof SourceRefusedError && error.code !== "policy_unreadable") return { list: [] };
+      return { outcome: await this.retryLater(`The Companies House policy could not be read: ${errText(error)}`) };
+    }
+    let authorization: string | undefined;
+    if (mode === "live") {
+      try {
+        authorization = chAuthorization(await this.apiKey());
+      } catch {
+        return { list: [] };
+      }
+    }
+    const got = await this.get(chOfficersUrl(mode === "live" ? CH_API_BASE : CH_FIXTURE_BASE, number), authorization, CH_SOURCE_KEY);
+    if ("outcome" in got) return got;
+    if (got.notFound) return { list: [] };
+    try {
+      return { list: parseChOfficers(got.body) };
+    } catch (error) {
+      if (error instanceof CompaniesHouseError) return { list: [] };
+      throw error;
+    }
   }
 
   private nextTerm(): void {

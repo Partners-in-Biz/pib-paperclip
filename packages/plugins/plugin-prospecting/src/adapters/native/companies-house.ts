@@ -142,3 +142,53 @@ export function parseChPage(body: string): ChPage {
   }
   return { orgs, invalid, items: items.length, hits };
 }
+
+export const CH_MAX_OFFICERS = 50;
+const OFFICER_ROLES = new Set(["director", "corporate-director", "nominee-director", "secretary", "corporate-secretary", "nominee-secretary", "llp-member", "llp-designated-member"]);
+
+/** The register's page of a company's officers: the provenance URL of an officer row. */
+export const chOfficersPage = (number: string): string => `${CH_REGISTER_PAGE}${number}/officers`;
+
+/** The officers list of one company (`GET /company/{number}/officers`). Read only once a domain is attached (17.12 item 1). */
+export function chOfficersUrl(base: string, number: string): string {
+  const url = new URL(`/company/${encodeURIComponent(number)}/officers`, base);
+  url.searchParams.set("items_per_page", String(CH_MAX_OFFICERS));
+  return url.href;
+}
+
+export interface ChOfficer {
+  name: string;
+  role: string;
+}
+
+const titleCase = (word: string): string => word.toLowerCase().replace(/(^|[-'’])(\p{L})/gu, (_m, lead: string, c: string) => `${lead}${c.toUpperCase()}`);
+
+/**
+ * Current individual officers of a company: a name (the register's `SURNAME, Forenames` turned into `Forenames Surname`) and
+ * a role. A resigned officer, a corporate officer, a role we do not list and a name that is not plain letters are not read;
+ * nothing else of the officer (address, date of birth, nationality) is ever read. Throws when the body is not JSON.
+ */
+export function parseChOfficers(body: string): ChOfficer[] {
+  let json: unknown;
+  try {
+    json = JSON.parse(body);
+  } catch {
+    throw new CompaniesHouseError("Companies House answered with something that is not JSON");
+  }
+  const root = obj(json);
+  const items = Array.isArray(root?.items) ? (root?.items as unknown[]) : [];
+  const out: ChOfficer[] = [];
+  for (const item of items) {
+    const o = obj(item);
+    const role = typeof o?.officer_role === "string" ? o.officer_role.trim().toLowerCase() : "";
+    if (!o || o.resigned_on || !OFFICER_ROLES.has(role) || role.startsWith("corporate")) continue;
+    const raw = cleanText(o.name, 120);
+    if (!raw) continue;
+    const [surname, forenames] = raw.includes(",") ? [raw.split(",")[0] as string, raw.split(",").slice(1).join(" ")] : ["", raw];
+    const words = `${forenames} ${surname}`.trim().split(/\s+/);
+    if (words.length < 2 || words.length > 5 || words.some((w) => !/^[\p{L}][\p{L}'’-]{0,29}$/u.test(w))) continue;
+    out.push({ name: words.map(titleCase).join(" "), role: role.replace(/-/g, " ") });
+    if (out.length >= CH_MAX_OFFICERS) break;
+  }
+  return out;
+}
