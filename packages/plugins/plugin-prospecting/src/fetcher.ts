@@ -117,7 +117,8 @@ export interface FetchPageInput {
   accept?: string;
   /**
    * An `Authorization` header for an API source (W2-08, Companies House). Live only: never sent in `fixtures`, never to
-   * robots.txt, and only to a hop on the first URL's own host (a redirect to another host goes without it). Never logged.
+   * robots.txt, only over https, and only to a hop on the first URL's own host (a redirect to another host, or to http on
+   * the same host, goes without it). Never logged.
    */
   authorization?: string;
 }
@@ -328,7 +329,8 @@ class PoliteFetcher {
       if (!decision.allowed) throw new FetchRefusedError("robots", url.href, decision.reason);
       await this.slot(url.hostname, Math.max(policyInterval, robots.crawlDelayMs ?? 0));
       hops.push(url.href);
-      const res = await this.transport(url.href, accept, url.hostname === authHost ? this.input.authorization : undefined);
+      // The key goes only over https, and only to the first URL's host: an https-to-http hop on the same host goes without it.
+      const res = await this.transport(url.href, accept, url.protocol === "https:" && url.hostname === authHost ? this.input.authorization : undefined);
       const location = res.headers.get("location");
       if (REDIRECTS.has(res.status) && location) {
         if (hop >= MAX_REDIRECTS) throw new FetchRefusedError("too_many_redirects", url.href, `More than ${MAX_REDIRECTS} redirects: refused.`);

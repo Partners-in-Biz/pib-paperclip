@@ -243,6 +243,19 @@ describe.skipIf(!available)("redirects: at most 3, every hop checked", () => {
     expect(seen).toEqual([["https://h1.test/", "Basic a2V5Og=="], ["https://h2.test/", null]]);
   }, 15_000);
 
+  it("an Authorization header is not sent after an https-to-http redirect on the same host, nor on a first http URL", async () => {
+    await cachedRobots(["h1.test"]);
+    const seen: Array<[string, string | null]> = [];
+    const fetch = vi.fn(async (url: string, init?: RequestInit) => {
+      seen.push([url, (init?.headers as Record<string, string>).authorization ?? null]);
+      return url === "https://h1.test/" ? new Response("", { status: 302, headers: { location: "http://h1.test/plain" } }) : new Response("end");
+    });
+    await fetchPage(withHttp(pg.ctx, fetch), live("https://h1.test/", { authorization: "Basic a2V5Og==" }), { maxWaitMs: 5000 });
+    await pg.client.query(`UPDATE ${NAMESPACE}.fetch_hosts SET next_allowed_at = now() WHERE host = 'h1.test'`);
+    await fetchPage(withHttp(pg.ctx, fetch), live("http://h1.test/again", { authorization: "Basic a2V5Og==" }), { maxWaitMs: 5000 });
+    expect(seen).toEqual([["https://h1.test/", "Basic a2V5Og=="], ["http://h1.test/plain", null], ["http://h1.test/again", null]]);
+  }, 15_000);
+
   it("a redirect to port 8080, to another scheme or to a refused source is refused before it is fetched", async () => {
     await cachedRobots(["start.test", "start2.test", "start3.test"]);
     const net = network({

@@ -13,7 +13,11 @@ import { setNativeDiscovery, GATE_OFF_REASON } from "../src/native-discovery.js"
 import { CH_FIXTURE_BASE, CH_API_BASE, chSearchUrl, CH_PAGE_SIZE } from "../src/adapters/native/companies-house.js";
 import { CH_FIXTURE_ITEMS } from "../src/fixtures.js";
 import type { RecordedResponse } from "../src/fixtures.js";
-import { PROSPECTING_TOOLS } from "../src/tools.js";
+import { PROSPECTING_TOOLS, runProspectingTool } from "../src/tools.js";
+import { createTestHarness } from "@paperclipai/plugin-sdk/testing";
+import manifest from "../src/manifest.js";
+import plugin from "../src/worker.js";
+import { NATIVE_RUN_JOB_KEY } from "../src/jobs.js";
 import { embeddedAvailable, startPg, type PgHarness } from "./helpers/pg.js";
 
 const available = await embeddedAvailable();
@@ -98,6 +102,35 @@ describe.skipIf(!available)("run-source writes a native run queued and returns",
   it("the run-source tool's adapter enum carries the native key", () => {
     const tool = PROSPECTING_TOOLS.find((t) => t.name === "run-source")!;
     expect((tool.parametersSchema as { properties: { adapter: { enum: string[] } } }).properties.adapter.enum).toContain("native:companies-house");
+  });
+});
+
+describe.skipIf(!available)("the shipped tool and job paths", () => {
+  const toolRun = (companyId: string) => ({ companyId, agentId: "a", runId: "r", projectId: "p" }) as never;
+
+  it("the run-source tool answers a queued native run as a result, not an error; get-source-run reads it for its own company only", async () => {
+    const out = await runProspectingTool(pg.ctx, "run-source", { icpId: ICP, adapter: "native:companies-house", limit: 5 }, toolRun(CO));
+    expect(out.error).toBeUndefined();
+    const queued = (out.data as { run: { runId: string; status: string } }).run;
+    expect(queued.status).toBe("queued");
+    const got = await runProspectingTool(pg.ctx, "get-source-run", { runId: queued.runId }, toolRun(CO));
+    expect(got.error).toBeUndefined();
+    expect((got.data as { run: Record<string, unknown> }).run).toMatchObject({ runId: queued.runId, adapter: "native:companies-house", status: "queued", requested: 5, found: 0 });
+    expect(await runProspectingTool(pg.ctx, "get-source-run", { runId: queued.runId }, toolRun("co-other"))).toEqual({ error: "Source run not found" });
+    // A refused native run is still an error answer.
+    const refused = await runProspectingTool(pg.ctx, "run-source", { icpId: ICP, adapter: "native:companies-house", limit: MAX_RUN_ROWS + 1 }, toolRun(CO));
+    expect(refused.error).toMatch(/limit must be between/);
+  });
+
+  it("the worker registers run-native-sources: firing it through the plugin harness runs a queued fixture run to done", async () => {
+    await setNativeDiscovery(pg.ctx, CO, "user:t", { mode: "fixtures" });
+    const harness = createTestHarness({ manifest });
+    (harness.ctx as unknown as { db: unknown }).db = pg.ctx.db;
+    await plugin.definition.setup(harness.ctx);
+    const out = await enqueue(fakes().ctx);
+    await harness.runJob(NATIVE_RUN_JOB_KEY);
+    expect(await run(out.runId)).toMatchObject({ status: "done", found: 3, error: null });
+    expect(await orgs()).toHaveLength(3);
   });
 });
 
