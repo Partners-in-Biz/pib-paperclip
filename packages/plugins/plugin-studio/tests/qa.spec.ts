@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import type { PluginContext } from "@paperclipai/plugin-sdk";
 import { memorySpendState } from "@partnersinbiz/pib-plugin-kit/decisions-testing";
 import { qaStudioAsset } from "../src/qa.js";
+import { STUDIO_TOOLS } from "../src/tools.js";
 import type { PrivateBucket } from "../src/storage.js";
 
 const BUCKET: PrivateBucket = { accountId: "acc", bucket: "pib-private", accessKeyId: "ak", secretAccessKey: "sk" };
@@ -129,5 +130,12 @@ describe("studio-qa-asset", () => {
         config: { geminiKey: async () => "k", bucket: async () => BUCKET },
       }),
     ).rejects.toThrow(/60 MB/);
+  });
+});
+
+describe("studio-qa-asset tool budget (PAR-21816)", () => {
+  it("declares a budget above the 10 s gateway default so a slow Gemini call is not cut off", () => {
+    const tool = STUDIO_TOOLS.find((t) => t.name === "studio-qa-asset");
+    expect(tool?.timeoutMs).toBeGreaterThan(10_000);
   });
 });
