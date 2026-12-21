@@ -5,8 +5,8 @@ const { EXIT } = require('../src/exit-codes.cjs');
 const { createDispatcher, COMMANDS } = require('../src/dispatch.cjs');
 const { createFakeBrowser } = require('./fake-browser.cjs');
 
-test('COMMANDS contains exactly 9 verbs', () => {
-  assert.deepEqual(COMMANDS, ['open', 'goto', 'click', 'drag', 'fill', 'select', 'text', 'shot', 'net', 'close']);
+test('COMMANDS contains exactly 11 verbs', () => {
+  assert.deepEqual(COMMANDS, ['open', 'goto', 'click', 'drag', 'upload', 'fill', 'select', 'text', 'shot', 'net', 'close']);
   assert(!COMMANDS.includes('handoff'), 'no handoff command');
   assert(!COMMANDS.includes('handoff-open'), 'the person hand-off is not an agent verb');
   assert(!COMMANDS.includes('cookies'), 'no cookies command');

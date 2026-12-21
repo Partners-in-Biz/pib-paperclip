@@ -1,7 +1,7 @@
 'use strict';
 function createFakeBrowser(graph = {}) {
   let lastCtx = null;
-  function newContext({ origins = [], guard, viewport }) {
+  function newContext({ origins = [], guard, viewport, record }) {
     let openViewport = viewport;
     let currentUrl = null;
     const violations = [];
@@ -36,6 +36,7 @@ function createFakeBrowser(graph = {}) {
       }
     };
     const drag = async (from, to) => { if (!currentUrl) throw new Error('No page loaded'); performed.push({ cmd: 'drag', from, to }); };
+    const upload = async (sel, file) => { if (!currentUrl) throw new Error('No page loaded'); performed.push({ cmd: 'upload', selector: sel, file }); };
     const setViewport = async (vp) => { performed.push({ cmd: 'viewport', vp }); };
     const net = () => [{ time: '2026-01-01T10:00:00.000Z', method: 'GET', url: 'https://x.test/a?sig=SECRETSIG', status: 200 }];
     const text = async (sel) => (graph[currentUrl]?.text || '');
@@ -53,13 +54,14 @@ function createFakeBrowser(graph = {}) {
       return p;
     };
     const ctx = {
-      goto, click, drag, setViewport, net,
+      goto, click, drag, upload, setViewport, net,
       select: async (sel, value) => { if (!currentUrl) throw new Error('No page loaded'); performed.push({ cmd: 'select', selector: sel, value }); },
       fill: async () => { if (!currentUrl) throw new Error('No page loaded'); },
       text, shot, hasText,
       describe, url,
       violations: () => violations, performed: () => performed,
-      close: async () => { currentUrl = null; closeCount++; },
+      close: async () => { currentUrl = null; closeCount++; return record ? { video: record === true ? '/tmp/fake.webm' : record } : undefined; },
+      _opened: { record: !!record },
       _closeCount: () => closeCount, openViewport: () => openViewport
     };
     lastCtx = ctx;
