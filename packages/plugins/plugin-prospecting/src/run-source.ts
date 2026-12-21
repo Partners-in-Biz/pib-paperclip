@@ -19,7 +19,7 @@ import type { PluginContext } from "@paperclipai/plugin-sdk";
 import { createAgentAdapter } from "./adapters/agent.js";
 import { CsvError, createCsvAdapter } from "./adapters/csv.js";
 import { createMockAdapter } from "./adapters/mock.js";
-import { cleanText, normalizeCandidate, type SkipReason } from "./adapters/normalize.js";
+import { cleanText, normalizeCandidate, type NormalizedCandidate, type SkipReason } from "./adapters/normalize.js";
 import type { SourceAdapter } from "./adapters/types.js";
 import { filterCandidates, type FilterSummary } from "./filter.js";
 import { getIcp, IcpError } from "./icps.js";
@@ -68,6 +68,16 @@ async function finish(ctx: PluginContext, runId: string, status: RunSummary["sta
   );
 }
 
+/** The one insert of a candidate: `excluded` with reason `unfiltered` until the filter chain has judged it. A row already in the pool (any unique index) is a no-op (rowCount 0). */
+export async function insertCandidate(ctx: PluginContext, companyId: string, icpId: string, runId: string, id: string, c: NormalizedCandidate, noticeDue: Date | null): Promise<{ rowCount: number }> {
+  return ctx.db.execute(
+    `INSERT INTO ${NAMESPACE}.candidates (id, company_id, icp_id, run_id, person_name, title, email, email_status, org_name, org_domain, org_size, industry, country, entity_type, basis_proposed, provenance, status, excluded_reason, notice_due_by)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16::jsonb, 'excluded', 'unfiltered', $17::timestamptz)
+     ON CONFLICT DO NOTHING`,
+    [id, companyId, icpId, runId, c.personName, c.title, c.email, c.emailStatus, c.orgName, c.orgDomain, c.orgSize, c.industry, c.country, c.entityType, c.basisProposed, JSON.stringify(c.provenance), noticeDue ? noticeDue.toISOString() : null],
+  );
+}
+
 export async function runSource(ctx: PluginContext, companyId: string, actor: string, input: Record<string, unknown>, deps: RunDeps = {}): Promise<RunSummary> {
   const now = deps.now ?? (() => new Date());
   const adapter = input.adapter;
@@ -108,12 +118,7 @@ export async function runSource(ctx: PluginContext, companyId: string, actor: st
       if ("skip" in n) { skip(n.skip); continue; }
       const c = n.candidate;
       const id = randomUUID();
-      const res = await ctx.db.execute(
-        `INSERT INTO ${NAMESPACE}.candidates (id, company_id, icp_id, run_id, person_name, title, email, email_status, org_name, org_domain, org_size, industry, country, entity_type, basis_proposed, provenance, status, excluded_reason, notice_due_by)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16::jsonb, 'excluded', 'unfiltered', $17::timestamptz)
-         ON CONFLICT DO NOTHING`,
-        [id, companyId, icp.id, runId, c.personName, c.title, c.email, c.emailStatus, c.orgName, c.orgDomain, c.orgSize, c.industry, c.country, c.entityType, c.basisProposed, JSON.stringify(c.provenance), c.email ? null : noticeDueBy(now(), noticeDays ??= await readNoticeWindowDays(ctx, companyId)).toISOString()],
-      );
+      const res = await insertCandidate(ctx, companyId, icp.id, runId, id, c, c.email ? null : noticeDueBy(now(), noticeDays ??= await readNoticeWindowDays(ctx, companyId)));
       if (res.rowCount) {
         found++;
         stored.push(id);

@@ -3,6 +3,7 @@ import type { JsonSchema, PluginContext, PluginToolDeclaration, ToolResult, Tool
 import { createIcp, getIcp, IcpError, listIcps, updateIcp } from "./icps.js";
 import { filterCandidates, MAX_FILTER_ROWS } from "./filter.js";
 import { getSourceRun, MAX_RUN_ROWS, runSource, RunSourceError } from "./run-source.js";
+import { AttachError, attachOrgDomain } from "./attach-domain.js";
 import { MAX_SCORE_ROWS, scoreCandidates, ScoreError } from "./score.js";
 import { CAMPAIGNS_ROUTE_EVENTS } from "@partnersinbiz/pib-plugin-kit";
 import { campaignsClient } from "./campaigns-client.js";
@@ -80,6 +81,16 @@ export const PROSPECTING_TOOLS: PluginToolDeclaration[] = [
     displayName: "Get a source run",
     description: "One source run of this company: its status (queued, running, done, failed, refused), rows found, the error, and how far a queued native run has got. Read only.",
     parametersSchema: schema(["runId"], { runId: str("The runId run-source returned.") }),
+  },
+  {
+    name: "attach-org-domain",
+    displayName: "Attach a domain to an organisation",
+    description: "Give one organisation from a register run (an org_prospect) its own website domain, with the URL the domain was found at (required), and queue a read of its site: at most 6 pages (home, about, team, contact and two links from those), no forms, no logins, no paywalled pages, robots.txt honoured. People found are added to the pool as new candidates: an email only when the page lists it at the organisation's own domain, otherwise a name with the domain and no email. For a Companies House organisation its current officers are read by company number. A domain on a refused source is refused. Read the result with get-source-run. Nothing is sent.",
+    parametersSchema: schema(["orgProspectId", "domain", "url"], {
+      orgProspectId: str("The organisation's id (an org_prospect from a native register run)."),
+      domain: str("The organisation's own domain, e.g. acme.example (no scheme, path or port)."),
+      url: str("The page the domain was found at, e.g. the register entry or the page that links to the site. Required."),
+    }),
   },
   {
     name: "add-candidates",
@@ -189,6 +200,8 @@ export async function runProspectingTool(ctx: PluginContext, name: string, param
         const result = await runSource(ctx, companyId, actorLabel(run), input);
         return result.status === "done" || result.status === "queued" ? { content: name, data: { run: result } } : { error: result.error ?? "run failed", data: { run: result } };
       }
+      case "attach-org-domain":
+        return { content: name, data: { attached: await attachOrgDomain(ctx, companyId, actorLabel(run), body) } };
       case "get-source-run": {
         const run = await getSourceRun(ctx, companyId, String(body.runId ?? ""));
         return run ? { content: name, data: { run } } : { error: "Source run not found" };
@@ -217,7 +230,7 @@ export async function runProspectingTool(ctx: PluginContext, name: string, param
         return { error: `Unknown tool ${name}` };
     }
   } catch (error) {
-    if (error instanceof IcpError || error instanceof RunSourceError || error instanceof ScoreError || error instanceof RetentionError || error instanceof SourceRefusedError) return { error: error.message };
+    if (error instanceof IcpError || error instanceof AttachError || error instanceof RunSourceError || error instanceof ScoreError || error instanceof RetentionError || error instanceof SourceRefusedError) return { error: error.message };
     ctx.logger.error("Prospecting tool failed", { tool: name, error: error instanceof Error ? error.message : String(error) });
     return { error: "Prospecting tool failed" };
   }
