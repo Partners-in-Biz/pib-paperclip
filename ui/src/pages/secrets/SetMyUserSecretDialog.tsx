@@ -93,7 +93,7 @@ export function SetMyUserSecretDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent>
+      <DialogContent className="max-h-(--sz-85vh) overflow-y-auto">
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2">
             {existingSecret ? "Update your value" : "Set your value"}
@@ -143,7 +143,7 @@ export function SetMyUserSecretDialog({
                   value={value}
                   onChange={(event) => setValue(event.target.value)}
                   placeholder="Paste your token or credential"
-                  className="font-mono text-sm min-h-(--sz-80px)"
+                  className="max-h-60 min-h-(--sz-80px) overflow-y-auto font-mono text-sm"
                   autoFocus
                 />
                 <p className="text-(length:--text-micro) text-muted-foreground">
