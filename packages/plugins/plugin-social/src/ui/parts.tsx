@@ -1,7 +1,8 @@
-import type { CSSProperties, ReactNode } from "react";
-import { Button, CircleAlert, Icon, Info, Pill, Select, TriangleAlert, breakAnywhere, seriesColor, tokens, tone } from "@partnersinbiz/pib-plugin-ui";
+import { useState, type CSSProperties, type ReactNode } from "react";
+import { Button, CircleAlert, Icon, Info, Pill, Select, TriangleAlert, breakAnywhere, tokens, tone } from "@partnersinbiz/pib-plugin-ui";
 import { PLATFORM_LABELS, isSocialPlatform } from "../platforms.js";
-import { ACCOUNT_TONE, DEST_TONE, PLATFORM_MONOGRAM, POST_TONE, platformIndex, toneOf } from "./series.js";
+import { PLATFORM_LOGO } from "./platform-logos.js";
+import { ACCOUNT_TONE, DEST_TONE, POST_TONE, toneOf } from "./series.js";
 export { fmtDate, timeLabel, toLocalInput } from "./time.js";
 import { fmtDate } from "./time.js";
 import type { ClientOption, Snapshot } from "./types.js";
@@ -36,10 +37,10 @@ export function AccountStatus({ status }: { status: string }) {
   return <Pill tone={toneOf(ACCOUNT_TONE, status)} dot>{label}</Pill>;
 }
 
-/** A platform monogram in its categorical colour, e.g. "in" for LinkedIn. */
+/** The platform's logo on a white tile (the logos are drawn for a light background, whatever theme the page has). */
 export function PlatformBadge({ platform, size = 28 }: { platform: string | null | undefined; size?: number }) {
-  const key = platform ?? "";
-  const color = seriesColor(platformIndex(key));
+  const logo = platform && isSocialPlatform(platform) ? PLATFORM_LOGO[platform] : null;
+  const glyph = Math.round(size * 0.66);
   return (
     <span
       role="img"
@@ -52,16 +53,17 @@ export function PlatformBadge({ platform, size = 28 }: { platform: string | null
         display: "inline-grid",
         placeItems: "center",
         flexShrink: 0,
-        background: `color-mix(in srgb, ${color} 14%, transparent)`,
-        boxShadow: `inset 0 0 0 1px color-mix(in srgb, ${color} 34%, transparent)`,
-        color,
+        background: "#fff",
+        boxShadow: `inset 0 0 0 1px ${tokens.border}`,
+        color: logo?.color ?? "#4b5563",
         fontSize: Math.round(size * 0.4),
         fontWeight: 750,
-        letterSpacing: "-0.02em",
         lineHeight: 1,
       }}
     >
-      {PLATFORM_MONOGRAM[key] ?? (key.slice(0, 1).toUpperCase() || "?")}
+      {logo
+        ? <svg viewBox="0 0 24 24" width={glyph} height={glyph} fill="currentColor" aria-hidden="true" style={{ display: "block" }}><path d={logo.path} /></svg>
+        : (platform ?? "").slice(0, 1).toUpperCase() || "?"}
     </span>
   );
 }
@@ -150,14 +152,20 @@ export function BelongsToSelect({ clients, value, onChange, disabled }: {
   );
 }
 
-export function Avatar({ url, label }: { url: string | null; label: string }) {
-  const size = 28;
-  if (url) return <img src={url} alt="" width={size} height={size} style={{ borderRadius: 999, objectFit: "cover", flexShrink: 0 }} referrerPolicy="origin" />;
-  return (
-    <span aria-hidden="true" style={{ width: size, height: size, borderRadius: 999, display: "grid", placeItems: "center", background: tokens.secondary, fontSize: 12, fontWeight: 600, flexShrink: 0 }}>
-      {label.replace(/^@/, "").slice(0, 1).toUpperCase()}
-    </span>
-  );
+/**
+ * A saved account picture, until it fails to load. Platforms sign these links and let them expire (Facebook and
+ * Instagram within weeks), so a saved link is never a promise of a picture. A new link is tried again.
+ */
+export function usePicture(url: string | null | undefined): { src: string | null; onError: () => void } {
+  const [failed, setFailed] = useState<string | null>(null);
+  return { src: url && url !== failed ? url : null, onError: () => setFailed(url ?? null) };
+}
+
+/** The account's picture, or the platform's logo when there is none or it no longer loads. */
+export function Avatar({ url, platform, size = 28 }: { url: string | null | undefined; platform: string | null | undefined; size?: number }) {
+  const { src, onError } = usePicture(url);
+  if (!src) return <PlatformBadge platform={platform} size={size} />;
+  return <img src={src} alt="" width={size} height={size} onError={onError} style={{ borderRadius: 999, objectFit: "cover", flexShrink: 0 }} referrerPolicy="origin" />;
 }
 
 export function ExternalLink({ href, children }: { href: string; children: ReactNode }) {

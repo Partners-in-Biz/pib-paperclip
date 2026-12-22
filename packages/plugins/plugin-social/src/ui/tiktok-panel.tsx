@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { Field, Select, tokens, tone } from "@partnersinbiz/pib-plugin-ui";
 import type { PlatformOverride } from "../platforms.js";
 import { TIKTOK_PRIVATE } from "../oauth/providers/tiktok-post.js";
-import { Muted } from "./parts.js";
+import { Avatar, Muted } from "./parts.js";
 import {
   applyTikTokChange,
   BRANDED_CONTENT_URL,
@@ -64,7 +64,7 @@ export function TikTokPanel({ accountId, entry, onChange, videoDurationS, run, o
     <div data-testid="tiktok-panel" style={{ display: "grid", gap: 10, padding: 12, border: `1px solid ${tokens.border}`, borderRadius: 10 }}>
       {creator ? (
         <div style={{ display: "flex", gap: 10, alignItems: "center", minWidth: 0 }}>
-          {creator.avatarUrl ? <img src={creator.avatarUrl} alt="" width={36} height={36} style={{ borderRadius: 999, objectFit: "cover" }} /> : null}
+          <Avatar url={creator.avatarUrl} platform="tiktok" size={36} />
           <div style={{ minWidth: 0 }}>
             <div style={{ fontSize: 13, fontWeight: 600, overflowWrap: "anywhere" }}>Posting as {creator.nickname}</div>
             {creator.username ? <Muted>@{creator.username}</Muted> : null}
