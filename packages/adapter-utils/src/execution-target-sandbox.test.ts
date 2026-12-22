@@ -619,6 +619,44 @@ describe("sandbox adapter execution targets", () => {
     },
   );
 
+  it.each([
+    { streamed: false, size: 10 }, { streamed: false, size: 110_000 },
+    { streamed: true, size: 10 }, { streamed: true, size: 110_000 },
+  ])("keeps the launch env out of command arguments (streamed=$streamed, size=$size)", async ({ streamed, size }) => {
+    const rootDir = await createSandboxRoot("paperclip-launch-env-args-");
+    const childPath = path.join(rootDir, "child.mjs");
+    await writeFile(childPath, 'process.stdout.write(process.env.SECRET ?? "missing");\n');
+    const delegate = createLocalSandboxRunner();
+    const seenArgs: string[] = [];
+    const secret = "s3cret".repeat(Math.ceil(size / 6));
+    const bridge = await startAdapterExecutionTargetProcessSessionBridge({
+      runId: "launch-env-args", adapterKey: "acpx", runtimeRootDir: path.join(rootDir, ".paperclip-runtime"),
+      target: {
+        kind: "remote", transport: "sandbox", providerKey: "local-test", remoteCwd: rootDir,
+        runner: { execute: async (input) => {
+          seenArgs.push(...(input.args ?? []));
+          return delegate.execute(input);
+        } },
+      },
+      command: process.execPath, args: [childPath], cwd: rootDir,
+      env: { SECRET: secret }, timeoutSec: 10, streamOutputViaSession: streamed,
+    });
+    try {
+      expect((await runProxyWithInput(bridge!.agentCommand, "", true)).stdout).toBe(secret);
+    } finally {
+      await bridge?.stop();
+    }
+    // Base64 of the repeated value has the same text at one of three offsets.
+    const encoded = [0, 1, 2].map((offset) =>
+      Buffer.from("s3crets3cret".slice(offset)).toString("base64").slice(0, 12));
+    // File uploads base64-encode their content, so look inside those chunks too.
+    const uploaded = seenArgs.flatMap((arg) => [...arg.matchAll(/printf '%s' '([^']*)'/g)])
+      .map((match) => Buffer.from(match[1]!, "base64").toString("latin1")).join("");
+    for (const text of [...encoded, "s3cret"]) {
+      expect(seenArgs.some((arg) => arg.includes(text)) || uploaded.includes(text)).toBe(false);
+    }
+  });
+
   it.each([false, true])("launches a large environment without oversized exec arguments (streamed=%s)", async (streamOutputViaSession) => {
     const rootDir = await createSandboxRoot("paperclip-large-process-env-");
     const value = "x".repeat(110_000);
@@ -700,7 +738,7 @@ describe("sandbox adapter execution targets", () => {
       target: {
         kind: "remote", transport: "sandbox", providerKey: "local-test", remoteCwd: rootDir,
         runner: { execute: async (input) => {
-          if (/command\.b64\.[^/]+\.paperclip-upload\.b64/.test(input.args?.[1] ?? "") && input.args![1].includes(">>")) {
+          if (/>> '[^']*\/command\.b64'/.test(input.args?.[1] ?? "")) {
             throw new Error("Upload interrupted");
           }
           return delegate.execute(input);

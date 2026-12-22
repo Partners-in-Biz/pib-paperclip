@@ -11,7 +11,7 @@ const BASE_SCRIPT = [
   'if [ -f "$HOME/.bash_profile" ]; then . "$HOME/.bash_profile" >/dev/null 2>&1 || true; elif [ -f "$HOME/.bashrc" ]; then . "$HOME/.bashrc" >/dev/null 2>&1 || true; fi',
   'if [ -f "$HOME/.zprofile" ]; then . "$HOME/.zprofile" >/dev/null 2>&1 || true; fi',
   "cd '/srv/ws'",
-  "exec env FOO='bar' 'node' '--version'",
+  "exec 'node' '--version'",
 ].join(" && ");
 
 function spec(ws: string) {
@@ -28,7 +28,7 @@ function spec(ws: string) {
 }
 
 async function remoteScript(ws: string, remoteRunDir?: string, command = "node", args = ["--version"]) {
-  const target = await buildSshSpawnTarget({ spec: spec(ws), command, args, env: { FOO: "bar" }, remoteRunDir });
+  const target = await buildSshSpawnTarget({ spec: spec(ws), command, args, env: {}, remoteRunDir });
   await target.cleanup();
   return String(target.args.at(-1));
 }
@@ -43,7 +43,7 @@ describe("buildSshSpawnTarget run record script", () => {
     for (const part of ["refuse", "exit 125", "umask 077", "mkdir -p", "record.tmp.$$", "mv -f", "/.paperclip-runs/", "info/exclude", "LC_ALL=C"]) {
       expect(script).toContain(part);
     }
-    expect(script.indexOf("umask 077")).toBeLessThan(script.indexOf("exec env"));
+    expect(script.indexOf("umask 077")).toBeLessThan(script.lastIndexOf("exec "));
   });
 });
 

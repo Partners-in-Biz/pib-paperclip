@@ -535,29 +535,69 @@ async function prepareSshIdentity(config: ExeDevDriverConfig): Promise<{
   };
 }
 
+/**
+ * Same contract as `buildSshEnvStdin` in adapter-utils `ssh.ts`.
+ *
+ * Sends env values over ssh stdin, never on a command line: argv is readable by
+ * every local user (`ps`, `/proc`) here and on the remote host.
+ *
+ * `stdinPrefix` goes before the command's own stdin. `readScript` runs first in
+ * the remote shell, before a login profile can touch stdin. It takes exactly the
+ * prefix, because `read` consumes a pipe one byte at a time, and holds it in an
+ * unexported variable. `applyScript` exports the values after the profiles, so
+ * they win over anything a profile sets. Nothing is written to disk.
+ */
+function buildEnvStdin(entries: Array<[string, string]>): {
+  stdinPrefix: string;
+  readScript: string | null;
+  applyScript: string | null;
+} {
+  for (const [key, value] of entries) {
+    // A shell cannot hold NUL; `read` would drop it and change the value.
+    if (value.includes("\0")) throw new Error(`exe.dev environment variable ${key} contains a NUL byte`);
+  }
+  if (entries.length === 0) return { stdinPrefix: "", readScript: null, applyScript: null };
+  // Random, so no value can contain the end line.
+  const marker = `paperclip-env-end-${randomUUID()}`;
+  // `command` stops a profile's `readonly NAME` from ending the shell; the
+  // refusal is reported by name only.
+  const exports = entries.map(([key, value]) =>
+    `command export ${key}=${shellQuote(value)} 2>/dev/null || echo 'paperclip: remote shell refused to set ${key}' >&2`);
+  return {
+    stdinPrefix: `${exports.join("\n")}\n${marker}\n`,
+    readScript: [
+      "{ paperclip_env_nl=$(printf '\\nx'); paperclip_env_nl=${paperclip_env_nl%x}; paperclip_env_block=; paperclip_env_seen=",
+      "while IFS= read -r paperclip_env_line; do " +
+        `if [ "$paperclip_env_line" = ${marker} ]; then paperclip_env_seen=1; break; fi`,
+      'paperclip_env_block="$paperclip_env_block$paperclip_env_line$paperclip_env_nl"; done',
+      "if [ -z \"$paperclip_env_seen\" ]; then echo 'paperclip: environment block incomplete' >&2; exit 126; fi; }",
+    ].join("; "),
+    applyScript:
+      '{ eval "$paperclip_env_block"; unset paperclip_env_block paperclip_env_line paperclip_env_nl paperclip_env_seen; }',
+  };
+}
+
 function buildLoginShellScript(input: {
   command: string;
   args: string[];
   cwd?: string;
   env?: Record<string, string>;
-}): string {
+}): { script: string; stdinPrefix: string } {
   const env = input.env ?? {};
   for (const key of Object.keys(env)) {
     if (!isValidShellEnvKey(key)) {
       throw new Error(`Invalid exe.dev environment variable key: ${key}`);
     }
   }
-  const envArgs = Object.entries(env)
-    .filter((entry): entry is [string, string] => typeof entry[1] === "string")
-    .map(([key, value]) => `${key}=${shellQuote(value)}`);
+  const envStdin = buildEnvStdin(
+    Object.entries(env).filter((entry): entry is [string, string] => typeof entry[1] === "string"),
+  );
   const commandParts = [shellQuote(input.command), ...input.args.map(shellQuote)].join(" ");
-  const finalLine = envArgs.length > 0
-    ? `exec env ${envArgs.join(" ")} ${commandParts}`
-    : `exec ${commandParts}`;
   // Source the common login profiles before exec so the command runs with the
   // interactive-shell PATH. The wrapper sources no `nvm.sh`; the sandbox image
   // supplies node on the PATH.
   const lines = [
+    ...(envStdin.readScript ? [envStdin.readScript] : []),
     'if [ -f /etc/profile ]; then . /etc/profile >/dev/null 2>&1 || true; fi',
     'if [ -f "$HOME/.profile" ]; then . "$HOME/.profile" >/dev/null 2>&1 || true; fi',
     'if [ -f "$HOME/.bash_profile" ]; then . "$HOME/.bash_profile" >/dev/null 2>&1 || true; elif [ -f "$HOME/.bashrc" ]; then . "$HOME/.bashrc" >/dev/null 2>&1 || true; fi',
@@ -566,8 +606,9 @@ function buildLoginShellScript(input: {
   if (input.cwd) {
     lines.push(`cd ${shellQuote(input.cwd)}`);
   }
-  lines.push(finalLine);
-  return lines.join(" && ");
+  if (envStdin.applyScript) lines.push(envStdin.applyScript);
+  lines.push(`exec ${commandParts}`);
+  return { script: lines.join(" && "), stdinPrefix: envStdin.stdinPrefix };
 }
 
 function formatSshFailure(
@@ -633,6 +674,8 @@ async function runSshCommand(
       child.on("error", (error) => {
         if (timer) clearTimeout(timer);
         if (killTimer) clearTimeout(killTimer);
+        // Node lists the full ssh arguments here, and the error reaches logs.
+        if ("spawnargs" in error) error.spawnargs = [];
         reject(error);
       });
       child.on("close", (code, signal) => {
@@ -648,6 +691,9 @@ async function runSshCommand(
       });
 
       if (options.stdin != null && child.stdin) {
+        // ssh can exit before it reads the env block; its exit code decides the
+        // result, and an unhandled EPIPE would end the plugin worker.
+        child.stdin.on("error", () => undefined);
         child.stdin.write(options.stdin);
         child.stdin.end();
       }
@@ -958,7 +1004,7 @@ const plugin = definePlugin({
       };
     }
 
-    const command = buildLoginShellScript({
+    const { script, stdinPrefix } = buildLoginShellScript({
       command: params.command,
       args: params.args ?? [],
       cwd: params.cwd ?? parseOptionalString(params.lease.metadata?.remoteCwd) ?? undefined,
@@ -973,8 +1019,8 @@ const plugin = definePlugin({
     const result = await runSshCommand(
       config,
       vm,
-      `sh -c ${shellQuote(command)}`,
-      { stdin: params.stdin, timeoutMs: params.timeoutMs ?? config.timeoutMs },
+      `sh -c ${shellQuote(script)}`,
+      { stdin: stdinPrefix ? stdinPrefix + (params.stdin ?? "") : params.stdin, timeoutMs: params.timeoutMs ?? config.timeoutMs },
     );
 
     return {

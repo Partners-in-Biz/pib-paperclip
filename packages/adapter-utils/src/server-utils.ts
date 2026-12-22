@@ -113,6 +113,8 @@ interface SpawnTarget {
   args: string[];
   cwd?: string;
   env?: Record<string, string | undefined>;
+  /** Written to stdin before the caller's input (ssh env values). */
+  stdinPrefix?: string;
   cleanup?: () => Promise<void>;
   stopRemote?: StopRemote;
 }
@@ -3909,6 +3911,7 @@ async function resolveSpawnTarget(
     return {
       command: sshResolved,
       args: spawnTarget.args,
+      stdinPrefix: spawnTarget.stdinPrefix,
       cwd: process.cwd(),
       cleanup: spawnTarget.cleanup,
       stopRemote: spawnTarget.stopRemote,
@@ -5029,6 +5032,10 @@ export async function runChildProcess(
         for (const [key, value] of Object.entries(childEnv)) {
           if (value === undefined) delete childEnv[key];
         }
+        const stdinInput =
+          opts.stdin != null || target.stdinPrefix
+            ? (target.stdinPrefix ?? "") + (opts.stdin ?? "")
+            : null;
         let child: ChildProcessWithEvents;
         try {
           child = spawn(target.command, target.args, {
@@ -5036,7 +5043,7 @@ export async function runChildProcess(
             env: childEnv,
             detached: process.platform !== "win32",
             shell: false,
-            stdio: [opts.stdin != null ? "pipe" : "ignore", "pipe", "pipe"],
+            stdio: [stdinInput != null ? "pipe" : "ignore", "pipe", "pipe"],
           }) as ChildProcessWithEvents;
         } catch (err) {
           void target.cleanup?.();
@@ -5232,7 +5239,7 @@ export async function runChildProcess(
         });
 
         const stdin = child.stdin;
-        if (opts.stdin != null && stdin) {
+        if (stdinInput != null && stdin) {
           let stdinFailureHandled = false;
           const handleStdinFailure = (err: unknown) => {
             if (!err || stdinFailureHandled) return;
@@ -5252,7 +5259,7 @@ export async function runChildProcess(
             )
               return;
             try {
-              stdin.write(opts.stdin as string, handleStdinFailure);
+              stdin.write(stdinInput, handleStdinFailure);
               stdin.end();
             } catch (err) {
               handleStdinFailure(err);
