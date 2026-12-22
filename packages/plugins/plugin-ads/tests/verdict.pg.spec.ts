@@ -300,6 +300,19 @@ describe.skipIf(!available)("the seven-day verdict", () => {
     expect(w.mock.reads.some((r) => r.includes(":k2"))).toBe(false);
   });
 
+  it("a brief without its campaign (a draft, or marked done by hand) is left out, and the others are still judged", async () => {
+    const draft = await builtBrief(A, accountId, "k1");
+    const byHand = await builtBrief(A, accountId, "k1");
+    await w.ctx.db.execute(`UPDATE ${table(w.ctx, "ad_briefs")} SET status = 'draft' WHERE id = $1`, [draft]);
+    await w.ctx.db.execute(`UPDATE ${table(w.ctx, "ad_briefs")} SET campaign_external_id = NULL WHERE id = $1`, [byHand]);
+    const warn = vi.spyOn(w.ctx.logger, "warn");
+    w.mock.adInsightRows["ext-a"] = [...ad("a1", { leads: 4 }), ...ad("a2", { leads: 2 })];
+    await sync();
+    expect(await verdicts()).toHaveLength(2);
+    expect(await q(`SELECT brief_id FROM ${table(w.ctx, "ad_verdict_runs")}`)).toEqual([{ brief_id: briefId }]);
+    expect(warn).not.toHaveBeenCalled();
+  });
+
   it("a verdict that goes wrong leaves the sync good", async () => {
     w.mock.adInsightRows["ext-a"] = ad("a1", { leads: 4 });
     vi.spyOn(w.ctx.issues, "create").mockRejectedValue(new Error("host away"));
