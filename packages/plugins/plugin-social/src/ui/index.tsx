@@ -318,7 +318,13 @@ function SocialWorkspace({ context, space }: PluginPageProps & { space: "company
         if (here) setFetched(post);
         else missing();
       })
-      .catch(missing);
+      .catch((error: unknown) => {
+        // The worker's answer for a post that is gone, or that this person may not see. Anything else is a failed read.
+        if (/not visible|not found/i.test(errorText(error))) return missing();
+        if (cancelled) return;
+        setDetailId(null);
+        notify("The post could not load", "error", errorText(error));
+      });
     return () => {
       cancelled = true;
     };

@@ -6,6 +6,8 @@
 - Skip asks for a reason. The server now requires it (3 to 500 characters) from people too.
 - New "Skipped" filter on the Posts tab (read `social.skipped-posts`, newest 100, archived posts included). A post link opens a post that is not in the page's snapshot.
 - A skipped copy shows who, when and why, and keeps "Mark as posted". The composer shows it but does not tick or send it.
+- An archived post comes back to the lists when a copy is added, when it goes back to draft and when it is scheduled or retried. Before, it could publish while archived and out of sight.
+- A failed read of the Skipped list or of one post says it could not load, not "No posts here" or "Post not found".
 - No migration, no new capability. Rollback: deploy 0.38.0. Release together with the rest of the hand-post work (PAR-22393).
 
 ## 0.38.0

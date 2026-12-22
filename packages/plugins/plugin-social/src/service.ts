@@ -50,6 +50,7 @@ import {
   deleteDestination,
   deletePost,
   destinationsForPost,
+  destinationsForPosts,
   destinationsForScope,
   deleteDisabledAccount,
   publishedDestinationCount,
@@ -647,7 +648,7 @@ export async function skippedPostsRecord(ctx: PluginContext, viewer: Viewer, par
   const target = await scopeFromParams(ctx, viewer.companyId, me ? { ...params, client: null } : params);
   assertOwnTarget(viewer, target.scope);
   const posts = (await listSkippedPosts(ctx, viewer.companyId, target.scope, me)).filter((p) => postVisible(viewer, p));
-  const destinations = (await Promise.all(posts.map((p) => destinationsForPost(ctx, p.id)))).flat();
+  const destinations = await destinationsForPosts(ctx, viewer.companyId, posts.map((p) => p.id));
   const accounts = await accountsFor(ctx, viewer.companyId, [], destinations);
   const byPost = groupByPost(destinations);
   return posts.map((p) => postOut(p, byPost.get(p.id) ?? [], accounts));

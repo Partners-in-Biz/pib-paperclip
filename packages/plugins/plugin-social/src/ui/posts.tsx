@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import { Button, ChartLegend, EmptyState, Field, FileText, Input, Pill, Sheet, Toolbar, fluidColumns, tokens, tone } from "@partnersinbiz/pib-plugin-ui";
+import { Button, ChartLegend, EmptyState, errorText, Field, FileText, Input, Pill, Sheet, Toolbar, fluidColumns, tokens, tone } from "@partnersinbiz/pib-plugin-ui";
 import { editableViaDraft, PLATFORM_LABELS, isSocialPlatform, xReplyIntentUrl, type PlatformOverride } from "../platforms.js";
 import { ApprovalPolicyCard, PostApproval } from "./approvals.js";
 import { Thumb } from "./composer.js";
@@ -48,20 +48,24 @@ export function PostsTab({ posts, snapshot, run, onOpen, onNew }: { posts: Post[
   const q = search.trim().toLowerCase();
   // null = still loading. Read again whenever the page reloads (a mark as posted takes a post off the list).
   const [skippedPosts, setSkippedPosts] = useState<Post[] | null>(null);
+  const [skippedError, setSkippedError] = useState<string | null>(null);
+  const [skippedTry, setSkippedTry] = useState(0);
   useEffect(() => {
     if (filter !== "skipped") return;
     let cancelled = false;
     run("social.skipped-posts", scopeParams(snapshot))
       .then((res) => {
-        if (!cancelled) setSkippedPosts(res as Post[]);
+        if (cancelled) return;
+        setSkippedPosts(res as Post[]);
+        setSkippedError(null);
       })
-      .catch(() => {
-        if (!cancelled) setSkippedPosts([]);
+      .catch((error: unknown) => {
+        if (!cancelled) setSkippedError(errorText(error));
       });
     return () => {
       cancelled = true;
     };
-  }, [filter, snapshot]);
+  }, [filter, snapshot, skippedTry]);
   const count = (id: string) => id === "skipped" ? (filter === "skipped" ? skippedPosts?.length ?? 0 : 0) : id === "all" ? posts.length : id === "by_hand" ? posts.filter(waitsForHand).length : id === "not_scheduled" ? posts.filter(isNotScheduled).length : id === "problems" ? posts.filter(hasProblem).length : posts.filter((p) => inStatus(p, id) && !(id === "published" && p.problem)).length;
   const reviewCount = count("review");
   const runReviewsNow = () => {
@@ -101,7 +105,9 @@ export function PostsTab({ posts, snapshot, run, onOpen, onNew }: { posts: Post[
       {reviewNotice ? (
         <Banner tone="info" title="Reviews triggered">{reviewNotice}</Banner>
       ) : null}
-      {filter === "skipped" && !skippedPosts ? (
+      {filter === "skipped" && skippedError ? (
+        <EmptyState icon={FileText} tone="bad" title="Skipped posts could not load" description={skippedError} action={<Button type="button" onClick={() => setSkippedTry((n) => n + 1)}>Try again</Button>} />
+      ) : filter === "skipped" && !skippedPosts ? (
         <Muted>Loading…</Muted>
       ) : rows.length === 0 ? (
         <EmptyState icon={FileText} title="No posts here" description="Write a post, pick destinations, and send it for review." action={snapshot.canPost === false ? undefined : <Button type="button" onClick={onNew}>+ New post</Button>} />

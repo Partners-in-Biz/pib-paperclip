@@ -91,7 +91,7 @@ export function SkippedCopy({ post, destination: d, run, snapshot }: { post: Pos
       {canMark ? (
         <Row style={{ alignItems: "flex-end" }}>
           <div style={{ flex: "1 1 220px", minWidth: 0 }}>
-            <Input value={link} onChange={(e) => setLink(e.target.value)} placeholder={`Link to the post on ${label} (optional)`} style={{ height: 30, fontSize: 12 }} />
+            <Input value={link} onChange={(e) => setLink(e.target.value)} aria-label={`Link to the post on ${label} (optional)`} placeholder="Link (optional)" style={{ height: 30, fontSize: 12 }} />
           </div>
           <SmallButton disabled={busy} onClick={mark}>{busy ? "Saving…" : "Mark as posted"}</SmallButton>
         </Row>
@@ -171,7 +171,7 @@ export function HandPost({ post, destination: d, run }: { post: Post; destinatio
       </Row>
       <Row style={{ alignItems: "flex-end" }}>
         <div style={{ flex: "1 1 220px", minWidth: 0 }}>
-          <Input value={link} onChange={(e) => setLink(e.target.value)} placeholder={`Link to the post on ${label} (optional)`} style={{ height: 30, fontSize: 12 }} />
+          <Input value={link} onChange={(e) => setLink(e.target.value)} aria-label={`Link to the post on ${label} (optional)`} placeholder="Link (optional)" style={{ height: 30, fontSize: 12 }} />
         </div>
         <SmallButton disabled={busy} onClick={mark}>{busy ? "Saving…" : "Mark as posted"}</SmallButton>
         {d.status === "awaiting_manual" && reason === null ? <SmallButton disabled={busy} onClick={() => setReason("")}>Skip</SmallButton> : null}

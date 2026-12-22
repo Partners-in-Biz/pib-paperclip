@@ -40,6 +40,7 @@ const toasts: unknown[] = [];
 const calls: Array<{ key: string; params: Record<string, unknown> }> = [];
 let listed: unknown[] = [];
 let skippedPosts: unknown[] = [];
+let readError: string | null = null;
 const li = fixture.accounts[0]!;
 const fb = { ...li, id: "fb-account", platform: "facebook", displayName: "Acme Facebook Page" };
 const copy = (id: string, account: typeof li, status: string, extra: Record<string, unknown> = {}) => ({
@@ -55,10 +56,11 @@ const usePluginAction = (key: string) => {
       if (key === "access.me") return { mode: "enforce", open: true, permissions: ["social.posts:view"] };
       calls.push({ key, params: params ?? {} });
       if (key === "social.load") return { ...load(params), posts: listed, accounts: [li, fb] };
+      if (readError && (key === "social.skipped-posts" || key === "social.get-post")) throw new Error(readError);
       if (key === "social.skipped-posts") return skippedPosts;
       if (key === "social.get-post") {
         const found = [...listed, ...skippedPosts].find((p) => (p as { id: string }).id === params?.postId);
-        if (!found) throw new Error("Post not found.");
+        if (!found) throw new Error("Post is not visible");
         return found;
       }
       if (key === "social.skip-destination" || key === "social.update-post" || key === "social.back-to-draft") return {};
@@ -130,6 +132,7 @@ beforeEach(() => {
   calls.length = 0;
   listed = [];
   skippedPosts = [];
+  readError = null;
 });
 
 describe("the Posts list and the post page (PAR-22393)", () => {
@@ -190,5 +193,31 @@ describe("skip (PAR-22482)", () => {
     expect(JSON.stringify(save!.params)).toContain("fb-account");
     expect(JSON.stringify(save!.params)).not.toContain(li.id);
     expect(sent("social.detach").map((c) => c.params.accountId)).not.toContain(li.id);
+  });
+});
+
+describe("a read that fails is not an empty answer (PAR-22482)", () => {
+  it("the Skipped filter says it could not load, and Try again reads it again", async () => {
+    skippedPosts = [post("gone-quiet", "approved", [skippedCopy()])];
+    readError = "Worker timed out";
+    await open("?client=company%3Aacme&tab=posts");
+    await click(button("Skipped"));
+    expect(text()).toContain("Skipped posts could not load");
+    expect(text()).toContain("Worker timed out");
+    expect(text()).not.toContain("No posts here");
+    readError = null;
+    await click(button("Try again"));
+    expect(text()).toContain("Body of gone-quiet");
+    expect(text()).not.toContain("could not load");
+  });
+
+  it("a post link says could not load on a failure, and not found only when the post is gone", async () => {
+    readError = "Worker timed out";
+    await open("?client=company%3Aacme&tab=posts&post=unlisted");
+    expect(JSON.stringify(toasts)).toContain("The post could not load");
+    expect(JSON.stringify(toasts)).not.toContain("Post not found");
+    readError = null;
+    await open("?client=company%3Aacme&tab=posts&post=gone");
+    expect(JSON.stringify(toasts)).toContain("Post not found");
   });
 });
