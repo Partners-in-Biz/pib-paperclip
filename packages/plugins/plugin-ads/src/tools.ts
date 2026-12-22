@@ -26,6 +26,59 @@ const creative: JsonSchema = {
   },
 };
 
+const scopeRequired = str('Whose brief: "own" for PiB\'s own ads, or "company:<id>" / "contact:<id>" for one CRM client. Always say which.');
+const briefId = str("The brief's id.");
+/** An input `null` clears. */
+const orNull = (s: JsonSchema): JsonSchema => ({ ...s, type: [s.type as string, "null"] });
+const briefFields: Record<string, JsonSchema> = {
+  title: str("A short name for the brief."),
+  goal: str("What the campaign must achieve, as the person said it."),
+  accountId: orNull(str("The ad account's id from list-ad-accounts. It must belong to the same client as the brief.")),
+  totalBudgetMinor: orNull(int("The whole campaign's budget in minor units (15000 means 150.00), from the person. The daily budget is this divided by the days, rounded down.")),
+  campaignCapMinor: orNull(int("A hard cap lower than the total budget, only when the person gives one. Left out, the cap is the total budget.")),
+  startDate: orNull(str("YYYY-MM-DD, from the person.")),
+  endDate: orNull(str("YYYY-MM-DD, from the person.")),
+  pageId: orNull(str("The Facebook page's id, from the person or the client's record. Never guess it.")),
+  pixelId: orNull(str("The Meta pixel's id, from the person or the client's record. Never guess it.")),
+  event: orNull(oneOf(["LEAD", "COMPLETE_REGISTRATION", "CONTACT", "SCHEDULE", "SUBMIT_APPLICATION", "PURCHASE"], "The one pixel event that counts as a result. It sets the campaign's objective.")),
+  landingUrl: orNull(str("The https page the ads send people to, from the person or the client's record. Never guess it.")),
+  countries: orNull(list("2-letter country codes, e.g. ZA.")),
+  ageMin: orNull(int("Youngest age, 13 to 65.")),
+  ageMax: orNull(int("Oldest age, 13 to 65.")),
+  specialAdCategories: orNull(list("Meta special ad categories that apply. An empty list says none apply.")),
+  angles: list("The angles to test, 6 at most."),
+  draftAds: {
+    type: "array",
+    maxItems: 6,
+    description: "Our own draft ads. Sending this replaces the whole list.",
+    items: {
+      type: "object",
+      additionalProperties: false,
+      required: ["angle", "headline", "body"],
+      properties: { angle: str("The angle this ad tests."), headline: str("Headline."), body: str("Main text."), cta: str("Button, e.g. LEARN_MORE."), studioAssetId: str("The image's asset id in Studio."), imageHash: str("The image hash upload-ad-media returned.") },
+    },
+  },
+};
+const sourceList = (description: string): JsonSchema => ({
+  type: "array",
+  maxItems: 30,
+  description: `${description} A checked source needs an https link and seenOn. A not_checked source needs a reason and carries no claim or note. Meta Ad Library, Hellopeter and Google Maps links are added by a person on the Ads page; Reddit links are refused. Never paste ad text, usernames or screenshots.`,
+  items: {
+    type: "object",
+    additionalProperties: false,
+    required: ["type", "state"],
+    properties: {
+      type: oneOf(["buyer_question", "competitor_ad", "own_material"], "What kind of source it is."),
+      state: oneOf(["checked", "not_checked"], "checked only when you opened it yourself."),
+      claim: str("What the source shows (not for competitor_ad)."),
+      note: str("Your note in your own words, 500 characters at most."),
+      link: str("The full https address."),
+      seenOn: str("YYYY-MM-DD you opened it."),
+      reason: str("not_checked only: why it could not be checked."),
+    },
+  },
+});
+
 const proposalFields: Record<string, JsonSchema> = {
   accountId: str("The ad account's id from list-ad-accounts (the plugin's id, not the platform's). Needed for create_campaign, change_budget, create_ad_set, create_ad_creative, create_ad, create_ad_group, add_keywords and create_responsive_search_ad."),
   name: str("create_campaign: the new campaign's name. create_ad_set: the new ad set's name. create_ad_creative: the creative's name. create_ad: the ad's name. create_ad_group: the new ad group's name. creative_check: a label for the copy."),
@@ -267,6 +320,36 @@ export const ADS_TOOLS: PluginToolDeclaration[] = [
     displayName: "List ad variants",
     description: "Ad variants with winner and fatigue flags. Winner is the lowest-CPA ad in the campaign over the analysis window, among ads meeting minimum impressions and conversions. Fatigue is when CTR drops consistently over consecutive days, the total drop exceeds the threshold, and frequency exceeds the threshold on the last day.",
     parametersSchema: schema([], { client, accountId: str("Optional: the ad account's id from list-ad-accounts to list variants for one account."), campaignExternalId: str("Optional: the campaign's platform id from list-ad-campaigns to list variants for one campaign.") }),
+  },
+  {
+    name: "create-ad-brief",
+    displayName: "Create an ad brief",
+    description: "Start a brief for one client's campaign (or our own). It gets the winners and preferences saved for that same client. It cannot move to another client later. Inputs may be left out and filled in with update-ad-brief; `missing` in the answer lists what a proposal still needs. Nothing is made in Meta.",
+    parametersSchema: schema(["client", "title", "goal"], { client: scopeRequired, ...briefFields, sources: sourceList("Where the brief's facts come from.") }),
+  },
+  {
+    name: "update-ad-brief",
+    displayName: "Update an ad brief",
+    description: "Change a draft brief: send only what changes (null clears an input). Its client cannot change. Refused once the brief has gone to a proposal.",
+    parametersSchema: schema(["briefId"], { briefId, ...briefFields, addSources: sourceList("Sources to add."), removeSourceIds: list("Ids of sources to take out (not one a person added). To correct a source, remove it and add it again."), status: oneOf(["draft", "archived"], "archived puts the brief away for good.") }),
+  },
+  {
+    name: "get-ad-brief",
+    displayName: "Get an ad brief",
+    description: "One brief in full: inputs, daily budget, campaign cap, objective, angles, draft ads, sources, the client's learnings it was made with, and what is still missing.",
+    parametersSchema: schema(["briefId"], { briefId }),
+  },
+  {
+    name: "list-ad-briefs",
+    displayName: "List ad briefs",
+    description: "The briefs of one client (or our own), newest first.",
+    parametersSchema: schema([], { client, status: oneOf(["draft", "proposed", "built", "archived"], "Only briefs in this state.") }),
+  },
+  {
+    name: "save-ad-preference",
+    displayName: "Save an ad preference",
+    description: "Save one thing this client wants or does not want in their ads. Their next briefs get it; no other client's ever do. Only a person can remove it.",
+    parametersSchema: schema(["client", "text"], { client: scopeRequired, text: str("The preference in one or two sentences (500 characters at most)."), evidence: str("Where it came from, e.g. the task or the meeting date. No names or contact details.") }),
   },
   {
     name: "get-ad-proposal",

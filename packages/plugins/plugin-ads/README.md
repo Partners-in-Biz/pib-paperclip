@@ -8,7 +8,7 @@ Reads Meta and Google Ads performance into one picture for PiB's own ads and for
 
 ## What an agent gets
 
-20 tools (`partnersinbiz.ads:<tool>`), one skill `pib-ads` with references:
+29 tools (`partnersinbiz.ads:<tool>`), one skill `pib-ads` with references:
 
 | Reading | |
 |---|---|
@@ -19,6 +19,7 @@ Reads Meta and Google Ads performance into one picture for PiB's own ads and for
 | `list-ad-campaigns`, `get-spend-ledger` | campaigns with status, budget and 7 days of numbers; the append-only spend ledger |
 | `get-budget-status`, `list-ad-alerts` | cap, spend, pace, projections, headroom; spend spike, no delivery, cost per result over target, budget nearly used, numbers not updating |
 | `list-ad-proposals`, `get-ad-proposal` | proposals and the full picture of one (numbers, cap lines, sign-offs, next step, the message for the client) |
+| `get-ad-brief`, `list-ad-briefs` | one brief with its sources, that client's learnings, the worked-out daily budget, cap and objective, and what is still missing; the briefs of one scope |
 
 | Doing | |
 |---|---|
@@ -27,6 +28,8 @@ Reads Meta and Google Ads performance into one picture for PiB's own ads and for
 | `propose-ad-change`, `revise-ad-proposal`, `cancel-ad-proposal` | `create_campaign`, `change_budget`, `pause_campaign`, `resume_campaign`, `creative_check` |
 | `record-ad-review` | the **Reviewer's** verdict (pass, or changes with notes). Refused for any other agent, including the one that made the proposal, and for a person (who approves or refuses instead); refused in a company with no Reviewer |
 | `record-client-request` | which CRM client request asked the client |
+| `create-ad-brief`, `update-ad-brief` | a brief for one client or our own ads. Its scope never changes; only a draft can be changed |
+| `save-ad-preference` | what one client wants or does not want; goes into that client's next briefs only |
 | `acknowledge-ad-alert` | say what you concluded about an alert |
 | `execute-ad-change` | run an approved change: needs the owner's approval id; the plugin re-checks everything |
 
@@ -51,6 +54,8 @@ Two facts checked against the platforms' docs on 2026-10-04: Google retired deve
 ## Data model (migration `001_ads.sql`, schema `plugin_ads_caac8387d2`)
 
 `scopes` (own or one client: cap, alert point, target CPA, **allow_writes default false**, who must sign, banned words), `budget_overrides`, `connections` (tokens sealed with AES-GCM; `can_write`), `ad_accounts`, `campaigns`, `daily` (campaign x day rollups), `spend_ledger` (append-only: one entry per change to a day's spend; the ledger decides from its own last total, so a crash between the two writes is repaired by the next read), `alerts` (one row per dedupe key), `proposals`, `approvals` (a database check makes anything but `user:*` impossible), `audit`, `oauth_sessions`, and the CRM client projection (`crm_companies`, `crm_contacts`). Money is integer minor units in the scope's currency; a scope has one currency, and accounts in another are left out of its totals. Dates are read as text (a `date` column would shift with the driver's timezone).
+
+Migration `014_ad_briefs.sql`: `ad_briefs`, `brief_sources`, `ad_learnings` (winners and preferences). Every row carries company and scope; a source can only sit under a brief of its own scope. A `checked` source needs an https link and the day it was seen; a `not_checked` one needs a reason and carries no claim. Only a signed-in person adds a Meta Ad Library, Hellopeter or Google Maps link (`ads.add-brief-source`) or removes a learning (`ads.remove-learning`). Reddit links are refused for everyone. A competitor ad is a note of at most 500 characters; there is no field for ad text, screenshots or usernames.
 
 ## Jobs
 
