@@ -586,43 +586,61 @@ async function dispatch(ctx: PluginContext, name: string, body: Record<string, u
  * only that client's campaigns plus the client's CRM details for the
  * workspace header.
  */
+/** How many campaigns the page load reads at once: enough to be quick, few enough not to crowd out other work. */
+const LOAD_CONCURRENCY = 8;
+
+/** `items.map(run)` with at most `limit` running at a time; results keep the order of `items`. */
+async function mapLimited<T, R>(items: readonly T[], limit: number, run: (item: T) => Promise<R>): Promise<R[]> {
+  const results = new Array<R>(items.length);
+  let next = 0;
+  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, async () => {
+    while (next < items.length) {
+      const index = next++;
+      results[index] = await run(items[index]!);
+    }
+  }));
+  return results;
+}
+
 async function load(ctx: PluginContext, context: PluginPerformActionContext, params: Record<string, unknown> = {}) {
   const companyId = requiredCompany(context);
   const scope = readClientScope(params) ?? null;
   const senderKey = senderKeyOf(scope ? { clientKind: scope.kind, clientRef: scope.id } : null);
   const campaigns = await listCampaigns(ctx, companyId, scope);
-  const config = await readConfig(ctx, companyId).catch(() => ({}));
   const now = new Date();
   const ids = new Set(campaigns.map((campaign) => campaign.id));
-  const [counts, days, suppressed, doNotContact, attention] = await Promise.all([
+  // A failed read is reported (`brandsUnread`), never shown as "no brands".
+  let brandsUnread = false;
+  // Every read is a round trip to the host, so the ones that do not need each other run together.
+  const [counts, days, suppressed, doNotContact, attention, config, brands, setup] = await Promise.all([
     // null = the counts could not be read: the page then claims no number, never 0.
     eventCounts(ctx, companyId).catch(() => null),
     eventDays(ctx, companyId, new Date(now.getTime() - 84 * 86_400_000).toISOString()).catch(() => []),
     suppressionCount(ctx, companyId, senderKey).catch(() => 0),
     channelSuppressionCount(ctx, companyId, senderKey).catch(() => ({ sms: 0, whatsapp: 0 })),
     attentionFacts(ctx, companyId),
+    readConfig(ctx, companyId).catch(() => ({})),
+    ownBrands(ctx, companyId).catch(() => {
+      brandsUnread = true;
+      return [] as OwnBrand[];
+    }),
+    messagingSetup(ctx, companyId).catch(() => null),
   ]);
   const byCampaign = eventTotals(counts ?? [], ids);
-  // A failed read is reported (`brandsUnread`), never shown as "no brands".
-  let brandsUnread = false;
-  const brands = await ownBrands(ctx, companyId).catch(() => {
-    brandsUnread = true;
-    return [] as OwnBrand[];
-  });
   const rows = async (list: CampaignDraft[], totals: Record<string, { sent: number }>) => {
-    const result = [];
     // Under `warn`: per running campaign, how many `enforce` would leave out (null = could not be read, shown as unknown).
     const warn = await gateWarnReport(ctx, companyId, list).catch(() => new Map<string, number | null>());
-    for (const campaign of list) {
-      const steps = await listSteps(ctx, campaign.id);
-      const stats = await campaignStats(ctx, campaign.id);
-      const approval = campaign.approvalIssueId ? await ctx.issues.get(campaign.approvalIssueId, companyId).catch(() => null) : null;
-      // A running campaign's own merge fields are not leftover placeholders.
-      const declared = campaign.status === "active" ? [...(await campaignMergeValues(ctx, companyId, campaign.id).catch(() => new Map())).keys()] : [];
+    return mapLimited(list, LOAD_CONCURRENCY, async (campaign) => {
+      const [steps, stats, approval, declared] = await Promise.all([
+        listSteps(ctx, campaign.id),
+        campaignStats(ctx, campaign.id),
+        campaign.approvalIssueId ? ctx.issues.get(campaign.approvalIssueId, companyId).catch(() => null) : null,
+        // A running campaign's own merge fields are not leftover placeholders.
+        campaign.status === "active" ? campaignMergeValues(ctx, companyId, campaign.id).then((values) => [...values.keys()]).catch(() => []) : [],
+      ]);
       const state = withGateWarning(campaignState(stateFacts(campaign, steps, stats, approval, counts ? totals[campaign.id]?.sent ?? 0 : null, attention, declared), now), warn.has(campaign.id) ? warn.get(campaign.id)! : undefined, stats.running);
-      result.push({ ...publicCampaign(campaign), steps, stats, approvalStatus: approval?.status ?? null, state, ownBrand: isOwnBrandCampaign(brands, campaign) });
-    }
-    return result;
+      return { ...publicCampaign(campaign), steps, stats, approvalStatus: approval?.status ?? null, state, ownBrand: isOwnBrandCampaign(brands, campaign) };
+    });
   };
   const result = await rows(campaigns, byCampaign);
   // The own page also lists each of our own brands with its campaigns (they live in the brand's workspace).
@@ -634,7 +652,6 @@ async function load(ctx: PluginContext, context: PluginPerformActionContext, par
       brandGroups.push({ client: { kind: "company" as const, id: brand.id, name: brand.name }, campaigns: await rows(list, totals), byCampaign: totals });
     }
   }
-  const setup = await messagingSetup(ctx, companyId).catch(() => null);
   return {
     campaigns: result,
     brands: brandGroups,

@@ -1,5 +1,9 @@
 # Campaigns changelog
 
+## 0.54.1
+
+- The Campaigns page opens faster. Its load asked the host for each campaign's steps, numbers, approval and merge fields one request at a time (about 130 in a row for 40 campaigns). It now reads up to eight campaigns at once, and the page-wide reads together. The page shows the same data in the same order. No migration. Rollback: deploy 0.54.0.
+
 ## 0.54.0
 
 - The tranche approval of an ICP campaign shows three counts: accepted, with a verified email (what the approval covers) and awaiting an email check (PAR-21568, G2). Asking for approval while every accepted lead is still awaiting its check says so. Needs Prospecting 0.23.0, deployed first; with an older Prospecting the text shows the plain count as before. No migration. Rollback: deploy 0.53.0.
