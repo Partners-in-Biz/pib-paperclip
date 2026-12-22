@@ -88,6 +88,8 @@ export const CAMPAIGNS_ACCESS_TABLE: AccessTable = withScoped({
   // An ICP campaign's lead pool policy (W1-14, S3): caps and countries are a decision, so `approve`; the handler also
   // refuses every agent. Not scoped: a limited person does not set it.
   "campaigns.pool-policy-save": APPROVE,
+  // The UK legitimate-interest assessment (S5-13): saving it approves the text; the handler also needs the company owner.
+  "campaigns.set-li-assessment": APPROVE,
 
   // Agent tools.
   ...rows(VIEW, [

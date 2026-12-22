@@ -4,7 +4,7 @@
  * hooks; the page passes the data, the actions and `linkFor`.
  */
 import { useState, type ReactNode } from "react";
-import { Button, ChartColumn, CircleAlert, Clock, LayoutDashboard, Mail, Pill, Send, Tabs, Users, formatDate, formatShortDate, tokens, tone } from "@partnersinbiz/pib-plugin-ui";
+import { Button, ChartColumn, CircleAlert, Clock, LayoutDashboard, Mail, Pill, Send, Tabs, TextArea, Users, formatDate, formatShortDate, tokens, tone } from "@partnersinbiz/pib-plugin-ui";
 import { approvalState, bodyPreview, modeChoices, modeOf, modeTitle, DELIVERY_DETAIL, deliveryKey, deliveryLabel, orderedSteps, showApprovalBar, type NextSend } from "../detail.js";
 import { ApprovalBar, type ApproveInput } from "./approval-bar.js";
 import { StatusPill } from "./overview.js";
@@ -113,6 +113,8 @@ export interface CampaignDetailData {
   changes?: CampaignChange[] | null;
   /** Where a person may move this draft: our own work or one of our own brands (`client` null is our own). Empty when it cannot move. */
   moveTargets?: Array<{ client: string | null; name: string }>;
+  /** A cold draft's UK legitimate-interest assessment (S5-13); only the company owner writes it. Null otherwise. */
+  liAssessment?: { text: string; canWrite: boolean } | null;
   /** The Leads tab is on for this company (default off) and this campaign has an ICP (W1-20). */
   leadsTab?: boolean;
 }
@@ -133,6 +135,8 @@ export interface DetailActions extends Omit<LiveChangesActions, "busy"> {
   onAb: () => void;
   onApprove: (input: ApproveInput) => void;
   onSendBack: (note: string) => void;
+  /** The company owner saves the UK legitimate-interest assessment, which approves the text. */
+  onSaveAssessment?: (text: string) => void;
   /** Move a draft to our own work (null) or to one of our own brands (`company:<id>`). */
   onMove?: (client: string | null) => void;
   /** Reads the Results numbers for a date range. */
@@ -384,6 +388,8 @@ export function CampaignDetail({ data, actions, linkFor, now = new Date(), initi
         <p style={{ margin: 0 }}><button type="button" onClick={() => setTab("people")} style={linkButton}>{draft ? "See who would get it" : "See everyone and where they stand"}</button></p>
       </Section>
 
+      {data.liAssessment ? <Assessment key={`${campaign.id}:${data.liAssessment.text}`} value={data.liAssessment} busy={actions.busy} onSave={actions.onSaveAssessment} /> : null}
+
       {data.preflight && (data.preflight.errors.length > 0 || data.preflight.warnings.length > 0) ? (
         <Section icon={CircleAlert} title="Before it goes out">
           <ul style={{ margin: 0, padding: 0, listStyle: "none", display: "grid", gap: 6, fontSize: 13 }}>
@@ -440,6 +446,26 @@ export function CampaignDetail({ data, actions, linkFor, now = new Date(), initi
 
       {tab === "results" ? <ResultsTab results={data.results ?? null} replies={data.replies} load={actions.onResults} loadChanges={actions.onChanges} draft={draft} delivery={deliveryKey(campaign.delivery)} /> : null}
     </div>
+  );
+}
+
+function Assessment({ value, busy, onSave }: { value: { text: string; canWrite: boolean }; busy: boolean; onSave?: (text: string) => void }) {
+  const [text, setText] = useState(value.text);
+  return (
+    <Section icon={CircleAlert} title="Legitimate-interest assessment (UK)">
+      {value.canWrite && onSave ? (
+        <>
+          <TextArea aria-label="Legitimate-interest assessment (UK)" rows={6} maxLength={1500} value={text} onChange={(event) => setText(event.target.value)} />
+          <Muted>UK contacts block the launch until this is written. Saving it approves the text. A change cancels an open approval request. {text.length} of 1500 characters.</Muted>
+          <div><Button type="button" variant="secondary" style={{ height: 32, fontSize: 12.5 }} disabled={busy || text.trim() === value.text} onClick={() => onSave(text)}>Save and approve text</Button></div>
+        </>
+      ) : (
+        <>
+          {value.text ? <p style={{ margin: 0, fontSize: 13, whiteSpace: "pre-wrap", overflowWrap: "anywhere", lineHeight: 1.5 }}>{value.text}</p> : <Muted>None written. UK contacts block the launch until there is one.</Muted>}
+          <Muted>Only the company owner can write it.</Muted>
+        </>
+      )}
+    </Section>
   );
 }
 

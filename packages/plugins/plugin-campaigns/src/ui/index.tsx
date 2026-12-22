@@ -271,6 +271,7 @@ function CampaignsPageBody({ context }: PluginPageProps) {
   const sendBackCampaign = useCampaignsAction("campaigns.send-back");
   const pause = useCampaignsAction("campaigns.pause");
   const setMode = useCampaignsAction("campaigns.set-mode");
+  const saveAssessment = useCampaignsAction("campaigns.set-li-assessment");
   const resume = useCampaignsAction("campaigns.resume");
   const complete = useCampaignsAction("campaigns.complete");
   const moveCampaign = useCampaignsAction("campaigns.move");
@@ -615,6 +616,7 @@ function CampaignsPageBody({ context }: PluginPageProps) {
               onLaunch: () => void run(() => launch({ campaignId: detail.campaign.id }), "Campaign launched"),
               onAddStep: () => openAddStep(detail.campaign.id),
               onPause: () => void run(() => pause({ campaignId: detail.campaign.id }), "Campaign paused"),
+              onSaveAssessment: (text) => void run(() => saveAssessment({ campaignId: detail.campaign.id, text }), (result) => ((result as { approvalReset?: boolean }).approvalReset ? "Assessment saved. The open approval request was cancelled; ask again." : "Assessment saved")),
               onSetMode: (mode) => void run(() => setMode({ campaignId: detail.campaign.id, mode }), `Agent mode set to ${mode === "off" ? "Off" : mode === "full" ? "Auto" : "Safe"}`),
               onResume: () => void run(() => resume({ campaignId: detail.campaign.id }), "Campaign resumed"),
               onEnrollNew: () => void run(() => launch({ campaignId: detail.campaign.id }), "New audience contacts enrolled and the campaign is running"),
