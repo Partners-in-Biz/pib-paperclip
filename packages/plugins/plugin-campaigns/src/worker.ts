@@ -151,7 +151,7 @@ import { changeOutreachRule, gateWarnReport, loosenEffect, outreachRulesView, re
 import { assertIcpChannel, ICP_SAFE_ONLY, readIcpId, refusePoolPolicyParam, savePoolPolicyAction } from "./icp-campaign.js";
 import { registerProspectingRoute } from "./prospecting-route.js";
 import { promoteTranche } from "./promote.js";
-import { assertTrancheUnchanged, icpAudienceHash, readTranche, registerProspectingClient, snapshotOf, storedSnapshot, trancheApprovalLines, trancheUnreadable } from "./tranche-approval.js";
+import { assertTrancheUnchanged, icpAudienceHash, readTranche, registerProspectingClient, snapshotOf, storedSnapshot, trancheApprovalLines, trancheApprovals, trancheUnreadable } from "./tranche-approval.js";
 import { growthApproveExperiment, growthDecideChange, growthRejectExperiment, growthReviewLoad } from "./growth-review.js";
 import { identityChanged, listSenderIdentities, preflightCampaign, recordChannelConsent, removeSenderIdentity, setSenderIdentity, suppressPhone } from "./sender-tools.js";
 import { composeMessage, sendMessagingStep } from "./sms.js";
@@ -267,6 +267,7 @@ const plugin = definePlugin({
     registerProspectingRoute(ctx, {
       createDraft: (companyId, input) => createIcpDraft(ctx, companyId, input),
       suppressed: (companyId, emails, senderKey) => suppressedEmails(ctx, companyId, emails, senderKey),
+      trancheApprovals: (companyId) => trancheApprovals(ctx, companyId),
     });
     // The other direction (W1-21): the ICP criteria and accepted tranche a tranche approval shows and checks again.
     registerProspectingClient(ctx);

@@ -1,5 +1,9 @@
 # Campaigns changelog
 
+## 0.53.0
+
+- New request/reply route `tranche.approvals.requested` (kit 0.57.0, `CAMPAIGNS_ROUTE_EVENTS.approvalsRequested`, PAR-21567). It is for Prospecting's email finder freeze. It answers every ICP campaign of the asking company whose tranche approval was asked for, not refused (`approval_issue_id` set) and not promoted yet, as `{ icpId, approvalId }`. A client's approval stops counting once a person approved it, because a client's tranche is never promoted. Promotion now writes `promotedAt` on `icp_snapshot`. A read that fails (the own-brand list too), or more than 500 approvals, answers `tranche.approvals.failed`, never an empty list. Only callers on `CAMPAIGNS_ROUTE_CALLERS` are heard. Spec `tests/icp-campaign.pg.spec.ts`. No migration, no new capability; a normal plugin reload. Rollback: deploy 0.52.0. Prospecting 0.22.0 then gets no answer and its finder skips every company (fail closed).
+
 ## 0.52.0
 
 - The CRM copy no longer keeps a company or contact the CRM deleted (PAR-21841). Live: `canary-daf7b7d3` stayed listed after `cleanup-canary`, and picking it said "This client is not in the CRM of this company." Cause: the CRM's `company.deleted` key was fixed per company before PAR-20852, so the second delete of the re-made canary was deduped and never sent, and nothing else ever told the copy a record was gone. Kit 0.54.0: the copy drops what is missing from the CRM's live-id lists (`company.present`, `contact.present`, CRM 0.69.0, sent after each full share). Spec `tests/crm-projection-present.pg.spec.ts`. No migration, no new capability; a normal plugin reload. Heals after CRM 0.69.0 is live and its nightly share (or `crm.resync`) runs. Rollback: deploy 0.51.2.

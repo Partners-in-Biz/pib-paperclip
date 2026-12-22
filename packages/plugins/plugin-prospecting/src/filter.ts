@@ -249,3 +249,52 @@ export async function filterCandidates(ctx: PluginContext, companyId: string, ic
   for (const [reason, list] of out) excluded[reason] = list.length;
   return { checked: candidates.length, kept: [...kept.values()].reduce((n, l) => n + l.length, 0), excluded };
 }
+
+/** The exclusion reason of a finder terminal outcome (W2-13, 17.12 item 2): no address could be verified. */
+export const EMAIL_NOT_SENDABLE = "email_not_sendable";
+
+export type RejudgeWrite = "kept" | FilterReason | "moved";
+
+const ACCEPTED_AT = `company_id = $1 AND id = $2 AND status = 'accepted' AND email_attempts = $3`;
+const isEmailConflict = (error: unknown) => /candidates_icp_email/.test(error instanceof Error ? error.message : String(error));
+
+/**
+ * The re-judge write for an `accepted` row whose address the finder just verified (W2-13, 17.12 item 7). `outcome` is
+ * the whole chain (`judgeCandidate`) run on the found address. One conditional statement per outcome, guarded by
+ * `status = 'accepted' AND email_attempts = $n`: a row someone moved meanwhile, or another finder run counted, is left
+ * alone (`moved`). The attempt is counted in the same statement.
+ *
+ * - kept: the address is written with `email_status` and `email_outcome` `verified`, and the basis the chain gave. A
+ *   `candidates_icp_email` conflict (the same address already in this ICP) excludes the row as `duplicate`; it never throws.
+ * - excluded: the reason is written and the found address is not kept. A tombstoned row loses its name and title; one with
+ *   no email holds nothing else, so it is deleted (as the filter does). `check` is null when the chain excluded the row
+ *   before any verify call: then no attempt is counted.
+ */
+export async function writeRejudged(ctx: PluginContext, companyId: string, row: { id: string; email: string | null }, attempts: number, found: string, outcome: FilterOutcome, check: Record<string, unknown> | null): Promise<RejudgeWrite> {
+  const prov = JSON.stringify(check ? { email_check: check } : {});
+  const base = [companyId, row.id, attempts];
+  const exclude = async (reason: FilterReason, scrub = "") => {
+    const { rowCount } = await ctx.db.execute(
+      `UPDATE ${NAMESPACE}.candidates SET status = 'excluded', excluded_reason = $4, basis_proposed = 'none'${scrub}${check ? ", email_attempts = $3::int + 1, email_checked_at = now()" : ""}, provenance = provenance || $5::jsonb, updated_at = now() WHERE ${ACCEPTED_AT}`,
+      [...base, reason, prov],
+    );
+    return rowCount === 1 ? reason : "moved";
+  };
+  if (!outcome.keep) {
+    if (outcome.reason === "tombstoned" && !row.email) {
+      const { rowCount } = await ctx.db.execute(`DELETE FROM ${NAMESPACE}.candidates WHERE ${ACCEPTED_AT} AND email IS NULL`, base);
+      return rowCount === 1 ? "tombstoned" : "moved";
+    }
+    return exclude(outcome.reason, outcome.reason === "tombstoned" ? ", person_name = NULL, title = NULL" : "");
+  }
+  try {
+    const { rowCount } = await ctx.db.execute(
+      `UPDATE ${NAMESPACE}.candidates SET email = $4, email_status = 'verified', email_outcome = 'verified', basis_proposed = $5, email_attempts = $3::int + 1, email_checked_at = now(), provenance = provenance || $6::jsonb, updated_at = now() WHERE ${ACCEPTED_AT}`,
+      [...base, found.trim().toLowerCase(), outcome.basis, prov],
+    );
+    return rowCount === 1 ? "kept" : "moved";
+  } catch (error) {
+    if (!isEmailConflict(error)) throw error;
+    return exclude("duplicate");
+  }
+}
