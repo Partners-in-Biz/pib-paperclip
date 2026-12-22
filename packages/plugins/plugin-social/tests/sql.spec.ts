@@ -29,6 +29,15 @@ describe("migrations", () => {
     expect(sql).toContain(`ALTER TABLE ${NAMESPACE}.posts ADD COLUMN IF NOT EXISTS schedule_issue_id text`);
   });
 
+  it("SQL that puts posts back to draft stamps drafted_at, so an old TikTok consent stops counting (PAR-22506)", () => {
+    const src = new URL("../src/", import.meta.url);
+    const writes = readdirSync(src, { recursive: true, encoding: "utf8" })
+      .filter((f) => /\.tsx?$/.test(f))
+      .flatMap((f) => readFileSync(new URL(f, src), "utf8").match(/SET status = 'draft'[^`]*/g) ?? []);
+    expect(writes.length).toBeGreaterThan(0);
+    for (const sql of writes) expect(sql).toContain("drafted_at = now()");
+  });
+
   it("adds the columns the code reads", () => {
     const sql = ["008_social.sql", "010_social.sql"].map((f) => readFileSync(new URL(f, MIGRATIONS), "utf8")).join("\n");
     for (const column of ["client_ref", "meta jsonb", "key_version", "first_comment", "attempts integer", "next_attempt_at", "external_url", "issue_id", "r2_key", "pending_options", "created_by_user_id", "partially_published", "ON DELETE CASCADE", "ON DELETE SET NULL"]) {

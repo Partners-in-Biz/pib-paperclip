@@ -483,7 +483,7 @@ async function releasePostsOfAccounts(ctx: PluginContext, deletable: string, par
     params,
   );
   await ctx.db.execute(
-    `UPDATE ${posts} SET status = 'draft', updated_at = now()
+    `UPDATE ${posts} SET status = 'draft', drafted_at = now(), updated_at = now()
       WHERE company_id = $1 AND status IN ('scheduled', 'approved')
         AND EXISTS (SELECT 1 FROM ${from} WHERE d.post_id = ${posts}.id AND ${deletable})
         AND NOT EXISTS (SELECT 1 FROM ${from} WHERE d.post_id = ${posts}.id AND NOT (${deletable}))`,

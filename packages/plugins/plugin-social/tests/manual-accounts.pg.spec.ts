@@ -201,6 +201,14 @@ describe.skipIf(!available)("manual accounts: add, publish hand-off, mark as pos
       });
     }
 
+    it("the draft it leaves is stamped, so a TikTok consent from before no longer counts (PAR-22506)", async () => {
+      await client.query(`INSERT INTO ${T("accounts")} (id, company_id, platform, scope, display_name, handle, status, token_enc) VALUES ('gone', 'co', 'tiktok', 'org', 'TT', 'tt', 'disabled', 'enc')`);
+      await seedPost("approved", ["gone"]);
+      expect((await getPost(ctx, "co", "p1"))!.drafted_at).toBeNull();
+      expect(await deleteDisabledAccount(ctx, "co", "gone")).toBe(1);
+      expect(await getPost(ctx, "co", "p1")).toMatchObject({ status: "draft", drafted_at: expect.any(Date) });
+    });
+
     it("an account that cannot be deleted changes no post", async () => {
       await account("gone", "connected", "enc");
       await seedPost("scheduled", ["gone"]);
