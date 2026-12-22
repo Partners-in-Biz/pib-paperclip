@@ -11,6 +11,8 @@ import { SqlStore } from "../src/db.js";
 import { dryRunOutbox, forgetDryRunOutboxes } from "../src/dry-run.js";
 import { createEnv, type Env } from "../src/gmail/env.js";
 import { handleSendRequested, retrySend, type SendResult } from "../src/gmail/send.js";
+import { replyContextFor } from "../src/gmail/triage.js";
+import type { MessageRow } from "../src/gmail/types.js";
 import { NAMESPACE } from "../src/namespace.js";
 import { COLD_REFUSED } from "../src/pick-sender.js";
 import { addEspDomain, API_KEY, espSetup, marketing, sendEvent, SES_ON, sesSetup, WEBHOOK_SECRET } from "./helpers/esp.js";
@@ -319,10 +321,30 @@ describe.skipIf(!available)("cold send path (real Postgres)", () => {
     it("the message carries the lane mailbox as From and no Reply-To, whatever the request names", async () => {
       await lane("a");
       const result = await send(cold("e1", "first", {}, clock, { from: "peet@partnersinbiz.online", replyTo: { email: "elsewhere@x.co" } }));
-      expect(result).toMatchObject({ status: "sent", replyTo: null });
+      expect(result).toMatchObject({ status: "sent", replyTo: "a@cold.co" });
       expect(outbox()[0]!.email.from).toBe("a@cold.co");
       expect(outbox()[0]!.email).not.toHaveProperty("replyTo");
       expect(JSON.stringify(outbox()[0]!.email)).not.toContain("elsewhere@x.co");
+    });
+  });
+
+  describe("an answer to a lane email (PAR-22270)", () => {
+    const answerTo = (inReplyTo: string) => ({ in_reply_to: inReplyTo, refs: [], gmail_thread_id: null, bounce: null }) as unknown as MessageRow;
+
+    it("is linked to its own send by In-Reply-To, on each of three mailboxes, and a repeated result still names the mailbox", async () => {
+      await lane("a", "b", "c");
+      for (const id of ["e1", "e2", "e3"]) {
+        const result = await send(cold(id, "first"));
+        const mailbox = from(`campaigns:step:${id}:1`)!;
+        expect(result).toMatchObject({ status: "sent", replyTo: mailbox });
+        expect(await send(cold(id, "first"))).toMatchObject({ status: "sent", replyTo: mailbox });
+        // Read back from the stored row, not the receipt of the first request.
+        expect(await retrySend(env, CO, `campaigns:step:${id}:1`)).toMatchObject({ status: "sent", replyTo: mailbox });
+        const messageId = outbox().find((s) => s.email.idempotencyKey === `${CO}:campaigns:step:${id}:1`)!.email.headers!["Message-ID"]!;
+        expect(await replyContextFor(env.store, CO, answerTo(messageId))).toMatchObject({ kind: "campaign_step", id });
+      }
+      expect(new Set(outbox().map((s) => s.email.from)).size).toBe(3);
+      expect(await replyContextFor(env.store, CO, answerTo("<unrelated@partnersinbiz.online>"))).toBeNull();
     });
   });
 

@@ -598,7 +598,9 @@ async function applySendResult(ctx: PluginContext, row: OutboxRow, result: MailS
   const to = Array.isArray(payload.to) ? record(payload.to[0]).email : null;
   // Where a reply arrives (the Mailbox says what the message carried; else what we asked for), and what the email was about: a send through the email
   // provider has no thread or Message-ID, so a reply is matched to it by these (`matchByReplyTo`).
-  const replyTo = (typeof result.replyTo === "string" && result.replyTo ? result.replyTo : typeof record(payload.replyTo).email === "string" ? (record(payload.replyTo).email as string) : "").trim().toLowerCase();
+  // A cold email carries no Reply-To, so only the Mailbox knows where its answer arrives: the lane mailbox it rotated to, never the Reply-To we asked for.
+  const asked = payload.cold === true ? undefined : record(payload.replyTo).email;
+  const replyTo = (typeof result.replyTo === "string" && result.replyTo ? result.replyTo : typeof asked === "string" ? asked : "").trim().toLowerCase();
   const subject = typeof payload.subject === "string" ? payload.subject.slice(0, 300) : "";
   await insertStepEventOnce(ctx, {
     companyId: enrollment.companyId,

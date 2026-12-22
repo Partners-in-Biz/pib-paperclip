@@ -44,6 +44,8 @@ export function resultFromRow(row: SendRow): SendResult {
     ...(skipped.length ? { suppressed: skipped } : {}),
     ...(sent && row.provider ? { provider: row.provider } : {}),
     ...(sent && row.provider === DRY_RUN_PROVIDER ? { dryRun: true } : {}),
+    // A cold email carries no Reply-To: an answer arrives at the lane mailbox it was sent from.
+    ...(sent && row.request?.cold === true ? { replyTo: row.from_address || null } : {}),
   };
 }
 

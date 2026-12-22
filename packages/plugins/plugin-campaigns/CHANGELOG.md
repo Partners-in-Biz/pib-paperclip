@@ -1,5 +1,9 @@
 # Campaigns changelog
 
+## 0.58.1
+
+- A reply to any lane mailbox stops the enrollment that wrote from it (PAR-22270): a cold send keeps the lane mailbox the Mailbox names, never the campaign's Reply-To. Needs Mailbox 0.23.1. No migration, no new capability. Rollback: deploy 0.58.0.
+
 ## 0.58.0
 
 - An ICP campaign has two approvals (S5-07, PAR-22266). The first covers the copy, the leads and the ICP criteria, and lets the leads be added to the CRM; it enrolls nobody. The second is the launch approval, asked for once no lead is pending in the CRM import. Only the launch approval enrolls, by every route: the approve button, the issue event, the catch-up job and `launch`. An approval with no kind, like every one from before this release, is an approval of the leads.
