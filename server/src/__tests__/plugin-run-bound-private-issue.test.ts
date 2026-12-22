@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import path from "node:path";
+import { Readable } from "node:stream";
 import { fileURLToPath } from "node:url";
 import express from "express";
 import request from "supertest";
@@ -9,11 +10,13 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 import {
   agentApiKeys,
   agents,
+  assets,
   authUsers,
   companies,
   companyMemberships,
   createDb,
   heartbeatRuns,
+  issueAttachments,
   issueComments,
   issues,
   plugins,
@@ -32,6 +35,7 @@ import { pluginToolGate } from "../services/member-restriction/tool-gate.js";
 import { createPluginToolDispatcher } from "../services/plugin-tool-dispatcher.js";
 import { createPluginWorkerHandle, type PluginWorkerHandle, type PluginWorkerManager } from "../services/plugin-worker-manager.js";
 import { createToolGatewayService } from "../services/tool-gateway.js";
+import * as storageModule from "../storage/index.js";
 import { getEmbeddedPostgresTestSupport, startEmbeddedPostgresTestDatabase } from "./helpers/embedded-postgres.js";
 
 /**
@@ -41,6 +45,9 @@ import { getEmbeddedPostgresTestSupport, startEmbeddedPostgresTestDatabase } fro
  * read it for that person. Part 1 drives the host service with each refusal;
  * part 2 drives the real routes through the auth middleware for each caller
  * shape, with a real worker process answering the tool call.
+ *
+ * PAR-22444: `issues.listAttachments` and `issues.getAttachmentContent` follow
+ * the same rule, so every refusal below is asserted on all three reads.
  */
 
 const support = await getEmbeddedPostgresTestSupport();
@@ -70,15 +77,29 @@ const eventBus = { forPlugin: () => ({ emit: async () => {}, subscribe: () => {}
   let tempDb: Awaited<ReturnType<typeof startEmbeddedPostgresTestDatabase>> | undefined;
   let db: ReturnType<typeof createDb>;
   const id: Record<string, string> = {};
+  /** The one attachment of each fixture issue, by issue id. */
+  const attachmentOf: Record<string, string> = {};
+  const stored = new Map<string, Buffer>();
   const O = `o-${randomUUID()}`;
   const U = `u-${randomUUID()}`;
   const STUDIO = `fixture.studio-${randomUUID().slice(0, 8)}`;
-  const STUDIO_MANIFEST = manifest(STUDIO, ["issues.read", "agent.tools.register", CAPABILITY]);
+  const STUDIO_MANIFEST = manifest(STUDIO, ["issues.read", "issue.attachments.read", "agent.tools.register", CAPABILITY]);
   const PLAIN_MANIFEST = manifest("fixture.plain", ["issues.read", "agent.tools.register"]);
 
   async function insertIssue(values: Partial<typeof issues.$inferInsert> & { title: string }) {
     const [row] = await db.insert(issues).values({ companyId: id.company!, status: "todo", priority: "medium", ...values }).returning();
     return row!.id;
+  }
+  async function insertAttachment(issueId: string) {
+    const objectKey = `fixture/${randomUUID()}`;
+    const bytes = Buffer.from(`file of ${issueId}`);
+    stored.set(objectKey, bytes);
+    const [asset] = await db.insert(assets).values({
+      companyId: id.company!, provider: "local_disk", objectKey, contentType: "image/png", byteSize: bytes.length,
+      sha256: createHash("sha256").update(bytes).digest("hex"), originalFilename: "slide.png",
+    }).returning();
+    const [row] = await db.insert(issueAttachments).values({ companyId: id.company!, issueId, assetId: asset!.id }).returning();
+    attachmentOf[issueId] = row!.id;
   }
   async function insertRun(values: { agentId?: string; companyId?: string; status?: string; person?: string | null; issueId: string }) {
     const [run] = await db.insert(heartbeatRuns).values({
@@ -136,6 +157,7 @@ const eventBus = { forPlugin: () => ({ emit: async () => {}, subscribe: () => {}
       conversationAgentId: id.agentB, conversationUserId: O, conversationState: "active",
     });
     id.open = await insertIssue({ title: "Public", visibility: "open" });
+    for (const issueId of [id.parent, id.P, id.child, id.H, id.BW, id.BC, id.open]) await insertAttachment(issueId);
     await db.insert(issueComments).values({ id: randomUUID(), companyId: id.company, issueId: id.P, body: "secret thread note" });
 
     id.R = await insertRun({ issueId: id.P });
@@ -153,15 +175,19 @@ const eventBus = { forPlugin: () => ({ emit: async () => {}, subscribe: () => {}
   beforeEach(() => {
     vi.stubEnv("PAPERCLIP_AGENT_JWT_SECRET", JWT_SECRET);
     vi.stubEnv("PAPERCLIP_ISSUE_PRIVACY_MODE", "enforce");
+    vi.spyOn(storageModule, "getStorageService").mockReturnValue({
+      getObject: async (_companyId: string, objectKey: string) => ({ stream: Readable.from([stored.get(objectKey)!]) }),
+    } as unknown as ReturnType<typeof storageModule.getStorageService>);
   });
   afterEach(() => {
+    vi.restoreAllMocks();
     vi.unstubAllEnvs();
   });
 
   // -------------------------------------------------------------------------
   // Part 1: the host service, one refusal per guard.
   // -------------------------------------------------------------------------
-  describe("host issues.get guards", () => {
+  describe("host guards of issues.get, listAttachments and getAttachmentContent", () => {
     const studio = (startManifest: PaperclipPluginManifestV1 = STUDIO_MANIFEST) =>
       buildHostServices(db, id.studio!, STUDIO, eventBus, undefined, { manifest: startManifest });
     const proven = (runId: string, overrides: { agentId?: string; person?: string | null; companyId?: string } = {}): WorkerHostCallContext => ({
@@ -173,15 +199,34 @@ const eventBus = { forPlugin: () => ({ emit: async () => {}, subscribe: () => {}
     });
     const get = (issueId: string, context?: WorkerHostCallContext, services = studio()) =>
       services.issues.get({ issueId, companyId: id.company! }, context);
+    const list = (issueId: string, context?: WorkerHostCallContext, services = studio()) =>
+      services.issues.listAttachments({ issueId, companyId: id.company! }, context);
+    const content = (issueId: string, context?: WorkerHostCallContext, services = studio(), maxBytes?: number) =>
+      services.issues.getAttachmentContent({ attachmentId: attachmentOf[issueId]!, companyId: id.company!, maxBytes }, context);
+    const text = (issueId: string) => Buffer.from(`file of ${issueId}`).toString("base64");
+    /** The issue and its file are readable through all three calls. */
+    const allowed = async (issueId: string, context?: WorkerHostCallContext, services = studio()) => {
+      await expect(get(issueId, context, services), "issues.get").resolves.toMatchObject({ id: issueId });
+      await expect(list(issueId, context, services), "issues.listAttachments").resolves.toMatchObject([{ id: attachmentOf[issueId], issueId }]);
+      await expect(content(issueId, context, services), "issues.getAttachmentContent").resolves.toMatchObject({
+        attachmentId: attachmentOf[issueId], contentBase64: text(issueId),
+      });
+    };
+    /** Each call gives the answer a missing issue or attachment gives. */
+    const refused = async (issueId: string, context?: WorkerHostCallContext, services = studio(), label = "") => {
+      await expect(get(issueId, context, services), `issues.get ${label}`).resolves.toBeNull();
+      await expect(list(issueId, context, services), `issues.listAttachments ${label}`).resolves.toEqual([]);
+      await expect(content(issueId, context, services), `issues.getAttachmentContent ${label}`).resolves.toBeNull();
+    };
 
     it("AC1: returns P to a proven call of the run bound to P, for its person", async () => {
-      await expect(get(id.P!, proven(id.R!))).resolves.toMatchObject({ id: id.P });
+      await allowed(id.P!, proven(id.R!));
     });
 
     it("AC3: without a proven run, P stays null and a public issue is still returned", async () => {
-      await expect(get(id.P!)).resolves.toBeNull();
-      await expect(get(id.P!, { invocationScope: { companyId: id.company!, actingPersonId: O } })).resolves.toBeNull();
-      await expect(get(id.open!)).resolves.toMatchObject({ id: id.open });
+      await refused(id.P!);
+      await refused(id.P!, { invocationScope: { companyId: id.company!, actingPersonId: O } });
+      await allowed(id.open!);
     });
 
     it("AC3: issues.list and listComments do not change for a proven call", async () => {
@@ -194,77 +239,90 @@ const eventBus = { forPlugin: () => ({ emit: async () => {}, subscribe: () => {}
 
     it("(d) another private issue A can read but R is not bound to: parent, child or other work", async () => {
       for (const issueId of [id.parent!, id.child!, id.H!]) {
-        await expect(get(issueId, proven(id.R!)), issueId).resolves.toBeNull();
+        await refused(issueId, proven(id.R!), undefined, issueId);
       }
+    });
+
+    it("(d) naming the bound issue does not open another private issue's attachment", async () => {
+      const mixed = { attachmentId: attachmentOf[id.H!], issueId: id.P, companyId: id.company };
+      await expect(studio().issues.getAttachmentContent(mixed as never, proven(id.R!))).resolves.toBeNull();
+    });
+
+    it("an unreadable attachment over the size cap is null, not a cap error that shows it exists", async () => {
+      await expect(content(id.H!, proven(id.R!), studio(), 1)).resolves.toBeNull();
+      await expect(content(id.P!, proven(id.R!), studio(), 1)).rejects.toThrow("over the 1-byte cap");
     });
 
     it("(e) R is queued, succeeded, failed or cancelled", async () => {
       for (const status of ["queued", "succeeded", "failed", "cancelled"]) {
         const runId = await insertRun({ issueId: id.P!, status });
-        await expect(get(id.P!, proven(runId)), status).resolves.toBeNull();
+        await refused(id.P!, proven(runId), undefined, status);
       }
     });
 
     it("(f) R belongs to agent B, or to another company", async () => {
       const runOfB = await insertRun({ issueId: id.P!, agentId: id.agentB! });
-      await expect(get(id.P!, proven(runOfB))).resolves.toBeNull();
-      await expect(get(id.P!, proven(runOfB, { agentId: id.agentB! }))).resolves.toBeNull();
+      await refused(id.P!, proven(runOfB));
+      await refused(id.P!, proven(runOfB, { agentId: id.agentB! }));
       const otherCompanyRun = await insertRun({ issueId: id.P!, agentId: id.agentX!, companyId: id.otherCompany! });
-      await expect(get(id.P!, proven(otherCompanyRun, { agentId: id.agentX! }))).resolves.toBeNull();
+      await refused(id.P!, proven(otherCompanyRun, { agentId: id.agentX! }));
       // A scope of another company than the call's.
-      await expect(get(id.P!, proven(id.R!, { companyId: id.otherCompany! }))).resolves.toBeNull();
+      await refused(id.P!, proven(id.R!, { companyId: id.otherCompany! }));
     });
 
     it("(g) R has no person, or the acting person differs from it", async () => {
       const personless = await insertRun({ issueId: id.P!, person: null });
-      await expect(get(id.P!, proven(personless))).resolves.toBeNull();
-      await expect(get(id.P!, proven(personless, { person: null }))).resolves.toBeNull();
-      await expect(get(id.P!, proven(id.R!, { person: U }))).resolves.toBeNull();
-      await expect(get(id.P!, proven(id.R!, { person: null }))).resolves.toBeNull();
+      await refused(id.P!, proven(personless));
+      await refused(id.P!, proven(personless, { person: null }));
+      await refused(id.P!, proven(id.R!, { person: U }));
+      await refused(id.P!, proven(id.R!, { person: null }));
     });
 
     it("(h) the run's person cannot read the issue, or its agent cannot (intersection)", async () => {
       // Positive control: A for O reads its private work H.
       const runForO = await insertRun({ issueId: id.H! });
-      await expect(get(id.H!, proven(runForO))).resolves.toMatchObject({ id: id.H });
+      await allowed(id.H!, proven(runForO));
       // A for U: U cannot read H.
       const runForU = await insertRun({ issueId: id.H!, person: U });
-      await expect(get(id.H!, proven(runForU, { person: U }))).resolves.toBeNull();
+      await refused(id.H!, proven(runForU, { person: U }));
       // A for O on B's private work: O can, A cannot.
       const runOnB = await insertRun({ issueId: id.BW! });
-      await expect(get(id.BW!, proven(runOnB))).resolves.toBeNull();
+      await refused(id.BW!, proven(runOnB));
     });
 
     it("(i) P is a chat that A may not read", async () => {
       const runOnChat = await insertRun({ issueId: id.BC! });
-      await expect(get(id.BC!, proven(runOnChat))).resolves.toBeNull();
+      await refused(id.BC!, proven(runOnChat));
     });
 
     it("(j) a scope with no toolRun (performAction, onEvent) gets null", async () => {
-      await expect(get(id.P!, { invocationScope: { companyId: id.company!, actingPersonId: O } })).resolves.toBeNull();
+      await refused(id.P!, { invocationScope: { companyId: id.company!, actingPersonId: O } });
     });
 
     it("(k) a toolRun in the worker's own params is ignored", async () => {
       const forged = { issueId: id.P!, companyId: id.company!, toolRun: { agentId: id.agentA!, runId: id.R! } };
       await expect(studio().issues.get(forged as never)).resolves.toBeNull();
       await expect(studio().issues.get(forged as never, { invocationScope: { companyId: id.company!, actingPersonId: O } })).resolves.toBeNull();
+      await expect(studio().issues.listAttachments(forged as never)).resolves.toEqual([]);
+      await expect(studio().issues.getAttachmentContent({ ...forged, attachmentId: attachmentOf[id.P!] } as never)).resolves.toBeNull();
     });
 
     it("(l) a plugin without the approved capability: not declared, upgrade pending, or a stale start manifest", async () => {
       const plain = buildHostServices(db, id.plain!, "fixture.plain", eventBus, undefined, { manifest: PLAIN_MANIFEST });
-      await expect(get(id.P!, proven(id.R!), plain)).resolves.toBeNull();
+      await allowed(id.open!, proven(id.R!), plain);
+      await refused(id.P!, proven(id.R!), plain);
       const pendingManifest = manifest("fixture.pending", ["issues.read", CAPABILITY]);
       const pending = buildHostServices(db, id.pending!, "fixture.pending", eventBus, undefined, { manifest: pendingManifest });
-      await expect(get(id.P!, proven(id.R!), pending)).resolves.toBeNull();
+      await refused(id.P!, proven(id.R!), pending);
       // The worker was started with a manifest that lacks the capability.
-      await expect(get(id.P!, proven(id.R!), studio(manifest(STUDIO, ["issues.read", "agent.tools.register"])))).resolves.toBeNull();
+      await refused(id.P!, proven(id.R!), studio(manifest(STUDIO, ["issues.read", "agent.tools.register"])));
       // No start manifest at all.
-      await expect(get(id.P!, proven(id.R!), buildHostServices(db, id.studio!, STUDIO, eventBus))).resolves.toBeNull();
+      await refused(id.P!, proven(id.R!), buildHostServices(db, id.studio!, STUDIO, eventBus));
     });
 
     it("(m) an invalid echoed invocation id gets null", async () => {
-      await expect(get(id.P!, { ...proven(id.R!), invalidInvocationScope: true })).resolves.toBeNull();
-      await expect(get(id.P!, { invalidInvocationScope: true })).resolves.toBeNull();
+      await refused(id.P!, { ...proven(id.R!), invalidInvocationScope: true });
+      await refused(id.P!, { invalidInvocationScope: true });
     });
   });
 
@@ -279,18 +337,20 @@ const eventBus = { forPlugin: () => ({ emit: async () => {}, subscribe: () => {}
     let sessionUser: string | null = null;
     const seen: unknown[] = [];
 
-    const toolInput = () => ({
-      mode: "echo", hostMethod: "issues.get", asToolResult: true, requestedCompanyId: id.company,
-      nestedParams: { companyId: id.company, issueId: id.P },
+    const toolInput = (hostMethod = "issues.get") => ({
+      mode: "echo", hostMethod, asToolResult: true, requestedCompanyId: id.company,
+      nestedParams: hostMethod === "issues.getAttachmentContent"
+        ? { companyId: id.company, attachmentId: attachmentOf[id.P!] }
+        : { companyId: id.company, issueId: id.P },
     });
     const runJwt = () => `Bearer ${createLocalAgentJwt(id.agentA!, id.company!, "process", id.R!, O)!}`;
     const lastSeen = () => {
       expect(seen).toHaveLength(1);
       return seen[0] as { id?: string } | null;
     };
-    const execute = (auth: Record<string, string>) => {
+    const execute = (auth: Record<string, string>, hostMethod?: string) => {
       const req = request(app).post("/api/plugins/tools/execute").send({
-        tool: TOOL, parameters: toolInput(), runContext: { agentId: id.agentA, runId: id.R, companyId: id.company },
+        tool: TOOL, parameters: toolInput(hostMethod), runContext: { agentId: id.agentA, runId: id.R, companyId: id.company },
       });
       for (const [name, value] of Object.entries(auth)) req.set(name, value);
       return req;
@@ -318,13 +378,14 @@ const eventBus = { forPlugin: () => ({ emit: async () => {}, subscribe: () => {}
         config: {},
         instanceInfo: { instanceId: "instance-1", hostVersion: "1.0.0" },
         apiVersion: 1,
-        hostHandlers: {
-          "issues.get": (async (params: never, context?: WorkerHostCallContext) => {
-            const result = await handlers["issues.get"](params, context);
+        hostHandlers: Object.fromEntries((["issues.get", "issues.listAttachments", "issues.getAttachmentContent"] as const).map((method) => [
+          method,
+          async (params: never, context?: WorkerHostCallContext) => {
+            const result = await handlers[method](params, context);
             seen.push(result);
             return result;
-          }) as never,
-        },
+          },
+        ])) as never,
       });
       await handle.start();
       const workerManager = {
@@ -380,6 +441,29 @@ const eventBus = { forPlugin: () => ({ emit: async () => {}, subscribe: () => {}
       const direct = await execute({ authorization: runJwt(), "x-paperclip-run-id": id.R! });
       expect(direct.status, JSON.stringify(direct.body)).toBe(200);
       expect(lastSeen()).toMatchObject({ id: id.P });
+    });
+
+    it("PAR-22444: a run JWT reads P's attachments; a long-lived key and a board user of the same run do not", async () => {
+      const callers: Array<{ auth: Record<string, string>; user: string | null; reads: boolean }> = [
+        { auth: { authorization: runJwt(), "x-paperclip-run-id": id.R! }, user: null, reads: true },
+        { auth: { authorization: agentKey, "x-paperclip-run-id": id.R! }, user: null, reads: false },
+        { auth: {}, user: O, reads: false },
+      ];
+      for (const caller of callers) {
+        sessionUser = caller.user;
+        seen.length = 0;
+        const listed = await execute(caller.auth, "issues.listAttachments");
+        expect(listed.status, JSON.stringify(listed.body)).toBe(200);
+        const read = await execute(caller.auth, "issues.getAttachmentContent");
+        expect(read.status, JSON.stringify(read.body)).toBe(200);
+        expect(seen).toHaveLength(2);
+        if (caller.reads) {
+          expect(seen[0]).toMatchObject([{ id: attachmentOf[id.P!] }]);
+          expect(seen[1]).toMatchObject({ attachmentId: attachmentOf[id.P!] });
+        } else {
+          expect(seen).toEqual([[], null]);
+        }
+      }
     });
 
     it("(a) a board session user naming R in runContext gets null", async () => {

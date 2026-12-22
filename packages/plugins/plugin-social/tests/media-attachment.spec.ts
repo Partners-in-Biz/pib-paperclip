@@ -6,8 +6,10 @@
 import { createHash } from "node:crypto";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { describeUnsupported, mediaInfo, mimeFromName, shapeNotes, sniffMime } from "../src/media-info.js";
+import manifest from "../src/manifest.js";
 import { ATTACHMENT_MAX_BYTES, attachmentSource, importFromAttachment, listIssueAttachments } from "../src/media.js";
 import { NAMESPACE } from "../src/namespace.js";
+import { SOCIAL_TOOLS } from "../src/tools.js";
 import { fakeCtx, mockFetch } from "./helpers.js";
 
 const T = (name: string) => `${NAMESPACE}.${name}`;
@@ -295,5 +297,50 @@ describe("list-issue-attachments", () => {
     expect(JSON.stringify(rows)).not.toMatch(/contentPath|openPath|downloadPath|\/api\//);
     await expect(listIssueAttachments(w.ctx, "co", {})).rejects.toThrow("issueId is required");
     expect(await listIssueAttachments(w.ctx, "co", { issueId: "iss-empty" })).toEqual([]);
+  });
+});
+
+/**
+ * PAR-22444: the host answers `issues.get` and the attachment calls for the private issue the agent's own run is bound to, and
+ * null for every other private issue. Social adds no rule of its own: it opts in, and gives one answer for "private" and "missing".
+ */
+describe("attachments of a private issue", () => {
+  it("declares the opt-in next to the reads it widens", () => {
+    expect(manifest.capabilities).toEqual(expect.arrayContaining(["issues.read", "issue.attachments.read", "issues.read.run-bound-private"]));
+  });
+
+  it("both tools work on the private issue the host returns", async () => {
+    const w = world({ files: [attach("att-1", "a.png", "image/png", png(1080, 1350))] });
+    w.ctx.issues.get = vi.fn(async () => ({ id: "iss-1", projectId: null, visibility: "private" })) as unknown as typeof w.ctx.issues.get;
+    mockFetch([[/^PUT /, () => new Response("", { status: 200 })]]);
+    expect((await listIssueAttachments(w.ctx, "co", { issueId: "iss-1" })).map((row) => row.attachmentId)).toEqual(["att-1"]);
+    await expect(importFromAttachment(w.ctx, "co", { issueId: "iss-1", attachmentId: "att-1" })).resolves.toMatchObject({ kind: "image", reused: false });
+  });
+
+  it("an issue the host does not return reads as a missing one, and nothing of it is read", async () => {
+    const w = world({ files: [attach("att-1", "a.png", "image/png", png(1080, 1350), "iss-private")] });
+    w.ctx.issues.get = vi.fn(async () => null) as unknown as typeof w.ctx.issues.get;
+    const answer = (call: Promise<unknown>, ref: string) =>
+      call.then(
+        () => "no error",
+        (error: Error) => error.message.replace(ref, "<ref>"),
+      );
+    for (const tool of [listIssueAttachments, importFromAttachment]) {
+      const hidden = await answer(tool(w.ctx, "co", { issueId: "iss-private", attachmentId: "att-1" }), "iss-private");
+      const missing = await answer(tool(w.ctx, "co", { issueId: "iss-missing", attachmentId: "att-1" }), "iss-missing");
+      expect(hidden).toContain("was not found in this company");
+      expect(hidden).toBe(missing);
+    }
+    expect(w.lists).toEqual([]);
+    expect(w.reads).toEqual([]);
+    expect(w.inserted).toEqual([]);
+  });
+
+  it("the tool texts name the one private issue that works", () => {
+    for (const name of ["list-issue-attachments", "import-media-from-attachment"]) {
+      const { description } = SOCIAL_TOOLS.find((tool) => tool.name === name)!;
+      expect(description, name).toContain("the private issue your run is working on");
+      expect(description, name).not.toMatch(/A private issue answers/);
+    }
   });
 });

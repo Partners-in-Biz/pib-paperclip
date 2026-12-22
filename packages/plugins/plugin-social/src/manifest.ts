@@ -20,7 +20,7 @@ import { SOCIAL_TOOLS } from "./tools.js";
 const manifest: PaperclipPluginManifestV1 = {
   id: PLUGIN_ID,
   apiVersion: 1,
-  version: "0.37.1",
+  version: "0.38.0",
   displayName: "Social",
   description:
     "Connect social accounts for PiB's own work or one CRM client at a time (Meta, LinkedIn, X, TikTok, YouTube, Pinterest, Reddit, Bluesky, Mastodon, Dribbble), draft posts, approve them (a team member by default; a client can approve on a link) and publish on schedule with retries. Inbox triage; Growth Lab. " +
@@ -44,6 +44,8 @@ const manifest: PaperclipPluginManifestV1 = {
     "authorization.grants.write",
     "projects.read",
     "issues.read",
+    // PAR-22444: read the private issue this tool call's own run is bound to, for its attachments.
+    "issues.read.run-bound-private",
     "issue.attachments.read",
     "issues.create",
     "issue.documents.write",

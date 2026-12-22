@@ -3266,15 +3266,17 @@ export function buildHostServices(
 
         return { interaction: resolved as any, applied: true };
       },
-      async listAttachments(params) {
+      async listAttachments(params, context) {
         const companyId = ensureCompanyId(params.companyId);
         await ensurePluginAvailableForCompany(companyId);
         const issue = await issues.getById(params.issueId);
         if (!inCompany(issue, companyId)) return [];
-        if (!(await pluginCanReadIssue(issue))) return [];
+        if (!(await pluginCanReadIssue(issue)) && !(await pluginReadsRunBoundPrivateIssue(issue, companyId, context))) {
+          return [];
+        }
         return (await issues.listAttachments(params.issueId)) as any;
       },
-      async getAttachmentContent(params) {
+      async getAttachmentContent(params, context) {
         const companyId = ensureCompanyId(params.companyId);
         await ensurePluginAvailableForCompany(companyId);
         const attachment = await issues.getAttachmentById(params.attachmentId);
@@ -3283,7 +3285,12 @@ export function buildHostServices(
         if (!attachment || attachment.companyId !== companyId) return null;
         // A private issue's attachment content must not reach a non-member
         // plugin: gate on the parent issue's visibility, same null response.
-        if (!(await pluginCanReadIssue(await issues.getById(attachment.issueId)))) return null;
+        // The issue checked is the attachment's own, never one the caller names.
+        const issue = await issues.getById(attachment.issueId);
+        if (!inCompany(issue, companyId)) return null;
+        if (!(await pluginCanReadIssue(issue)) && !(await pluginReadsRunBoundPrivateIssue(issue, companyId, context))) {
+          return null;
+        }
 
         const maxBytes = typeof params.maxBytes === "number" && params.maxBytes > 0 ? params.maxBytes : null;
         if (maxBytes !== null && attachment.byteSize > maxBytes) {

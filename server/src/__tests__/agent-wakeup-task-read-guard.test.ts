@@ -14,6 +14,7 @@ import {
   createDb,
   heartbeatRuns,
   issueAccessGrants,
+  issueRecoveryActions,
   issues,
 } from "@paperclipai/db";
 import { createLocalAgentJwt } from "../agent-auth-jwt.js";
@@ -214,6 +215,8 @@ if (process.env.CI && !support.supported) throw new Error("embedded Postgres req
       .where(and(eq(agentWakeupRequests.agentId, X), inArray(agentWakeupRequests.status, ["queued", "deferred_issue_execution"])));
     await db.update(issues).set({ executionRunId: null, executionAgentNameKey: null, executionLockedAt: null })
       .where(eq(issues.companyId, companyId));
+    // On a loaded runner one of X's runs can end as failed, which rightly holds P for reconciliation; the hold is not under test.
+    await db.delete(issueRecoveryActions).where(eq(issueRecoveryActions.companyId, companyId));
     await db.update(agents).set({ status: "idle" }).where(eq(agents.id, X));
     failRead.userId = null;
     vi.unstubAllEnvs();

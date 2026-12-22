@@ -311,8 +311,8 @@ export interface HostServices {
     createInteraction(params: WorkerToHostMethods["issues.createInteraction"][0], context?: WorkerHostCallContext): Promise<WorkerToHostMethods["issues.createInteraction"][1]>;
     listInteractions(params: WorkerToHostMethods["issues.listInteractions"][0]): Promise<WorkerToHostMethods["issues.listInteractions"][1]>;
     respondInteraction(params: WorkerToHostMethods["issues.respondInteraction"][0]): Promise<WorkerToHostMethods["issues.respondInteraction"][1]>;
-    listAttachments(params: WorkerToHostMethods["issues.listAttachments"][0]): Promise<WorkerToHostMethods["issues.listAttachments"][1]>;
-    getAttachmentContent(params: WorkerToHostMethods["issues.getAttachmentContent"][0]): Promise<WorkerToHostMethods["issues.getAttachmentContent"][1]>;
+    listAttachments(params: WorkerToHostMethods["issues.listAttachments"][0], context?: WorkerHostCallContext): Promise<WorkerToHostMethods["issues.listAttachments"][1]>;
+    getAttachmentContent(params: WorkerToHostMethods["issues.getAttachmentContent"][0], context?: WorkerHostCallContext): Promise<WorkerToHostMethods["issues.getAttachmentContent"][1]>;
     createAttachment(params: WorkerToHostMethods["issues.createAttachment"][0]): Promise<WorkerToHostMethods["issues.createAttachment"][1]>;
   };
 
@@ -1092,11 +1092,11 @@ export function createHostClientHandlers(
     "issues.respondInteraction": gated("issues.respondInteraction", async (params) => {
       return services.issues.respondInteraction(params);
     }),
-    "issues.listAttachments": gated("issues.listAttachments", async (params) => {
-      return services.issues.listAttachments(params);
+    "issues.listAttachments": gated("issues.listAttachments", async (params, context) => {
+      return services.issues.listAttachments(params, context);
     }),
-    "issues.getAttachmentContent": gated("issues.getAttachmentContent", async (params) => {
-      return services.issues.getAttachmentContent(params);
+    "issues.getAttachmentContent": gated("issues.getAttachmentContent", async (params, context) => {
+      return services.issues.getAttachmentContent(params, context);
     }),
     "issues.createAttachment": gated("issues.createAttachment", async (params) => {
       return services.issues.createAttachment(params);

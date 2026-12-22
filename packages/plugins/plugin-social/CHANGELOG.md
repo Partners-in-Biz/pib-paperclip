@@ -1,5 +1,10 @@
 # Social changelog
 
+## 0.38.0
+
+- `list-issue-attachments` and `import-media-from-attachment` work on a private issue when it is the one the calling agent's run is working on and that agent may read it (PAR-22444). Any other private issue answers the same "not found" as a missing one. The host decides, per call; Social has no rule of its own.
+- New capability `issues.read.run-bound-private` (stop-first release). Deploy the core with PAR-22444 first: on an older core the issue is found but its attachment list is empty. No migration. Rollback: deploy the version before this one.
+
 ## 0.37.1
 
 - The delegated approver of a scope, and its backup, can `detach-destination` a pending or failed destination on a post another creator made (PAR-22908). Editing text or media and attaching an account stay refused. The accounts are part of what a Reviewer passes, so an earlier pass stops counting after a detach.
