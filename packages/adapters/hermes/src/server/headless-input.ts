@@ -11,7 +11,8 @@
 /** Toolsets that ask the human a question; useless without a TTY. */
 const INTERACTIVE_TOOLSETS = new Set(["clarify"]);
 
-const INPUT_REQUIRED_REGEX = /Input required; detached without cancelling/i;
+/** The diagnostic is a line of its own; quoted text elsewhere is not. */
+const INPUT_REQUIRED_REGEX = /^Input required; detached without cancelling/im;
 
 /** Drop interactive toolsets from an explicit comma-separated toolset list. */
 export function stripInteractiveToolsets(toolsets: string | undefined): string | undefined {
@@ -32,9 +33,13 @@ export function applyHeadlessEnv(env: Record<string, string>): void {
   if (env.HERMES_SINGLE_QUERY_SESSION === undefined) env.HERMES_SINGLE_QUERY_SESSION = "1";
 }
 
-/** Actionable error when Hermes detached waiting for input, else null. */
-export function detectInputRequired(stdout: string, stderr: string): string | null {
-  if (!INPUT_REQUIRED_REGEX.test(`${stderr}\n${stdout}`)) return null;
+/**
+ * Actionable error when Hermes detached waiting for input, else null.
+ * Only the exit code and stderr count: stdout carries tool output and the
+ * agent's reply, which can quote the line (PAR-22836).
+ */
+export function detectInputRequired(stderr: string, exitCode: number | null): string | null {
+  if (exitCode !== 3 || !INPUT_REQUIRED_REGEX.test(stderr)) return null;
   return (
     "Hermes needs interactive input in a headless run (a clarify question or approval prompt) " +
     "and detached. Remove the `clarify` toolset from the agent's Hermes profile/adapterConfig.toolsets, " +
