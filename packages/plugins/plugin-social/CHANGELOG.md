@@ -1,5 +1,9 @@
 # Social changelog
 
+## 0.30.1
+
+- Src-only, skill text only (PAR-22281): `pib-social-publish` says what proves a post is scheduled or published: the plugin status plus the link.
+
 ## 0.30.0
 
 - YouTube posts are public by default (PAR-22430). A blank privacy used to upload as private and still show as published. The composer option reads "Default (Public)"; an explicit private or unlisted is sent as chosen.

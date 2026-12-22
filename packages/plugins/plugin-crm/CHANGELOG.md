@@ -1,5 +1,9 @@
 # Crm changelog
 
+## 0.69.5
+
+- Src-only, skill text only (PAR-22281): `pib-crm-records` has lead signal tags (`references/lead-signals.md`), `pib-crm-outbound` a deliverability checklist, `pib-sales-lead` cadence math and stop rules.
+
 ## 0.69.3
 
 - Fix for 0.69.2 (PAR-21941, kit 0.56.0). 0.69.2 ran the skill resets detached from the action; the host then refused them for companies with no saved CRM settings (`not allowed to perform "skills.…`), so a2378a8b, 7b7098ed and 1830e116 failed. The resets now run in parallel inside the action, which keeps the company context. The action still waits at most 20 s and answers `pending: true` with the results so far if the host is slower. Spec `tests/sync-skills-slow.spec.ts` and kit `tests/skill-force-within.spec.ts` (resets must carry the invocation). No migration, no new capability. Rollback: deploy 0.69.2.
