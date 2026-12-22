@@ -4,7 +4,7 @@
  */
 
 export const PLUGIN_ID = "partnersinbiz.ads";
-export const PLUGIN_VERSION = "0.9.0";
+export const PLUGIN_VERSION = "0.10.0";
 /** Managed project that holds PiB's own ads work (a client's work goes in the client's own project). */
 export const ADS_PROJECT_KEY = "ads";
 export const ADS_ROLE_KEY = "ads-manager";
@@ -115,6 +115,8 @@ export const ADS_ORIGINS = {
   alert: "ads-alert:",
   /** A connection that needs a person to sign in again: `ads-reconnect:<connectionId>`. */
   reconnect: "ads-reconnect:",
+  /** A campaign's seven-day verdict for the ads agent, as advice: `ads-verdict:<briefId>`. */
+  verdict: "ads-verdict:",
 } as const;
 
 export const AD_POLICY_STATUSES = ["PENDING_REVIEW", "DISAPPROVED", "ACTIVE", "OTHER"] as const;

@@ -66,7 +66,7 @@ function computeCpa(rows: AdDailyRow[]): number | null {
  * Check if an ad qualifies as a winner in its campaign.
  * Winner = lowest CPA among all qualifying ads in the same campaign over the window.
  * Qualifying = meets both min impressions and min conversions.
- * Only one winner per campaign; no winner if none qualifies.
+ * Only one winner per campaign; no winner unless at least two ads qualify.
  */
 export function computeWinner(
   adDailyRows: AdDailyRow[],
@@ -113,7 +113,8 @@ export function computeWinner(
     }
   }
 
-  if (campaignAds.size === 0) return false;
+  // The cheapest of one is not a winner: there is nothing it beat.
+  if (campaignAds.size < 2) return false;
 
   // Find the winner: lowest CPA, ties broken by higher conversions, then ad id
   const thisAdKey = `${windowRows[0]!.account_id}:${windowRows[0]!.campaign_external_id}:${windowRows[0]!.ad_external_id}`;

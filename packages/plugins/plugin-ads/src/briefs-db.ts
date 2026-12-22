@@ -98,7 +98,7 @@ const text = (v: unknown): string | null => (v === null || v === undefined ? nul
 const list = <T>(v: unknown): T[] => (Array.isArray(v) ? (v as T[]) : []);
 const object = <T>(v: unknown): T => (v && typeof v === "object" && !Array.isArray(v) ? v : {}) as T;
 
-function briefRow(r: Raw): BriefRow {
+export function briefRow(r: Raw): BriefRow {
   return {
     id: String(r.id),
     scope_key: String(r.scope_key),
@@ -291,9 +291,9 @@ export async function getLearning(ctx: PluginContext, companyId: string, id: str
   return rows[0] ? learningRow(rows[0]) : null;
 }
 
-/** Saves a learning for one scope. Null when the same preference is already active there. */
-export async function insertLearning(ctx: PluginContext, companyId: string, scopeKey: ScopeKey, l: { kind: LearningKind; text: string; evidence: Record<string, unknown>; createdBy: string }): Promise<string | null> {
-  const id = randomUUID();
+/** Saves a learning for one scope. Null when the same preference is already active there, or the given id was used before. */
+export async function insertLearning(ctx: PluginContext, companyId: string, scopeKey: ScopeKey, l: { id?: string; kind: LearningKind; text: string; evidence: Record<string, unknown>; createdBy: string }): Promise<string | null> {
+  const id = l.id ?? randomUUID();
   const res = await ctx.db.execute(
     `INSERT INTO ${table(ctx, "ad_learnings")} (id, company_id, scope_key, kind, text, evidence, created_by) VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7) ON CONFLICT DO NOTHING`,
     [id, companyId, scopeKey, l.kind, l.text, JSON.stringify(l.evidence), l.createdBy],

@@ -29,7 +29,9 @@ Every account, number, cap and proposal belongs to one scope: your company's own
 
 ## Variants
 
-\`list-variants\` shows ad variants with winner and fatigue flags. A winner is the lowest-CPA ad in a campaign over the analysis window (default 14 days), among ads that meet minimum impressions and conversions thresholds. Fatigue is when CTR drops consistently over consecutive days, the total drop exceeds the threshold, and frequency exceeds the threshold on the last day. Use these to spot high-performing variants and ads losing effectiveness.
+\`list-variants\` shows ad variants with winner and fatigue flags. A winner is the lowest-CPA ad in a campaign over the analysis window (default 14 days), among ads that meet minimum impressions and conversions thresholds; a campaign with only one such ad has no winner. Fatigue is when CTR drops consistently over consecutive days, the total drop exceeds the threshold, and frequency exceeds the threshold on the last day. Use these to spot high-performing variants and ads losing effectiveness.
+
+A task "7-day verdict: ..." holds the plugin's one judgement of a campaign's ads. It is advice: nothing was changed. Follow it or say why not, and ask a person to pause or remake a single ad. A winner is already saved as a learning; do not save it again.
 
 ## Alerts (an alert issue is yours)
 

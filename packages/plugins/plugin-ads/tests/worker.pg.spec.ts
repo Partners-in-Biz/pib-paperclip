@@ -465,7 +465,7 @@ describe.skipIf(!available)("jobs, setup checklist and the Cockpit", () => {
       axisValues: { color: "blue" },
       creativeRef: null,
     });
-    // Insert ad_daily rows that make this ad a winner
+    // Insert ad_daily rows that make this ad beat a second one
     const today = "2026-10-15";
     for (let i = 0; i < 14; i++) {
       const day = String(new Date(new Date(today).getTime() - i * 86400000).toISOString().split("T")[0]);
@@ -481,6 +481,7 @@ describe.skipIf(!available)("jobs, setup checklist and the Cockpit", () => {
         frequency: 1.5,
         currency: "ZAR",
       });
+      await recordAdDaily(w.ctx, COMPANY, { accountId: acct.accountId, campaignExternalId: "c1", adExternalId: "ad-dearer", day, spendMinor: 20000, impressions: 2000, clicks: 40, conversions: 15, frequency: 1.5, currency: "ZAR" });
     }
     const result = (await tool(w, "list-variants")).data as any;
     expect(result.variants).toHaveLength(1);

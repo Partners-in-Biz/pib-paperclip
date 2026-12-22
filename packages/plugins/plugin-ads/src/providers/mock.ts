@@ -7,7 +7,7 @@
 import { AdsError } from "../domain.js";
 import { ProviderError } from "./http.js";
 import type { StoredPlatform } from "../platforms.js";
-import type { AccountCaps, AccountRef, ChildActivation, AddKeywordsRequest, AdInsightRow, AdPolicyRow, AdsProvider, CampaignHealth, CampaignInfo, CampaignSetState, CreateAdCreativeRequest, CreateAdGroupRequest, CreateAdRequest, CreateCampaignRequest, CreateResponsiveSearchAdRequest, InsightRow, ProviderAdAccount, TokenBundle } from "./types.js";
+import type { AccountCaps, AccountRef, ChildActivation, AddKeywordsRequest, AdInsightRange, AdInsightRow, AdPolicyRow, AdsProvider, CampaignHealth, CampaignInfo, CampaignSetState, CreateAdCreativeRequest, CreateAdGroupRequest, CreateAdRequest, CreateCampaignRequest, CreateResponsiveSearchAdRequest, InsightRow, ProviderAdAccount, TokenBundle } from "./types.js";
 
 export interface MockWrite {
   op: "create" | "status" | "budget" | "upload_image" | "upload_video" | "create_adset" | "create_ad_creative" | "create_ad" | "adGroup" | "keywords" | "responsive_search_ad" | "activate_children";
@@ -66,6 +66,8 @@ export class MockAdsProvider implements AdsProvider {
   campaigns: Record<string, CampaignInfo[]> = {};
   /** Fixed rows per account (tests). An account without any gets generated demo numbers. */
   insightRows: Record<string, InsightRow[]> = {};
+  /** Per ad id: how often people saw it over a whole range (a `total` read). */
+  adTotalFrequency: Record<string, number> = {};
   /** Ad-level rows per account (tests). None are generated. */
   adInsightRows: Record<string, AdInsightRow[]> = {};
   ads: AdPolicyRow[] = [];
@@ -159,10 +161,16 @@ export class MockAdsProvider implements AdsProvider {
     return out;
   }
 
-  async adInsights(_env: unknown, _token: TokenBundle, account: AccountRef, range: { since: string; until: string }) {
-    this.reads.push(`adInsights:${account.externalId}:${range.since}:${range.until}`);
+  async adInsights(_env: unknown, _token: TokenBundle, account: AccountRef, range: AdInsightRange) {
+    this.reads.push(`adInsights:${account.externalId}:${range.since}:${range.until}${range.campaignExternalId ? `:${range.campaignExternalId}` : ""}${range.total ? ":total" : ""}`);
     this.maybeFail("adInsights");
-    return (this.adInsightRows[account.externalId] ?? []).filter((r) => r.day >= range.since && r.day <= range.until);
+    const rows = (this.adInsightRows[account.externalId] ?? []).filter((r) => r.day >= range.since && r.day <= range.until && (!range.campaignExternalId || r.campaignExternalId === range.campaignExternalId));
+    if (!range.total) return rows;
+    return [...new Set(rows.map((r) => r.adExternalId))].map((id): AdInsightRow => {
+      const days = rows.filter((r) => r.adExternalId === id);
+      const sum = (key: "spendMinor" | "impressions" | "clicks" | "conversions") => days.reduce((n, r) => n + r[key], 0);
+      return { ...days[0]!, day: range.since, spendMinor: sum("spendMinor"), impressions: sum("impressions"), clicks: sum("clicks"), conversions: sum("conversions"), frequency: this.adTotalFrequency[id] ?? 1, raw: {} };
+    });
   }
 
   async listAds(_env: unknown, _token: TokenBundle, account: AccountRef) {

@@ -29,6 +29,7 @@ import { errorMessage, scopeLabelOf } from "./domain.js";
 import { adsAssignee, openIssueOnce, projectForScope, note } from "./issues.js";
 import { scopePace } from "./pacing.js";
 import { ADS_ORIGINS, ALERT_LABELS, OPEN_PROPOSAL_STATUSES, type AlertKind } from "./platforms.js";
+import { code } from "./proposal-text.js";
 import { createProposal } from "./proposals.js";
 import type { AdsRuntime } from "./runtime.js";
 
@@ -76,7 +77,8 @@ async function raise(rt: AdsRuntime, scope: ScopeRow, candidate: AlertCandidate,
         originId: `${ADS_ORIGINS.alert}${id}`,
         title: `${ALERT_LABELS[candidate.kind]}: ${candidate.title.replace(/^[^:]+:\s*/, "")} (${scopeLabelOf(scope.scope_key, name)})`.slice(0, 200),
         description: [
-          candidate.text,
+          // It holds names and error text from the ad platform.
+          code(candidate.text),
           "",
           "Look at it with `get-ads-summary` and `list-ad-campaigns` for this scope, then decide:",
           "- It is fine or expected: `acknowledge-ad-alert` with a one-line note.",
