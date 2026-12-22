@@ -3,7 +3,7 @@
  * their own mailbox, an uncertain send, stale checks, and that nothing but the mock outbox ever takes a cold email.
  */
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import type { ColdSend, MailSendRequested } from "@partnersinbiz/pib-plugin-kit";
+import { MAIL_EVENTS, type ColdSend, type MailSendRequested } from "@partnersinbiz/pib-plugin-kit";
 import { COLD_SPACING_MS, laneDay, reserveColdSlot } from "../src/cold-lane.js";
 import { addColdMailbox, pauseColdMailbox, removeColdMailbox, resumeColdMailbox } from "../src/cold-lane-manage.js";
 import { COLD_CLIENT_REFUSED, COLD_MAILBOX_REMOVED, COLD_NO_FIRST_STEP, COLD_NO_WINDOW, COLD_RETRY_REFUSED } from "../src/cold-send.js";
@@ -229,7 +229,7 @@ describe.skipIf(!available)("cold send path (real Postgres)", () => {
       await expectWaiting(await send(cold("e1", "first")), "2026-12-28T07:00:00.000Z");
       clock = Date.parse("2026-12-28T07:00:00.000Z");
       expect(await send(cold("e1", "first"))).toMatchObject({ status: "sent", dryRun: true });
-      expect(host.emitted.map((e) => (e.payload as unknown as SendResult).status)).toEqual(["failed", "failed", "sent"]);
+      expect(host.emitted.filter((e) => e.name === MAIL_EVENTS.sendResult).map((e) => (e.payload as unknown as SendResult).status)).toEqual(["failed", "failed", "sent"]);
     });
 
     it("over the mailbox cap until the next window", async () => {

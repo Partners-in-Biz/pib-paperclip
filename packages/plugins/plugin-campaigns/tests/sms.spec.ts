@@ -45,6 +45,18 @@ async function bootSms(options: { store?: Store; messaging?: Record<string, unkn
 }
 
 describe("an SMS step", () => {
+  it("never goes to a cold lead (outbound:*): the enrollment stops and nothing is sent (S5-14)", async () => {
+    const store = textStore();
+    store.channel_consents!.push(consent(ADA));
+    store.crm_contacts![0]!.tags = ["outbound:icp-uk"];
+    store.campaign_enrollments = [enrollment("e1", "camp-sms", "ada", { next_due_at: PAST })];
+    const { harness, mock } = await bootSms({ store });
+    await harness.runJob("open-due-steps");
+    expect(mock.sent).toEqual([]);
+    expect(store.channel_messages).toEqual([]);
+    expect(store.campaign_enrollments![0]).toMatchObject({ status: "stopped" });
+  });
+
   it("is sent once through the provider with the person's name, the opt-out line and nothing else, then they move on", async () => {
     const store = textStore();
     store.channel_consents!.push(consent(ADA));

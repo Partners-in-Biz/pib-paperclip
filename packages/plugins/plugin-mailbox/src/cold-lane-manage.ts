@@ -4,6 +4,7 @@
  */
 import { randomUUID } from "node:crypto";
 import { COLD_BOUNCE_DAYS, COLD_BOUNCE_LIMIT, COLD_MAX_CEILING, coldCapToday, getColdMailbox, laneDay, listColdMailboxes, type ColdDb, type ColdMailboxRow } from "./cold-lane.js";
+import { announceColdLane } from "./cold-lane-state.js";
 import { MailboxError } from "./domain.js";
 import { isEspProvider } from "./esp/types.js";
 import type { Env } from "./gmail/env.js";
@@ -62,6 +63,7 @@ export async function addColdMailbox(env: Env, companyId: string, userId: string
   if (saved.rowCount === 0) throw new MailboxError("This address is already a lane mailbox");
   const row = (await listColdMailboxes(laneDb(env), companyId)).find((item) => item.address === address)!;
   await log(env, row, "add", `Lane mailbox ${address} added`, userId, { ceiling: row.ceiling });
+  await announceColdLane(env, companyId);
   return row;
 }
 
@@ -70,7 +72,9 @@ async function setStatus(env: Env, companyId: string, id: string, from: ColdMail
     `UPDATE ${MAILBOXES} SET status = $3, pause_reason = $4, updated_at = now() WHERE company_id = $1 AND id = $2 AND status IN (${from.map((status) => `'${status}'`).join(", ")})`,
     [companyId, id, to, reason],
   );
-  return changed.rowCount === 0 ? null : getColdMailbox(laneDb(env), companyId, id);
+  if (changed.rowCount === 0) return null;
+  await announceColdLane(env, companyId);
+  return getColdMailbox(laneDb(env), companyId, id);
 }
 
 export async function pauseColdMailbox(env: Env, companyId: string, userId: string, id: string, reason: string | null): Promise<ColdMailboxRow> {

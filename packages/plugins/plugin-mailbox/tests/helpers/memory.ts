@@ -674,6 +674,10 @@ export class MemoryStore implements GmailStore {
     const row = this.espDomains.get(`${companyId}:${domain.toLowerCase()}`);
     return row ? structuredClone(row) : null;
   }
+  coldLaneAddresses: string[] = [];
+  async listColdLaneAddresses() {
+    return [...this.coldLaneAddresses];
+  }
   async listEspDomains(companyId: string) {
     return [...this.espDomains.values()].filter((row) => row.company_id === companyId).sort((a, b) => a.domain.localeCompare(b.domain)).map((row) => structuredClone(row));
   }

@@ -321,6 +321,7 @@ describe("runtime SQL passes the host guard", () => {
     await s.setAccountReplyTo(c, "e1", null);
     await s.getEspDomain(c, "updates.client.co.za");
     await s.listEspDomains(c);
+    await s.listColdLaneAddresses(c);
     await s.upsertEspDomain({ company_id: c, domain: "updates.client.co.za", provider: "resend", provider_domain_id: "d1", region: "eu-west-1", status: "pending", records: [], return_path_host: "send.updates.client.co.za", dkim_selector: "resend", spf_include: "amazonses.com", client_kind: "company", client_ref: "crm-1", account_id: "e1", created_by: "user-1", verified_at: null, checked_at: now, verify_asked_at: null, first_sent_at: null, last_sent_at: null, warmup_exempt: false, daily_cap_override: null, reputation: null, created_at: now, updated_at: now });
     await s.patchEspDomain(c, "updates.client.co.za", { status: "verified", records: [], verified_at: now, checked_at: now, verify_asked_at: now, warmup_exempt: true, daily_cap_override: 300, reputation: { sent: 1 }, account_id: "e1", client_kind: null, client_ref: null, return_path_host: "h", dkim_selector: "resend", spf_include: "x" });
     await s.patchEspDomain(c, "updates.client.co.za", {});

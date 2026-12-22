@@ -5,6 +5,7 @@ import { setMessagingProvider } from "../src/messaging.js";
 import type { CampaignStepDraft } from "../src/domain.js";
 import { boot, campaign, CO, seed, step } from "./helpers/harness.js";
 import { MockProvider } from "./helpers/mock-provider.js";
+import { LANE_DOMAIN, laneState } from "./helpers/cold-lane.js";
 
 afterEach(() => {
   vi.unstubAllGlobals();
@@ -335,5 +336,36 @@ describe("W1-08: the legal footer's address and the UK assessment", () => {
     expect(codes(evaluatePreflight(facts({ ...base, campaign: cold, gbContacts: null })))).toEqual(["li-assessment-unknown"]);
     expect(codes(evaluatePreflight(facts({ ...base, campaign: cold, gbContacts: 0 })))).toEqual([]);
     expect(codes(evaluatePreflight(facts({ ...base, campaign: { ...cold, liAssessment: "Interest: B2B ops; necessity: ..." }, gbContacts: 2 })))).toEqual([]);
+  });
+});
+
+describe("S5-14: the cold lane's domains, not the campaign sender's", () => {
+  const hash = "a".repeat(64);
+  const approved = { launch: { kind: "launch", requestedAt: "", criteriaHash: hash, promotedHash: hash, promoted: 0, contactIds: [], addressHashes: {}, laneOpen: true } };
+  const base = { name: "Cold", delivery: "email" as const, clientKind: null, clientRef: null, clientName: null, icpId: "icp-1" };
+  const check = (over: Partial<PreflightFacts>, icpSnapshot: Record<string, unknown> | null = approved) => {
+    const out = evaluatePreflight(facts({ campaign: { ...base, icpSnapshot }, postalAddress: "1 Main Rd", emailGate: "enforce", ...over }));
+    return { errors: out.errors.map((e) => e.code), warnings: out.warnings.map((w) => w.code) };
+  };
+  const domain = (over: Record<string, unknown>) => laneState({ domains: [{ ...LANE_DOMAIN, ...over }] });
+
+  it("a healthy open lane passes, whatever the sender's own domain says", () => {
+    const emailHealth = { domain: "own.test", status: "bad" as const, reasons: ["No SPF record."], checkedAt: null };
+    const out = check({ coldLane: laneState(), emailHealth: emailHealth as never, launching: true });
+    expect(out.errors).toEqual([]);
+    expect(out.warnings.filter((code) => code.startsWith("cold-") || code.includes("domain"))).toEqual([]);
+  });
+  it("a bad, unknown or stale lane domain, and a lane with no domain, blocks once the launch is asked for", () => {
+    for (const [lane, code] of [[domain({ status: "bad" }), "cold-domain-bad"], [domain({ status: "unknown" }), "cold-domain-unknown"], [domain({ stale: true }), "cold-domain-unknown"], [laneState({ domains: [] }), "cold-domain-unknown"]] as const) {
+      expect(check({ coldLane: lane }).errors).toEqual([code]);
+      // Before that the leads can still be approved.
+      expect(check({ coldLane: lane }, null)).toMatchObject({ errors: [], warnings: expect.arrayContaining([code]) });
+    }
+  });
+  it("a lane not proven open: a warning in a check, an error in the launch", () => {
+    for (const lane of [null, laneState({ open: false, domains: [] }), laneState({ transport: null })]) {
+      expect(check({ coldLane: lane })).toMatchObject({ errors: [], warnings: expect.arrayContaining(["cold-lane-closed"]) });
+      expect(check({ coldLane: lane, launching: true }).errors).toEqual(["cold-lane-closed"]);
+    }
   });
 });

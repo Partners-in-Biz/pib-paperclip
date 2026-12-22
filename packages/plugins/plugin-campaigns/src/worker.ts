@@ -149,7 +149,7 @@ import { CLIENT_LEADS_EVENTS, crmClientLeadsReader, onClientLeadsErased, registe
 import { CAMPAIGNS_PROJECT_KEY } from "./namespace.js";
 import { projectForCampaign } from "./projects.js";
 import { campaignsPreferences, ownerOnlyRefusal, preferencesLoad, preferencesSave, readCampaignPreferences, readEmailBasisGate, readLeadsTab } from "./preferences.js";
-import { coldEnrolmentMessage, coldEnrolmentRefusal, hasColdLane } from "./cold-lane.js";
+import { coldEnrolmentMessage, coldEnrolmentRefusal, hasColdLane, readColdLane, rememberColdLane } from "./cold-lane.js";
 import { installAskEffects, OUTREACH_LOOSEN_EFFECT, registerAskEffect, savePreferences } from "@partnersinbiz/pib-plugin-kit";
 import { changeOutreachRule, gateWarnReport, loosenEffect, outreachRulesView, reannounceLoosenings } from "./outreach-editor.js";
 import { assertIcpChannel, ICP_SAFE_ONLY, readIcpId, refusePoolPolicyParam, savePoolPolicyAction } from "./icp-campaign.js";
@@ -290,6 +290,11 @@ const plugin = definePlugin({
     // provider domain its bounce and complaint rates). The preflight reads it for the domain of the address a campaign sends from.
     ctx.events.on(pluginEvent(PIB_PLUGINS.mailbox, DOMAIN_HEALTH_EVENT), async (event) => {
       if (event.companyId) await rememberDomainHealth(ctx, event.companyId, event.payload).catch(() => false);
+    });
+    // Whether the cold lane is open, and the health of its domains (S5-14). A lost or unreadable one leaves the lane closed within 24 hours.
+    ctx.events.on(pluginEvent(PIB_PLUGINS.mailbox, MAIL_EVENTS.coldLaneState), async (event) => {
+      if (!event.companyId) return;
+      await rememberColdLane(ctx, event.companyId, event.payload).catch((error) => ctx.logger.warn("The cold lane state was not kept", { companyId: event.companyId, error: error instanceof Error ? error.message : String(error) }));
     });
     for (const tool of CAMPAIGN_TOOLS) {
       if ((GROWTH_TOOL_NAMES as readonly string[]).includes(tool.name)) continue;
@@ -1258,7 +1263,7 @@ export interface LaunchResult {
   audience: string;
   /** True when another launch got there first. */
   alreadyLaunched?: boolean;
-  /** An ICP campaign before a cold lane exists (W1-21): the approval approved the tranche and criteria; nobody enrolled. */
+  /** The first approval of an ICP campaign (W1-21): the approval approved the tranche and criteria; nobody enrolled. */
   trancheApproved?: boolean;
   firstStepAt: string;
 }
@@ -1291,12 +1296,12 @@ async function launchCampaign(
     if (approvalKind(campaign) !== "launch") throw new CampaignError(NO_LAUNCH_APPROVAL);
     if (options.contactIds?.length) throw new CampaignError("A campaign built from an ICP launches to the leads its launch approval covers, so contactIds cannot be used. Leave it out.");
   }
-  // B1 (W1-27): a launch enrolls, and an icp campaign enrolls nobody before a cold lane exists (no_cold_lane).
+  // B1 (W1-27, S5-14): a launch enrolls, and an icp campaign enrolls nobody while the cold lane is closed (no_cold_lane).
   await assertColdEnrolmentAllowed(ctx, companyId, campaign, [], `The campaign "${campaign.name}"`);
   const steps = await listSteps(ctx, campaign.id);
   if (steps.length === 0) throw new CampaignError("A campaign needs at least one step before launch. Add one with add-campaign-step.");
   // Things change between approval and launch (a sender removed, a provider switched off): check again, without the web.
-  const checked = await gatherPreflight(ctx, companyId, campaign, steps, { network: false, audience: false });
+  const checked = await gatherPreflight(ctx, companyId, campaign, steps, { network: false, audience: false, launching: true });
   if (!checked.ok) throw new CampaignError(`It cannot launch yet: ${checked.errors.map((finding) => finding.message).join(" ")}`);
   const explicitIds = options.contactIds ?? [];
   const setup = await messagingSetup(ctx, companyId);
@@ -1693,13 +1698,13 @@ async function stats(ctx: PluginContext, companyId: string, params: Record<strin
 
 /**
  * Throws `no_cold_lane` (or `cold_gate_not_enforce`) for a cold enrolment: into an icp campaign, or of a contact tagged
- * `outbound:*` (W1-27, B1). The gate is read only once a cold lane exists; an unreadable gate then refuses (S6).
+ * `outbound:*` (W1-27, B1). An unreadable lane or gate refuses (S6).
  */
 async function assertColdEnrolmentAllowed(ctx: PluginContext, companyId: string, campaign: CampaignDraft, tags: readonly string[], who: string): Promise<void> {
   if (!isColdCampaign(campaign) && !isOutboundContact([...tags])) return;
-  const gate = hasColdLane(campaign) ? await readEmailBasisGate(ctx, companyId, { strict: true }).catch(() => null) : null;
-  const refusal = coldEnrolmentRefusal(campaign, tags, gate);
-  if (refusal) throw new CampaignError(coldEnrolmentMessage(refusal, who));
+  const gate = await readEmailBasisGate(ctx, companyId, { strict: true }).catch(() => null);
+  const refusal = coldEnrolmentRefusal(campaign, tags, gate, await readColdLane(ctx, companyId));
+  if (refusal) throw new CampaignError(coldEnrolmentMessage(refusal, who, campaign));
 }
 
 /**
@@ -1713,7 +1718,7 @@ async function enroll(ctx: PluginContext, companyId: string, params: Record<stri
   const contactId = requiredString(params, "contactId");
   const [contact] = await crmContactsByIds(ctx, companyId, [contactId]);
   if (!contact) throw new CampaignError(`CRM contact ${contactId} was not found. The CRM shares new contacts within 15 minutes; try again after that.`);
-  // B1 (W1-27): an icp campaign, or a contact tagged `outbound:*`, is refused until a cold lane exists (no_cold_lane).
+  // B1 (W1-27, S5-14): a contact tagged `outbound:*` is refused in every campaign without an ICP; an icp campaign while the lane is closed.
   await assertColdEnrolmentAllowed(ctx, companyId, campaign, contact.tags, contact.name);
   // S5-07: only the launch approval enrolls into a cold campaign, never one contact by hand.
   if (isColdCampaign(campaign)) throw new CampaignError("A campaign built from an ICP enrolls only the leads its launch approval covers, so a contact cannot be added by hand.");
@@ -1983,7 +1988,8 @@ async function launchForApproval(ctx: PluginContext, companyId: string, campaign
     if (trancheChange(storedSnapshot(campaign)!, now.reading)) return null;
     throw new CampaignError("The leads are approved but not in the CRM yet. Open the campaign's Leads tab and click Add to the CRM, then ask for the launch approval.");
   }
-  return { plan: await planLaunch(ctx, companyId, now), icp: now.reading.icp, trancheApprovalId: approvedId };
+  const laneOpen = hasColdLane(await readColdLane(ctx, companyId), await readEmailBasisGate(ctx, companyId, { strict: true }).catch(() => null));
+  return { plan: await planLaunch(ctx, companyId, now, laneOpen), icp: now.reading.icp, trancheApprovalId: approvedId };
 }
 
 async function requestApproval(ctx: PluginContext, companyId: string, params: Record<string, unknown>, actor: CampaignActor | null) {

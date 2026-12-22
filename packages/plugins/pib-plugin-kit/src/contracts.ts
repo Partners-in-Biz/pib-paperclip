@@ -138,6 +138,11 @@ export const MAIL_EVENTS = {
    * settles on. Delivery is at-most-once like every event: consumers dedupe by `MailDelivery.key`.
    */
   delivery: "mail.delivery",
+  /**
+   * Mailbox → everyone: whether the company's cold sending lane can take an email now, with the health of each lane domain
+   * (`ColdLaneState`). Sent on every change and hourly. A receiver treats it as closed unless `coldLaneIsOpen` says otherwise.
+   */
+  coldLaneState: "mail.cold-lane.state",
 } as const;
 
 /** Plugins whose `mail.send.requested` events the Mailbox listens to. */
@@ -226,6 +231,73 @@ export interface ColdSend {
   poolDailyCap?: number | null;
   /** With step `first`: the company's cold follow-ups due by the end of the lane day, which get their slots first. */
   followUpsDue?: Array<{ key: string; enrollmentId: string }>;
+}
+
+/** One sending domain of the cold lane, from the Mailbox's last check of it. */
+export interface ColdLaneDomain {
+  domain: string;
+  /** `unknown`: never checked, or its records could not be read. */
+  status: "healthy" | "warn" | "bad" | "unknown";
+  /** What is wrong, worst first. */
+  reasons: string[];
+  /** When the domain was last checked (ISO), or null when it never was. */
+  checkedAt: string | null;
+  /** The last check is too old to rely on. */
+  stale: boolean;
+}
+
+/** `mail.cold-lane.state` (kit 0.59.0, PAR-22271). */
+export interface ColdLaneState {
+  key: string;
+  /** A transport is registered for the company and at least one lane mailbox is active. */
+  open: boolean;
+  /** What sends the lane's email (`mock` in dry run), or null: nothing can. */
+  transport: string | null;
+  /** Why it is closed, or null. */
+  reason: string | null;
+  /** When the Mailbox read the lane (ISO). */
+  checkedAt: string;
+  /** The domains of every lane mailbox that is not removed. */
+  domains: ColdLaneDomain[];
+}
+
+/** A lane state older than this says nothing about the lane now. */
+export const COLD_LANE_STATE_MAX_AGE_MS = 24 * 3_600_000;
+/** Clocks may differ this much; a state from further ahead cannot be trusted. */
+const COLD_LANE_CLOCK_SKEW_MS = 5 * 60_000;
+
+/** A lane state as received, or null when any part of it is missing or malformed. */
+export function readColdLaneState(value: unknown): ColdLaneState | null {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  const v = value as Record<string, unknown>;
+  if (typeof v.open !== "boolean" || typeof v.checkedAt !== "string" || Number.isNaN(Date.parse(v.checkedAt)) || !Array.isArray(v.domains)) return null;
+  const domains: ColdLaneDomain[] = [];
+  for (const item of v.domains as Array<Record<string, unknown> | null>) {
+    if (!item || typeof item !== "object" || typeof item.domain !== "string" || !item.domain) return null;
+    const status = (["healthy", "warn", "bad"] as const).find((known) => known === item.status) ?? "unknown";
+    domains.push({
+      domain: item.domain,
+      status,
+      reasons: Array.isArray(item.reasons) ? item.reasons.filter((reason): reason is string => typeof reason === "string") : [],
+      checkedAt: typeof item.checkedAt === "string" ? item.checkedAt : null,
+      stale: item.stale !== false,
+    });
+  }
+  return {
+    key: typeof v.key === "string" ? v.key : "",
+    open: v.open,
+    transport: typeof v.transport === "string" && v.transport ? v.transport : null,
+    reason: typeof v.reason === "string" ? v.reason : null,
+    checkedAt: v.checkedAt,
+    domains,
+  };
+}
+
+/** Whether this state proves the lane open at `now`: it says open, names a transport, and is under 24 hours old. */
+export function coldLaneIsOpen(state: ColdLaneState | null, now: number = Date.now()): boolean {
+  if (!state || state.open !== true || !state.transport) return false;
+  const age = now - Date.parse(state.checkedAt);
+  return age >= -COLD_LANE_CLOCK_SKEW_MS && age < COLD_LANE_STATE_MAX_AGE_MS;
 }
 
 /**

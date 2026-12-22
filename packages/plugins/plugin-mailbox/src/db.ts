@@ -308,6 +308,8 @@ export interface GmailStore {
   setAccountReplyTo(companyId: string, id: string, replyTo: string | null): Promise<void>;
   getEspDomain(companyId: string, domain: string): Promise<EspDomainRow | null>;
   listEspDomains(companyId: string): Promise<EspDomainRow[]>;
+  /** The addresses of the cold lane mailboxes that are not removed. */
+  listColdLaneAddresses(companyId: string): Promise<string[]>;
   /** Creates the row, or refreshes what the provider says about it; never touches the send history or a person's settings. */
   upsertEspDomain(row: EspDomainRow): Promise<void>;
   patchEspDomain(companyId: string, domain: string, patch: EspDomainPatch): Promise<void>;
@@ -1632,6 +1634,11 @@ export class SqlStore implements GmailStore {
   async getEspDomain(companyId: string, domain: string): Promise<EspDomainRow | null> {
     const rows = await this.db.query<EspDomainRow>(`SELECT ${ESP_DOMAIN_COLUMNS} FROM ${this.t("esp_domains")} WHERE company_id = $1 AND domain = $2`, [companyId, domain.toLowerCase()]);
     return rows[0] ? normaliseEspDomain(rows[0]) : null;
+  }
+
+  async listColdLaneAddresses(companyId: string): Promise<string[]> {
+    const rows = await this.db.query<{ address: string }>(`SELECT address FROM ${this.t("cold_mailboxes")} WHERE company_id = $1 AND status <> 'removed' ORDER BY address`, [companyId]);
+    return rows.map((row) => row.address);
   }
 
   async listEspDomains(companyId: string): Promise<EspDomainRow[]> {

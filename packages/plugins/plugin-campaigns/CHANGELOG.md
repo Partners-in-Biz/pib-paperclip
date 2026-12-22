@@ -1,5 +1,15 @@
 # Campaigns changelog
 
+## 0.60.0
+
+- The cold lane can open (S5-14, PAR-22271). The Mailbox announces it (`mail.cold-lane.state`), and an ICP campaign launches only when that state is less than 24 hours old, open and with a transport, and `emailBasisGate` is `enforce`. A state or a gate that is missing, stale, malformed or unreadable refuses (`no_cold_lane`, `cold_gate_not_enforce`).
+- No live cold email goes out: the Mailbox still refuses it (`COLD_REFUSED`). An open lane today means the dry-run mock.
+- A contact tagged `outbound:*` is refused in every campaign without an ICP, at enrolment and at every step (email, SMS and WhatsApp), also when the lane is open. An enrolment of such a contact that is already running stops at its next step.
+- A launch approval asked for while the lane was closed enrolls nobody after it opens: ask for a new one. That includes every launch approval from 0.58.0, 0.58.1 and 0.59.0.
+- Each cold step goes only to the verified address the lead was promoted with. When the CRM address changed, the step is not sent and the enrolment stops with the reason.
+- Preflight checks the lane's sending domains for a cold campaign, not the campaign sender's own domain. A bad, unknown or stale one blocks from the launch approval on; before that it is a warning.
+- Needs Mailbox 0.24.0; with an older one the lane stays closed. No migration. Rollback: deploy 0.59.0, which keeps the lane closed.
+
 ## 0.59.0
 
 - The Preferences tab has a Lead sourcing panel (PAR-21570, W2-19): native discovery, the pilot spend cap and manual purchases, source policies with the age of their terms check, vendors and the notice window. Writes go through Prospecting's person-only actions; the cap is the owner's. Needs Prospecting 0.25.0, deployed first. No migration. Rollback: deploy the previous version.

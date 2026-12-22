@@ -1,5 +1,9 @@
 # Mailbox changelog
 
+## 0.24.0
+
+- Cold lane state (PAR-22271, kit 0.59.0): new event `mail.cold-lane.state` says whether the lane can take an email now, what sends it, and the health of each lane domain. Sent when a lane mailbox is added, paused, resumed or removed, when dry run is switched, after a domain check and every hour; only for a company with a lane mailbox. A lane that cannot be read is announced closed. The domain of a lane mailbox is now checked daily even when the mailbox has no account yet. No migration, no new capability. A live cold send is still refused: nothing registers a live transport. Rollback: reinstall 0.23.0; Campaigns closes the lane by itself 24 hours after the last event.
+
 ## 0.23.1
 
 - A sent cold email now records its Message-ID and answers with the lane mailbox as `replyTo` (PAR-22270). A reply is linked to its send by In-Reply-To even from another address, and Campaigns can match it by the mailbox it arrived at. Live cold mail is still refused. No migration, no new capability: hot deploy. Rollback: reinstall 0.23.0.

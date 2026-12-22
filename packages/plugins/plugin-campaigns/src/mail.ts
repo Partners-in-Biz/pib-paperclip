@@ -97,7 +97,7 @@ import {
 } from "./domain.js";
 import { CHANNEL_LABELS } from "./channels.js";
 import { isColdCampaign, isOutboundContact } from "./client-exclusion.js";
-import { laneDayEnd } from "./cold-lane.js";
+import { coldStepRefusal, laneDayEnd } from "./cold-lane.js";
 import { jevConfigFor, REPLY_QUESTIONS, replyState } from "./jev.js";
 import { appendHtmlFooter, emailFooter, unsubscribeLinks } from "./links.js";
 import { readCampaignPreferences, readEmailBasisGate } from "./preferences.js";
@@ -309,7 +309,7 @@ export async function stepGate(
   }
   let audience: Awaited<ReturnType<typeof launchAudience>> | null;
   try {
-    audience = await launchAudience(ctx, input.companyId, input.campaign, [input.step], [input.contactId], undefined, { atStep: true });
+    audience = await launchAudience(ctx, input.companyId, input.campaign, [input.step], [input.contactId]);
   } catch (error) {
     if (!cold) throw error;
     ctx.logger.warn("Campaign step held: a gate read failed", { campaignId: input.campaign.id, error: message(error) });
@@ -396,6 +396,12 @@ export async function sendCampaignStep(
     }
     await input.issueFallback("This contact has no email address in the CRM, so the step was not emailed. Reach them another way, then mark this issue done.");
     return "issue";
+  }
+  // S5-14: `to` was read just now and is the address the request carries, so what is checked here is what is sent.
+  const refused = cold ? coldStepRefusal(campaign, contact.id, to) : null;
+  if (refused) {
+    await stopColdStep(ctx, enrollment, refused);
+    return "stopped";
   }
   const sender = input.sender ?? (await resolveEmailSender(ctx, enrollment.companyId, campaign));
   if (!sender.ok) {

@@ -5,10 +5,12 @@
  * - A launch of an icp campaign is refused whole; a manual launch leaves an `outbound:*` contact out (`no_cold_lane`).
  * - A running icp enrollment whose gate read throws: the step is not sent and the enrollment is held as it was (S6).
  */
-import { describe, expect, it } from "vitest";
+import { COLD_LANE_STATE_MAX_AGE_MS } from "@partnersinbiz/pib-plugin-kit";
+import { describe, expect, it, vi } from "vitest";
 import { launchAudience } from "../src/audience.js";
-import { coldEnrolmentRefusal, hasColdLane } from "../src/cold-lane.js";
+import { coldEnrolmentRefusal, hasColdLane, readColdLane, rememberColdLane } from "../src/cold-lane.js";
 import type { CampaignDraft } from "../src/domain.js";
+import { laneState, launchSnapshot } from "./helpers/cold-lane.js";
 import { boot, campaign, CO, contact, enrollment, PAST, seed, step } from "./helpers/harness.js";
 
 const BOARD = { type: "user" as const, userId: "user-peet" };
@@ -23,16 +25,53 @@ function store(campaignExtra: Record<string, unknown> = {}) {
   return s;
 }
 
-describe("coldEnrolmentRefusal (W1-27)", () => {
+describe("coldEnrolmentRefusal (W1-27, S5-14)", () => {
   const manual = { id: "m", icpId: null };
   const icp = { id: "i", icpId: "icp-1" };
-  it("refuses every cold enrolment with no_cold_lane in wave 1, whatever the gate; a manual, untagged one passes", () => {
-    expect(hasColdLane(icp)).toBe(false);
-    for (const gate of ["off", "warn", "enforce", null] as const) {
-      expect(coldEnrolmentRefusal(icp, [], gate)).toBe("no_cold_lane");
-      expect(coldEnrolmentRefusal(manual, ["Outbound:explee-w1"], gate)).toBe("no_cold_lane");
-      expect(coldEnrolmentRefusal(manual, ["vip"], gate)).toBeNull();
+  const GATES = ["off", "warn", "enforce", null] as const;
+  const ago = (ms: number) => new Date(Date.now() - ms).toISOString();
+  const CLOSED = { missing: null, "says closed": laneState({ open: false }), "no transport": laneState({ transport: null }), stale: laneState({ checkedAt: ago(COLD_LANE_STATE_MAX_AGE_MS + 1000) }), "from the future": laneState({ checkedAt: ago(-3_600_000) }) };
+
+  it.each(Object.entries(CLOSED))("a lane that is %s is closed, whatever the gate", (_name, lane) => {
+    for (const gate of GATES) {
+      expect(hasColdLane(lane, gate)).toBe(false);
+      expect(coldEnrolmentRefusal(icp, [], gate, lane)).toBe("no_cold_lane");
     }
+  });
+  it("an open lane counts only with the gate on enforce", () => {
+    for (const gate of ["off", "warn", null] as const) {
+      expect(hasColdLane(laneState(), gate)).toBe(false);
+      expect(coldEnrolmentRefusal(icp, [], gate, laneState())).toBe("cold_gate_not_enforce");
+    }
+    expect(hasColdLane(laneState(), "enforce")).toBe(true);
+    expect(coldEnrolmentRefusal(icp, ["outbound:icp-1"], "enforce", laneState())).toBeNull();
+  });
+  it("trap 9: an open lane never lets an outbound: contact into a campaign without an ICP; an untagged one passes", () => {
+    for (const gate of GATES) {
+      expect(coldEnrolmentRefusal(manual, ["Outbound:explee-w1"], gate, laneState())).toBe("no_cold_lane");
+      expect(coldEnrolmentRefusal(manual, ["vip"], gate, null)).toBeNull();
+    }
+  });
+});
+
+describe("the lane state Campaigns keeps (S5-14)", () => {
+  it("keeps the newest, ignores a malformed one, and an unreadable one is a closed lane", async () => {
+    const { harness } = await boot({ store: store() });
+    const { ctx } = harness;
+    const at = (ms: number) => new Date(Date.now() - ms).toISOString();
+    expect(await readColdLane(ctx, CO)).toBeNull();
+    expect(await rememberColdLane(ctx, CO, laneState({ open: false, checkedAt: at(1000) }))).toBe(true);
+    // An older "open" that arrives late does not open the lane again.
+    expect(await rememberColdLane(ctx, CO, laneState({ checkedAt: at(5000) }))).toBe(false);
+    expect(await rememberColdLane(ctx, CO, { open: true })).toBe(false);
+    expect((await readColdLane(ctx, CO))!.open).toBe(false);
+    expect(await rememberColdLane(ctx, CO, laneState({ checkedAt: at(0) }))).toBe(true);
+    expect((await readColdLane(ctx, CO))!.open).toBe(true);
+    vi.spyOn(ctx.state, "get").mockRejectedValue(new Error("state down"));
+    expect(await readColdLane(ctx, CO)).toBeNull();
+    // It cannot be told whether this one is newer: an "open" is dropped, a "closed" is kept.
+    await expect(rememberColdLane(ctx, CO, laneState())).rejects.toThrow("state down");
+    expect(await rememberColdLane(ctx, CO, laneState({ open: false }))).toBe(true);
   });
 });
 
@@ -78,23 +117,22 @@ describe("cold enrolment refused (B1)", () => {
     expect(s.campaigns!.find((row) => row.id === "camp-1")!.status).toBe("paused");
   });
 
-  it("a manual launch audience leaves an outbound: contact out with reason no_cold_lane; not at a step", async () => {
+  it("a manual launch audience leaves an outbound: contact out with reason no_cold_lane, whether or not the lane is open", async () => {
     const s = store();
     const { harness } = await boot({ store: s });
+    await rememberColdLane(harness.ctx, CO, laneState());
     const draft = { id: "camp-1", companyId: CO, icpId: null, clientKind: null, clientRef: null, audienceTags: ["vip"], audienceMode: "tags", delivery: "email" } as unknown as CampaignDraft;
     const steps = [{ position: 1, variant: "a", channel: "email", subject: "s", body: "b", delayDays: 0, htmlBody: null }] as never;
     const audience = await launchAudience(harness.ctx, CO, draft, steps, ["bob", "olly"]);
     expect(audience.eligible.map((c) => c.id)).toEqual(["bob"]);
     expect(audience.reasons).toEqual({ no_cold_lane: 1 });
     expect(audience.contacts.map((c) => c.id).sort()).toEqual(["bob", "olly"]);
-    const atStep = await launchAudience(harness.ctx, CO, draft, steps, ["olly"], undefined, { atStep: true });
-    expect(atStep.reasons?.no_cold_lane).toBeUndefined();
   });
 });
 
 describe("a failed gate read holds the step (S6)", () => {
   it("an icp step whose read throws is not sent and the enrollment is held as it was", async () => {
-    const s = store({ icp_id: "icp-1", status: "active", delivery: "email" });
+    const s = store({ icp_id: "icp-1", status: "active", delivery: "email", icp_snapshot: launchSnapshot({ bob: "bob@beta.test" }) });
     s.campaign_enrollments!.push(enrollment("e1", "camp-1", "bob", { next_due_at: PAST }));
     const { harness, db } = await boot({ store: s });
     const query = db.query.bind(db);

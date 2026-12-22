@@ -647,7 +647,7 @@ export interface SendingDomain {
 }
 
 /** The domains a company sends from: its mailboxes' (never a free-mail domain) plus the ones watched on purpose. */
-export async function sendingDomains(store: Pick<GmailStore, "listAccounts" | "listDomainChecks"> & Partial<Pick<GmailStore, "listEspDomains">>, companyId: string): Promise<SendingDomain[]> {
+export async function sendingDomains(store: Pick<GmailStore, "listAccounts" | "listDomainChecks"> & Partial<Pick<GmailStore, "listEspDomains" | "listColdLaneAddresses">>, companyId: string): Promise<SendingDomain[]> {
   const byDomain = new Map<string, SendingDomain>();
   for (const account of (await store.listAccounts(companyId)) as AccountRow[]) {
     if (account.status === "disconnected") continue;
@@ -663,6 +663,12 @@ export async function sendingDomains(store: Pick<GmailStore, "listAccounts" | "l
     entry.clientKind = entry.clientKind ?? account.client_kind;
     entry.clientRef = entry.clientRef ?? account.client_ref;
     byDomain.set(domain, entry);
+  }
+  // A lane mailbox may have no account yet, and its domain must be healthy before a cold campaign launches (PAR-22271).
+  for (const address of store.listColdLaneAddresses ? await store.listColdLaneAddresses(companyId) : []) {
+    const domain = sendingDomain(address);
+    if (!domain || isFreeMailDomain(domain) || byDomain.has(domain)) continue;
+    byDomain.set(domain, { domain, mailboxes: [address], receives: true, gmail: false, sendingSince: null, source: "account", clientKind: null, clientRef: null });
   }
   for (const row of await store.listDomainChecks(companyId)) {
     if (row.source !== "manual" || byDomain.has(row.domain)) continue;
