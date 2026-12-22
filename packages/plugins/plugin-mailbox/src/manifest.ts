@@ -41,6 +41,8 @@ const manifest: PaperclipPluginManifestV1 = {
     "jobs.schedule",
     // The nightly Gemini Decisions spend rollup (PAR-21483 T3a). Stop-first.
     "finance.events.create",
+    // Every change to the cold lane is written to the activity log (PAR-22264). Stop-first.
+    "activity.log.write",
     "events.subscribe",
     "events.emit",
     "api.routes.register",

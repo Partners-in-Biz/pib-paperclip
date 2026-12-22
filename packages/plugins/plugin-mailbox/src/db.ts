@@ -9,6 +9,8 @@ import { randomUUID } from "node:crypto";
 import type { MailAddress, MailSendRequested } from "@partnersinbiz/pib-plugin-kit";
 import type { EspAuditRow, EspDayField, EspDayRow, EspDomainRow, EspEventInput, RecipientHealthRow, ReputationBaseline } from "./esp/types.js";
 import { ESP_DAY_FIELDS } from "./esp/types.js";
+import { COLD_LANE_REFUSED, coldLaneCondition } from "./cold-lane.js";
+import { MailboxError } from "./domain.js";
 import { erasureHash, markerEmail } from "./hash.js";
 import { isPrivateMail, PRIVATE_MAIL_KIND, scrubbedRequest } from "./private-mail.js";
 import type {
@@ -161,6 +163,7 @@ export interface GmailStore {
   getAccount(companyId: string, id: string): Promise<AccountRow | null>;
   findAccountByAddress(companyId: string, address: string): Promise<AccountRow | null>;
   defaultAccount(companyId: string): Promise<AccountRow | null>;
+  /** A new account whose address belongs to the cold lane never becomes the default, whatever `isDefault` says. */
   insertAccount(row: {
     id: string;
     companyId: string;
@@ -175,7 +178,10 @@ export interface GmailStore {
   updateAccount(companyId: string, id: string, patch: AccountPatch): Promise<void>;
   /** Moves the account to needs_reconnect; true only for the call that changed it. */
   markNeedsReconnect(companyId: string, id: string, error: string): Promise<boolean>;
+  /** Refuses a mailbox of the cold lane. */
   setDefaultAccount(companyId: string, id: string): Promise<void>;
+  /** Ties the lane mailbox with this account's address to the account, once it is connected. Does nothing for other addresses. */
+  linkColdMailbox(companyId: string, accountId: string): Promise<void>;
   /**
    * Removes a mailbox for good: its stored mail and drafts (and their sorting decisions), agent access, Reply-needed thread links and its place on
    * CRM contacts. Unsent sends from it end as failed; sent records stay for history and duplicate checks. Gmail itself is never touched.
@@ -191,6 +197,8 @@ export interface GmailStore {
   insertGmailMessage(row: NewGmailMessage): Promise<boolean>;
   updateLabels(accountId: string, gmailMessageId: string, labels: string[]): Promise<void>;
   untriaged(accountId: string, limit: number): Promise<MessageRow[]>;
+  /** Delivery failure notices this mailbox received since then. */
+  bouncesSince(companyId: string, accountId: string, sinceIso: string): Promise<MessageRow[]>;
   setTriage(companyId: string, id: string, write: TriageWrite): Promise<void>;
   recentInbound(accountId: string, minutes: number, limit: number): Promise<MessageRow[]>;
   getMessage(companyId: string, id: string): Promise<MessageRow | null>;
@@ -357,8 +365,10 @@ export interface GmailStore {
   erasedMarkers(companyId: string): Promise<Map<string, string>>;
 }
 
+/** `cold_lane`: true when the mailbox belongs to the cold sending lane, so nothing ordinary may send from it (PAR-22264). */
 const ACCOUNT_COLUMNS =
-  "id, company_id, provider, address, status, token_sealed, token_expires_at, scopes, history_id, last_sync_at, last_error, sync_stats, connected_by_user_id, connected_at, alert_issue_id, is_default, label_ids, owner_user_id, visibility, shared_with_user_ids, auto_tasks_mode, client_kind, client_ref, from_name, reply_to, oauth_client, last_good_sync_at, created_at";
+  "id, company_id, provider, address, status, token_sealed, token_expires_at, scopes, history_id, last_sync_at, last_error, sync_stats, connected_by_user_id, connected_at, alert_issue_id, is_default, label_ids, owner_user_id, visibility, shared_with_user_ids, auto_tasks_mode, client_kind, client_ref, from_name, reply_to, oauth_client, last_good_sync_at, created_at" +
+  `, ${coldLaneCondition("accounts")} AS cold_lane`;
 
 const MESSAGE_COLUMNS =
   "id, company_id, account_id, subject, body, direction, status, created_at, read_at, gmail_message_id, gmail_thread_id, rfc_message_id, in_reply_to, refs, from_addr, to_addrs, cc_addrs, bcc_addrs, snippet, labels, attachments, bulk, received_at, triage, triaged_at, category, urgency, needs_reply, phishing, client_kind, client_ref, reply_to, sent_context, send_key, draft, send_error, bounce, reply_to_addr, map_state, map_id";
@@ -590,6 +600,7 @@ export class SqlStore implements GmailStore {
     const rows = await this.db.query<AccountRow>(
       `SELECT ${ACCOUNT_COLUMNS} FROM ${this.t("accounts")}
         WHERE company_id = $1 AND status IN ('connected', 'needs_reconnect') AND token_sealed IS NOT NULL AND client_ref IS NULL
+          AND NOT ${coldLaneCondition("accounts")}
         ORDER BY is_default DESC, (status = 'connected') DESC, created_at LIMIT 1`,
       [companyId],
     );
@@ -609,7 +620,8 @@ export class SqlStore implements GmailStore {
   }): Promise<void> {
     await this.db.execute(
       `INSERT INTO ${this.t("accounts")} (id, company_id, provider, address, owner_user_id, is_default, visibility, shared_with_user_ids, auto_tasks_mode)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8::jsonb, $9)`,
+       VALUES ($1, $2, $3, $4, $5, $6::boolean AND NOT EXISTS (SELECT 1 FROM ${this.t("cold_mailboxes")} cm WHERE cm.company_id = $2 AND cm.address = lower(btrim($4))
+         AND (cm.status <> 'removed' OR EXISTS (SELECT 1 FROM ${this.t("cold_sends")} cs WHERE cs.mailbox_id = cm.id))), $7, $8::jsonb, $9)`,
       [
         row.id,
         row.companyId,
@@ -669,7 +681,20 @@ export class SqlStore implements GmailStore {
   }
 
   async setDefaultAccount(companyId: string, id: string): Promise<void> {
-    await this.db.execute(`UPDATE ${this.t("accounts")} SET is_default = (id = $2), updated_at = now() WHERE company_id = $1`, [companyId, id]);
+    const res = await this.db.execute(
+      `UPDATE ${this.t("accounts")} SET is_default = (id = $2), updated_at = now()
+        WHERE company_id = $1 AND NOT EXISTS (SELECT 1 FROM ${this.t("accounts")} a WHERE a.company_id = $1 AND a.id = $2 AND ${coldLaneCondition("a")})`,
+      [companyId, id],
+    );
+    if (res.rowCount === 0) throw new MailboxError(COLD_LANE_REFUSED);
+  }
+
+  async linkColdMailbox(companyId: string, accountId: string): Promise<void> {
+    await this.db.execute(
+      `UPDATE ${this.t("cold_mailboxes")} AS cm SET account_id = $2 WHERE cm.company_id = $1 AND cm.status <> 'removed' AND cm.account_id IS DISTINCT FROM $2
+         AND cm.address = (SELECT lower(btrim(a.address)) FROM ${this.t("accounts")} a WHERE a.company_id = $1 AND a.id = $2)`,
+      [companyId, accountId],
+    );
   }
 
   async setAccountClient(companyId: string, id: string, patch: { clientKind: string | null; clientRef: string | null; fromName?: string | null }): Promise<void> {
@@ -755,6 +780,15 @@ export class SqlStore implements GmailStore {
         WHERE account_id = $1 AND gmail_message_id = $2`,
       [accountId, gmailMessageId, json(labels), labels.includes("UNREAD")],
     );
+  }
+
+  async bouncesSince(companyId: string, accountId: string, sinceIso: string): Promise<MessageRow[]> {
+    const rows = await this.db.query<MessageRow>(
+      `SELECT ${MESSAGE_COLUMNS} FROM ${this.t("messages")}
+        WHERE company_id = $1 AND account_id = $2 AND direction = 'inbound' AND bounce IS NOT NULL AND jsonb_typeof(bounce) = 'object' AND COALESCE(received_at, created_at) >= $3::timestamptz`,
+      [companyId, accountId, sinceIso],
+    );
+    return rows.map(normaliseMessage);
   }
 
   async untriaged(accountId: string, limit: number): Promise<MessageRow[]> {

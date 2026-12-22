@@ -127,7 +127,8 @@ export async function setupStatus(ctx: PluginContext, companyId: string, store: 
         ],
   });
 
-  const accounts = await store.listAccounts(companyId).catch(() => [] as AccountRow[]);
+  // A lane mailbox sends cold mail only, so it never counts as the company's connected mailbox.
+  const accounts = (await store.listAccounts(companyId).catch(() => [] as AccountRow[])).filter((account) => !account.cold_lane);
   const connected = accounts.filter((account) => account.status === "connected" && account.token_sealed);
   const reconnect = accounts.filter((account) => account.status === "needs_reconnect");
 

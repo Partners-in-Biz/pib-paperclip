@@ -58,6 +58,9 @@ export const ACCESS_TABLE: AccessTable = Object.freeze({
     "mailbox.check-domain", "mailbox.add-sending-domain", "mailbox.refresh-sending-domain", "mailbox.set-sending-domain",
     "mailbox.clear-reputation-hold", "mailbox.add-client-map", "mailbox.remove-client-map",
   ]),
+  // The cold lane (PAR-22264). The worker also refuses anyone who is not a signed-in person.
+  "mailbox.cold-lane": settings("view"),
+  ...rows(settings("edit"), ["mailbox.cold-lane-add", "mailbox.cold-lane-pause", "mailbox.cold-lane-resume", "mailbox.cold-lane-remove", "mailbox.cold-lane-ceiling"]),
   ...rows(ADMIN_ONLY, ["mailbox.preferences-load", "mailbox.preferences-save", "mailbox.sync-skills"]),
   // Dry run (PAR-10592): reading is a settings view; the switch is owner only (`setDryRun` checks the owner role itself).
   "mailbox.dry-run-load": settings("view"),

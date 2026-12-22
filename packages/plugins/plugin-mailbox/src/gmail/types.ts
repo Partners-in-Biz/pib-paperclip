@@ -61,6 +61,8 @@ export interface AccountRow {
   oauth_client?: "internal" | "agent" | null;
   /** When the last complete sync finished (migration 015). */
   last_good_sync_at?: string | null;
+  /** This mailbox belongs to the cold sending lane: never the default, never an ordinary sender. */
+  cold_lane?: boolean;
   created_at: string;
 }
 

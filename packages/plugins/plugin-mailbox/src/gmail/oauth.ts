@@ -166,6 +166,7 @@ export async function oauthComplete(env: Env, input: PluginApiRequestInput): Pro
       connected_by_user_id: userId,
       connected_at: new Date(env.now()).toISOString(),
     });
+    await env.store.linkColdMailbox(session.companyId, accountId);
     env.tokenCache.set(accountId, { token: tokens.accessToken, expiresAt: tokens.expiresAt });
     const account = await env.store.getAccount(session.companyId, accountId);
     if (account) await closeReconnectIssue(env, account);

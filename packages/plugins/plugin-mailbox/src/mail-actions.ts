@@ -8,6 +8,7 @@
  */
 import { randomUUID } from "node:crypto";
 import type { MailAddress } from "@partnersinbiz/pib-plugin-kit";
+import { COLD_LANE_REFUSED } from "./cold-lane.js";
 import { loadMailboxConfig } from "./config.js";
 import { MAX_DRAFT_FILE_BYTES, MAX_DRAFT_FILES, MAX_DRAFT_FILES_TOTAL_BYTES } from "./draft-edit.js";
 import { MailboxError } from "./domain.js";
@@ -173,6 +174,7 @@ export async function startReply(env: Env, companyId: string, userId: string, me
   if (!row) throw new MailboxError("Message not found");
   const account = await env.store.getAccount(companyId, row.account_id);
   if (!account) throw new MailboxError("Mailbox not found");
+  if (account.cold_lane) throw new MailboxError(COLD_LANE_REFUSED);
 
   // A private message (a signing link) is never copied into a new mail; the person writes the text themselves.
   const isPrivate = await deps.isPrivate(row);

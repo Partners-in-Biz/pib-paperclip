@@ -10,6 +10,9 @@
  * Mailbox or straight from Gmail). Also done when nothing in the thread needs
  * a reply any more: `correct-triage` set needsReply false or another category.
  *
+ * A cold lane mailbox cannot draft or send here, so there a draft is no answer:
+ * the agent hands the reply to a person with a child issue (PAR-22264).
+ *
  * The reconnect issue is a person's job (a Google sign-in) and has no check.
  */
 import type { PluginContext } from "@paperclipai/plugin-sdk";
@@ -65,20 +68,20 @@ export function asksForWork(row: MessageRow): boolean {
   return score != null && num(score) >= RISK_THRESHOLDS.update;
 }
 
-/** Our answer in the thread: a draft, queued or sent reply. */
-function isAnswer(row: MessageRow): boolean {
-  return row.direction === "outbound" && (row.status === "draft" || row.status === "queued" || row.status === "sent");
+/** Our answer in the thread: a draft, queued or sent reply. On a lane mailbox only a sent one: its drafts can never leave. */
+function isAnswer(row: MessageRow, lane: boolean): boolean {
+  return row.direction === "outbound" && (row.status === "sent" || (!lane && (row.status === "draft" || row.status === "queued")));
 }
 
 /**
  * The newest message of this mailbox's thread that still needs a reply and has
  * no answer after it, or null when the thread is answered or needs none.
  */
-export function unansweredMessage(rows: MessageRow[], accountId: string): MessageRow | null {
+export function unansweredMessage(rows: MessageRow[], accountId: string, lane = false): MessageRow | null {
   const waiting = rows.filter((row) => row.account_id === accountId && needsReply(row)).sort((a, b) => timeOf(b) - timeOf(a))[0];
   if (!waiting) return null;
   const since = timeOf(waiting);
-  return rows.some((row) => isAnswer(row) && timeOf(row) >= since) ? null : waiting;
+  return rows.some((row) => isAnswer(row, lane) && timeOf(row) >= since) ? null : waiting;
 }
 
 /**
@@ -93,8 +96,40 @@ function formatFrom(row: MessageRow): string {
   return row.from_addr ? (row.from_addr.name ? `${row.from_addr.name} <${row.from_addr.email}>` : row.from_addr.email) : "the sender";
 }
 
+interface ChildSummary {
+  id: string;
+  identifier?: string | null;
+  status?: string | null;
+  createdAt?: unknown;
+  assigneeAgentId?: string | null;
+  assigneeUserId?: string | null;
+}
+
+/** The issue's child issues, or null when the host cannot list them. */
+async function childIssues(issue: DoneCheckIssue, ctx: Pick<PluginContext, "issues">): Promise<ChildSummary[] | null> {
+  if (typeof ctx.issues.getSubtree === "function") {
+    const subtree = await ctx.issues.getSubtree(issue.id, issue.companyId, { includeRoot: false }).catch(() => null);
+    if (subtree && Array.isArray(subtree.issues)) return subtree.issues as ChildSummary[];
+  }
+  if (typeof ctx.issues.list === "function") {
+    const listed = await ctx.issues.list({ companyId: issue.companyId, limit: 200 }).catch(() => null);
+    if (Array.isArray(listed)) return listed.filter((item) => (item as { parentId?: string | null }).parentId === issue.id) as ChildSummary[];
+  }
+  return null;
+}
+
+/** Child issues that are not cancelled and were opened after this mail arrived (or carry no date). */
+function openedAfter(children: ChildSummary[], issueId: string, mail: MessageRow): ChildSummary[] {
+  const since = timeOf(mail) - 60_000;
+  return children.filter((child) => {
+    if (child.id === issueId || child.status === "cancelled") return false;
+    const created = timestampMs(child.createdAt);
+    return created === 0 || created >= since;
+  });
+}
+
 export async function checkReplyThread(
-  store: Pick<GmailStore, "replyThread">,
+  store: Pick<GmailStore, "replyThread" | "getAccount">,
   issue: DoneCheckIssue,
   ctx?: Pick<PluginContext, "issues">,
 ): Promise<DoneCheckResult> {
@@ -103,43 +138,33 @@ export async function checkReplyThread(
   const rows = await store.replyThread(issue.companyId, ref.threadId);
   const missing: string[] = [];
 
-  const waiting = unansweredMessage(rows, ref.accountId);
-  if (waiting) {
+  const lane = Boolean((await store.getAccount(issue.companyId, ref.accountId))?.cold_lane);
+  const waiting = unansweredMessage(rows, ref.accountId, lane);
+  const workMsg = newestWorkRequest(rows, ref.accountId);
+  const children = ctx?.issues && (workMsg || (lane && waiting)) ? await childIssues(issue, ctx) : null;
+
+  const laneMail = lane ? (waiting ?? workMsg) : null;
+  if (laneMail) {
+    // The person who has it answers and arranges any work, so nothing more is asked of the agent.
+    if (children && openedAfter(children, issue.id, laneMail).some((child) => child.assigneeUserId)) return { done: true };
+    if (waiting && children) {
+      return {
+        done: false,
+        missing: [
+          `"${waiting.subject}" from ${formatFrom(waiting)} still has no reply, and Mailbox cannot draft or send from this cold lane mailbox: open a child issue assigned to a person, asking them to answer it from Gmail, or \`correct-triage\` it with needsReply false when no reply is needed.`,
+        ],
+      };
+    }
+  }
+  if (waiting && !lane) {
     missing.push(
       `"${waiting.subject}" from ${formatFrom(waiting)} still has no reply: draft one with \`create-draft\` (accountId \`${waiting.account_id}\`, replyToMessageId \`${waiting.id}\`), or \`correct-triage\` it with needsReply false when no reply is needed.`,
     );
   }
 
-  const workMsg = newestWorkRequest(rows, ref.accountId);
   if (workMsg && ctx?.issues) {
-    type ChildSummary = {
-      id: string;
-      identifier?: string | null;
-      status?: string | null;
-      createdAt?: unknown;
-      assigneeAgentId?: string | null;
-      assigneeUserId?: string | null;
-    };
-    let children: ChildSummary[] | null = null;
-    if (typeof ctx.issues.getSubtree === "function") {
-      const subtree = await ctx.issues.getSubtree(issue.id, issue.companyId, { includeRoot: false }).catch(() => null);
-      if (subtree && Array.isArray(subtree.issues)) children = subtree.issues as ChildSummary[];
-    }
-    if (children === null && typeof ctx.issues.list === "function") {
-      const listed = await ctx.issues.list({ companyId: issue.companyId, limit: 200 }).catch(() => null);
-      if (Array.isArray(listed)) {
-        children = listed.filter((item) => (item as { parentId?: string | null }).parentId === issue.id) as ChildSummary[];
-      }
-    }
     if (children !== null) {
-      const since = timeOf(workMsg) - 60_000;
-      const activeChildren = children.filter((child) => {
-        if (child.id === issue.id) return false;
-        if (child.status === "cancelled") return false;
-        const created = timestampMs(child.createdAt);
-        // If the host omitted createdAt, accept any active child issue; otherwise require one created after the mail arrived.
-        return created === 0 || created >= since;
-      });
+      const activeChildren = openedAfter(children, issue.id, workMsg);
       if (activeChildren.length === 0) {
         missing.push(
           `"${workMsg.subject}" from ${formatFrom(workMsg)} asks for changes or work, but no child issue was opened after it arrived: open a child issue for the work and assign it to the project lead (or Engineering / the Operator to route — never leave it unassigned or skip it), or call \`correct-triage\` on \`${workMsg.id}\` with \`asksForWork: false\` if no work ticket is needed.`,
@@ -186,6 +211,6 @@ export async function checkReplyThread(
 }
 
 /** The Mailbox's one kind of agent work: answering a thread (and ticketing requested work). */
-export function mailboxDoneChecks(store: Pick<GmailStore, "replyThread">): DoneCheckRule[] {
+export function mailboxDoneChecks(store: Pick<GmailStore, "replyThread" | "getAccount">): DoneCheckRule[] {
   return [{ originPrefix: REPLY_ORIGIN_PREFIX, label: "Reply needed", check: (issue, ctx) => checkReplyThread(store, issue, ctx) }];
 }

@@ -59,6 +59,8 @@ import { ACCESS_TABLE } from "./access-table.js";
 import { canManageAccount, canSeeAccount, visibleAccountIds, type MailboxViewer } from "./mailbox-scope.js";
 import { espReadiness, espWebhookUrl, gmailRedirectUri, loadMailboxConfig, oauthRoutingEnabled, parseSelectors, r2Configured, validateMailboxConfig, type LoadedConfig } from "./config.js";
 import { attachToIssue, getAttachment, listMailboxes } from "./agent-mail.js";
+import { COLD_LANE_REFUSED } from "./cold-lane.js";
+import { addColdMailbox, coldLaneView, pauseColdMailbox, removeColdMailbox, resumeColdMailbox, setColdCeiling } from "./cold-lane-manage.js";
 import { clientProjectIds, resolveClientProjectId } from "@partnersinbiz/pib-plugin-kit";
 import type { ClientScope } from "@partnersinbiz/pib-plugin-kit/client-ref";
 import { prepareHandoff, recordHandoff, type HandoffDeps, type HandoffScope } from "./handoff.js";
@@ -241,9 +243,19 @@ const plugin = definePlugin({
       // A send-only provider address is chosen by name or by the owner's "prefer the provider for invoices" setting; it is never the default mailbox.
       if (isEspProvider(account.provider)) throw new MailboxError("A send-only provider address is never the default mailbox: the default is a Gmail account. To send invoices from the provider, set \"Mail the provider takes when no sender is named\" to transactional in the Mailbox settings.");
       if (account.client_ref) throw new MailboxError("A mailbox that belongs to a client is never the default sender: it sends only that client's mail");
+      if (account.cold_lane) throw new MailboxError(COLD_LANE_REFUSED);
       await requireStore().setDefaultAccount(companyId, account.id);
       return { id: account.id, isDefault: true };
     });
+    // The cold lane (PAR-22264): only a person changes it, and every change is in the activity log.
+    user("mailbox.cold-lane", (companyId) => coldLaneView(requireEnv(), companyId));
+    user("mailbox.cold-lane-add", (companyId, userId, params) =>
+      addColdMailbox(requireEnv(), companyId, userId, { address: requiredString(params, "address"), accountId: optionalString(params, "accountId") ?? null, ceiling: params.ceiling }),
+    );
+    user("mailbox.cold-lane-pause", (companyId, userId, params) => pauseColdMailbox(requireEnv(), companyId, userId, requiredString(params, "id"), optionalString(params, "reason") ?? null));
+    user("mailbox.cold-lane-resume", (companyId, userId, params) => resumeColdMailbox(requireEnv(), companyId, userId, requiredString(params, "id")));
+    user("mailbox.cold-lane-remove", (companyId, userId, params) => removeColdMailbox(requireEnv(), companyId, userId, requiredString(params, "id")));
+    user("mailbox.cold-lane-ceiling", (companyId, userId, params) => setColdCeiling(requireEnv(), companyId, userId, requiredString(params, "id"), params.ceiling));
     // A person takes an agent's access away. The defaults never give it back; only a new grant does.
     user("mailbox.remove-delegation", async (companyId, userId, params, check) => {
       const accountId = requiredString(params, "accountId");
@@ -1149,10 +1161,11 @@ async function setAccountClient(companyId: string, params: Record<string, unknow
     if (isEspProvider(account.provider)) await s.patchEspDomain(companyId, sendingDomain(account.address) ?? "", { client_kind: null, client_ref: null });
     return { id: account.id, client: null };
   }
+  if (account.cold_lane) throw new MailboxError(COLD_LANE_REFUSED);
   const clientKind = params.clientKind === "contact" ? "contact" : "company";
   const found = clientKind === "company" ? await s.crmCompany(companyId, clientRef) : await s.crmContact(companyId, clientRef);
   if (!found) throw new MailboxError(`The CRM has no ${clientKind} ${clientRef} in this company`);
-  const otherOwn = (await s.listAccounts(companyId)).filter((a) => a.id !== account.id && !a.client_ref && a.token_sealed && (a.status === "connected" || a.status === "needs_reconnect"));
+  const otherOwn = (await s.listAccounts(companyId)).filter((a) => a.id !== account.id && !a.client_ref && !a.cold_lane && a.token_sealed && (a.status === "connected" || a.status === "needs_reconnect"));
   // The company keeps at least one Gmail mailbox of its own; a send-only account of the email provider is not one.
   if (!isEspProvider(account.provider) && !account.client_ref && otherOwn.length === 0) {
     throw new MailboxError("This is the company's only mailbox with Gmail. Connect another one for the company before giving this one to a client, or nothing would send for the company.");
@@ -1416,6 +1429,7 @@ async function createDraft(companyId: string, agentId: string | null, params: Re
     if (!agentId) throw new MailboxError("This agent is not allowed to draft on that mailbox");
     assertMayDraft(await delegationFor(accountId, agentId));
   }
+  if ((await requireStore().getAccount(companyId, accountId))?.cold_lane) throw new MailboxError(COLD_LANE_REFUSED);
   const to = addresses(params, "to");
   const cc = addresses(params, "cc");
   const bcc = addresses(params, "bcc");

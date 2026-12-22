@@ -7,7 +7,7 @@ import { NAMESPACE, PLUGIN_ID } from "../src/namespace.js";
 import { SqlStore } from "../src/db.js";
 import { cockpitSnapshot } from "../src/cockpit.js";
 import { checkReplyThread, mailboxDoneChecks, needsReply, parseReplyOrigin, replyOrigin, unansweredMessage } from "../src/done-checks.js";
-import type { MessageRow } from "../src/gmail/types.js";
+import type { AccountRow, MessageRow } from "../src/gmail/types.js";
 import { validateParams, validateRuntimeExecute, validateRuntimeQuery } from "./helpers/sql-guard.js";
 
 const CO = "co-1";
@@ -29,7 +29,7 @@ function draft(id: string, minutesAgo: number, status = "draft"): MessageRow {
 }
 
 const issue = (extra: Partial<DoneCheckIssue> = {}): DoneCheckIssue => ({ id: "iss-1", companyId: CO, identifier: "PIB-7", title: "Reply needed", originId: replyOrigin("acc-1", "th-1"), assigneeAgentId: "agent-am", createdAt: ago(58), ...extra });
-const store = (rows: MessageRow[]) => ({ replyThread: vi.fn(async () => rows) });
+const store = (rows: MessageRow[], lane = false) => ({ replyThread: vi.fn(async () => rows), getAccount: vi.fn(async () => ({ id: "acc-1", cold_lane: lane }) as AccountRow) });
 
 describe("reply issue origin", () => {
   it("is mailbox:reply:<account>:<thread>, one rule for it", () => {
@@ -75,6 +75,28 @@ describe("reply done-check", () => {
     expect(needsReply(message("m1", { bulk: true }))).toBe(false);
     expect(needsReply(message("m1", { direction: "outbound" }))).toBe(false);
     expect(unansweredMessage([message("m1", { account_id: "acc-2" })], "acc-1")).toBeNull();
+  });
+
+  it("a cold lane mailbox: done once a person has it or a reply was sent, never on a draft", async () => {
+    const children = (...issues: unknown[]) => ({ issues: { getSubtree: vi.fn(async () => ({ issues })) } }) as never;
+    const child = (over: Record<string, unknown> = {}) => ({ id: "ch-1", status: "todo", createdAt: ago(5), assigneeUserId: "u-1", ...over });
+    const check = (rows: MessageRow[], ...issues: unknown[]) => checkReplyThread(store(rows, true), issue(), children(...issues));
+
+    const open = await check([message("m1")]);
+    expect(open).toEqual({ done: false, missing: [expect.stringMatching(/child issue assigned to a person/)] });
+    expect(JSON.stringify(open)).not.toMatch(/create-draft|send-draft/);
+    // Its drafts can never leave, so one is no answer.
+    expect((await check([message("m1"), draft("d1", 10)])).done).toBe(false);
+    for (const over of [{ assigneeUserId: null, assigneeAgentId: "agent-am" }, { status: "cancelled" }, { createdAt: ago(120) }]) expect((await check([message("m1")], child(over))).done).toBe(false);
+
+    expect(await check([message("m1")], child())).toEqual({ done: true });
+    expect(await check([message("m1"), message("s1", { direction: "outbound", status: "sent", received_at: ago(5), needs_reply: null })])).toEqual({ done: true });
+    expect(await check([message("m1", { needs_reply: 0 })])).toEqual({ done: true });
+    // A mail that also asks for work: the person who has it arranges that, attachments included.
+    const work = message("m1", { triage: { asksForWork: 0.95 } as MessageRow["triage"], attachments: [{ attachmentId: "a", filename: "f.pdf", mime: "application/pdf", bytes: 1 }] });
+    expect(await check([work], child())).toEqual({ done: true });
+    // On an ordinary mailbox a person's child issue is still no reply.
+    expect((await checkReplyThread(store([message("m1")]), issue(), children(child()))).done).toBe(false);
   });
 
   it("blocks closing when an inbound mail asks for work and no child issue was opened after it arrived", async () => {

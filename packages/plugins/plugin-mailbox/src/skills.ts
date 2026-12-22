@@ -53,6 +53,7 @@ The issue opens in the client's own project when the sender is a reliable match:
 Give \`create-draft\` the \`issueId\` it is for (if not your current task) and the \`supportCaseId\` it answers. On send, those issues and the thread's "Reply needed" issue are told and the case records its first response. On delete, the person gives a reason, the issues get it and you are woken: re-draft or close. Team mail opens no support case.
 
 ## Closing a "Reply needed" issue
+Cold lane mailbox: follow the issue's steps.
 When you close an issue this module opened, it checks the work; if it reopens, it lists what's missing: finish those. Done means:
 - The thread's newest mail that needs a reply has your reply draft (\`create-draft\` with \`replyToMessageId\`) or a sent reply after it, OR \`correct-triage\` set \`needsReply: false\`.
 - If the mail asks for changes, fixes, builds, or deliverables (\`asksForWork\`), a child issue was opened after that mail arrived (or \`correct-triage\` set \`asksForWork: false\` when no work ticket is needed). Never close \`done\` with only a holding draft and a passive comment saying someone else should escalate or decide — open the child issue, call \`partnersinbiz.cockpit:ask-owner\`, or mark the issue \`blocked\` if a tool fails.

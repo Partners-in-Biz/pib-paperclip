@@ -25,8 +25,12 @@
  * contact. It never takes the provider path (Resend, SES: their terms forbid cold mail) or the default account, under
  * any `prefer`, and never falls back. There is no cold lane yet, so it FAILS for good; only a dry-run send goes to the
  * mock outbox.
+ *
+ * Lane mailboxes (PAR-22264): a mailbox of the cold lane is never picked for ordinary mail. Naming one fails for good, and none of the
+ * automatic choices sees it.
  */
 import type { MailSendRequested } from "@partnersinbiz/pib-plugin-kit";
+import { COLD_LANE_REFUSED } from "./cold-lane.js";
 import { espReadiness, type LoadedConfig } from "./config.js";
 import { readDryRun } from "./dry-run.js";
 import { sendingDomain } from "./dns.js";
@@ -67,7 +71,7 @@ const ownAccounts = (accounts: AccountRow[], provider: string) =>
 /** `prefer: marketing`, for a send that is marketing. The caller has handled everything else. */
 async function pickMarketing(env: Pick<Env, "store" | "ctx" | "now">, esp: LoadedConfig["config"]["esp"], companyId: string, request: Pick<MailSendRequested, "from" | "context">): Promise<PickedSender> {
   const name = providerName(esp.provider);
-  const accounts = (await env.store.listAccounts(companyId)).filter((account) => account.provider === esp.provider && account.status !== "disconnected");
+  const accounts = (await env.store.listAccounts(companyId)).filter((account) => account.provider === esp.provider && account.status !== "disconnected" && !account.cold_lane);
   // A client's marketing goes from the client's own account, as it does under every preference.
   const clientRef = request.context?.clientRef?.trim();
   if (clientRef) {
@@ -115,6 +119,8 @@ export async function pickSender(
     const live = await pickLive(env, loaded, companyId, request);
     return { kind: "dry-run", via: "cold", account: live.kind === "failed" ? null : live.account, domain: null, ...(live.fromAddress ? { fromAddress: live.fromAddress } : {}) };
   }
+  const named = request.from ? toMailAddress(request.from)?.email : null;
+  if (named && (await env.store.findAccountByAddress(companyId, named))?.cold_lane) return failure(`Not sent: ${COLD_LANE_REFUSED}`);
   const picked = await pickLive(env, loaded, companyId, request);
   if (!options.send || picked.kind === "failed") return picked;
   if (!(await readDryRun(env.ctx, companyId)).dryRun) return picked;
@@ -140,7 +146,7 @@ async function pickLive(env: Pick<Env, "store" | "ctx" | "now">, loaded: LoadedC
   const esp = loaded.config.esp;
   // Without a provider switched on there is nothing to choose between: the default Gmail account, as always.
   if (esp.enabled && esp.hasCredentials) {
-    const accounts = (await env.store.listAccounts(companyId)).filter((account) => account.provider === esp.provider && account.status !== "disconnected");
+    const accounts = (await env.store.listAccounts(companyId)).filter((account) => account.provider === esp.provider && account.status !== "disconnected" && !account.cold_lane);
     if (accounts.length > 0) {
       const clientRef = request.context?.clientRef?.trim();
       if (request.marketing === true && clientRef) {
