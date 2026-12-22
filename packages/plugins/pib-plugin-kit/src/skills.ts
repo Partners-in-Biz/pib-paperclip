@@ -42,6 +42,19 @@ export function skillVersion(skill: SkillDeclarationLike): string {
   return hash.digest("hex").slice(0, 16);
 }
 
+type ManagedResolution = { defaultDrift?: { changedFiles?: string[] } | null } | null;
+
+/** The host's 409 when another sync published this skill while our reset was running. */
+function isVersionConflict(error: unknown): boolean {
+  return error instanceof Error && error.message.includes("Skill version changed");
+}
+
+/** Whether the company's copy is the declared one. */
+async function matchesDeclared(ctx: PluginContext, companyId: string, skillKey: string): Promise<boolean> {
+  const resolution = (await ctx.skills.managed.reconcile(skillKey, companyId)) as ManagedResolution;
+  return !resolution?.defaultDrift?.changedFiles?.length;
+}
+
 function stateKey(companyId: string, skillKey: string) {
   return { scopeKind: "company" as const, scopeId: companyId, namespace: "pib-kit", stateKey: `skill-ver:${skillKey}` };
 }
@@ -56,15 +69,22 @@ export async function syncManagedSkills(
     const version = skillVersion(skill);
     try {
       const deployed = options.force ? null : await ctx.state.get(stateKey(companyId, skill.skillKey));
-      if (deployed === version) {
-        const resolution = (await ctx.skills.managed.reconcile(skill.skillKey, companyId)) as { defaultDrift?: { changedFiles?: string[] } | null } | null;
-        // The marker says this version is deployed, but the company's copy can still differ (an upgrade
-        // interrupted mid-copy, or an edit): only an unchanged copy counts as up to date.
-        if (!resolution?.defaultDrift?.changedFiles?.length) return { skillKey: skill.skillKey, action: "reconcile" };
+      // The marker says this version is deployed, but the company's copy can still differ (an upgrade
+      // interrupted mid-copy, or an edit): only an unchanged copy counts as up to date.
+      if (deployed === version && (await matchesDeclared(ctx, companyId, skill.skillKey))) {
+        return { skillKey: skill.skillKey, action: "reconcile" };
       }
-      await ctx.skills.managed.reset(skill.skillKey, companyId);
+      let action: SkillSyncResult["action"] = "reset";
+      try {
+        await ctx.skills.managed.reset(skill.skillKey, companyId);
+      } catch (error) {
+        if (!isVersionConflict(error)) throw error;
+        // Two syncs overlapped (PAR-22867). The other one may already have written this version.
+        if (await matchesDeclared(ctx, companyId, skill.skillKey)) action = "reconcile";
+        else await ctx.skills.managed.reset(skill.skillKey, companyId);
+      }
       await ctx.state.set(stateKey(companyId, skill.skillKey), version);
-      return { skillKey: skill.skillKey, action: "reset" };
+      return { skillKey: skill.skillKey, action };
     } catch (error) {
       return { skillKey: skill.skillKey, action: "failed", error: error instanceof Error ? error.message : String(error) };
     }
