@@ -2154,11 +2154,12 @@ export async function startAdapterExecutionTargetProcessSessionBridge(input: {
     commandEnv.PAPERCLIP_PROCESS_SESSION_COMMAND_B64 = commandPayload;
   } else {
     const payloadPath = path.posix.join(sessionDir, "command.b64");
-    const runPayloadSetup = async (script: string) => {
+    const runPayloadSetup = async (script: string, env: Record<string, string> = {}) => {
       const result = await runSandboxBridgeControlCommand(runner, {
         command: shellCommand,
         args: shellCommandArgs(script),
         cwd: target.remoteCwd,
+        env,
         timeoutMs,
         bypassSession: true,
       });
@@ -2171,7 +2172,14 @@ export async function startAdapterExecutionTargetProcessSessionBridge(input: {
       // inside a private session directory, and the wrapper deletes it before
       // spawning the child. Teardown removes it if the wrapper cannot start.
       await runPayloadSetup(`umask 077 && mkdir -m 700 ${shellQuote(sessionDir)}`);
-      await client.writeTextFile(payloadPath, commandPayload);
+      // Chunks travel as env, not script text: a provider that runs commands
+      // over ssh would show script text in its process arguments.
+      for (let offset = 0; offset < commandPayload.length; offset += 32 * 1024) {
+        await runPayloadSetup(
+          `umask 077 && printf '%s' "$PAPERCLIP_PROCESS_SESSION_PAYLOAD_CHUNK" >> ${shellQuote(payloadPath)}`,
+          { PAPERCLIP_PROCESS_SESSION_PAYLOAD_CHUNK: commandPayload.slice(offset, offset + 32 * 1024) },
+        );
+      }
       await runPayloadSetup(`chmod 600 ${shellQuote(payloadPath)}`);
     } catch (error) {
       await client.remove(sessionDir).catch(() => undefined);
@@ -2192,12 +2200,13 @@ export async function startAdapterExecutionTargetProcessSessionBridge(input: {
           // I3: no numeric process identifier anywhere. Background the
           // wrapper and let it go; do not capture `$!`.
           `PAPERCLIP_PROCESS_SESSION_DIR=${shellQuote(sessionDir)} ` +
-            Object.entries(commandEnv).map(([key, value]) => `${key}=${shellQuote(value)} `).join("") +
             `nohup node ${shellQuote(remoteScriptPath)} >/dev/null 2>&1 < /dev/null &`,
         ].join("\n"),
       ),
       cwd: target.remoteCwd,
       env: {
+        // Carries the launch env, so it must not be written into the script text.
+        ...commandEnv,
         PAPERCLIP_SANDBOX_EXEC_CHANNEL: "bridge",
       },
       timeoutMs,

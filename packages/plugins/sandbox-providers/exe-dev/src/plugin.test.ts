@@ -30,6 +30,7 @@ class MockChildProcess extends EventEmitter {
     end: () => {
       this.stdin.ended = true;
     },
+    on: () => this.stdin,
   };
   kill = vi.fn();
 
@@ -633,12 +634,12 @@ describe("exe.dev sandbox provider plugin", () => {
     expect(spawnMock.mock.calls[0]?.[0]).toBe("ssh");
     const remoteScript = String(spawnMock.mock.calls[0]?.[1]?.at(-1) ?? "");
     expect(remoteScript).toContain("/workspace");
-    expect(remoteScript).toContain("FOO='");
+    expect(remoteScript).not.toContain("FOO=");
     // The wrapper sources no `nvm.sh`; the sandbox image supplies node on PATH.
     expect(remoteScript).not.toContain("nvm.sh");
     expect(remoteScript).not.toContain("NVM_DIR");
     const child = spawnMock.mock.results[0]?.value as MockChildProcess;
-    expect(child.stdin.written).toBe("input-body");
+    expect(child.stdin.written).toMatch(/^command export FOO='bar' [^\n]*\npaperclip-env-end-[0-9a-f-]+\ninput-body$/);
     expect(child.stdin.ended).toBe(true);
     expect(result).toMatchObject({
       exitCode: 0,
@@ -650,6 +651,40 @@ describe("exe.dev sandbox provider plugin", () => {
         vmName: "vm-1",
       },
     });
+  });
+
+  it.each([["with stdin", "prompt line\n  tail \\"], ["without stdin", undefined]])(
+    "keeps env values out of the ssh arguments and delivers them intact %s", async (_label, stdin) => {
+      const secret = "s3cret-marker '\" $HOME $(echo no) `x`\n  second \\ line\n\n";
+      const { spawn: realSpawn } = await vi.importActual<typeof import("node:child_process")>("node:child_process");
+      spawnMock.mockImplementationOnce((_file: string, args: string[], options: object) =>
+        realSpawn("sh", ["-c", args.at(-1)!], options));
+      const result = await plugin.definition.onEnvironmentExecute?.({
+        driverKey: "exe-dev", companyId: "company-1", environmentId: "env-1",
+        config: { apiKey: "resolved-key", timeoutMs: 300000 },
+        lease: { providerLeaseId: "vm-1", metadata: { sshDest: "vm-1.exe.xyz" } },
+        command: process.execPath,
+        args: ["-e", "process.stdout.write(JSON.stringify([process.env.SECRET, require('fs').readFileSync(0, 'utf8')])); process.exitCode = 4"],
+        cwd: "/", env: { SECRET: secret }, stdin, timeoutMs: 20000,
+      });
+      expect(JSON.stringify(spawnMock.mock.calls[0]?.[1])).not.toContain("s3cret-marker");
+      expect(result?.exitCode).toBe(4);
+      expect(JSON.parse(result!.stdout)).toEqual([secret, stdin ?? ""]);
+    });
+
+  it("removes the ssh arguments from a spawn error", async () => {
+    spawnMock.mockImplementationOnce((_file: string, args: string[]) => {
+      const child = new EventEmitter() as MockChildProcess;
+      queueMicrotask(() => child.emit("error", Object.assign(new Error("spawn ssh ENOENT"), { code: "ENOENT", spawnargs: args })));
+      return child;
+    });
+    const error = await plugin.definition.onEnvironmentExecute?.({
+      driverKey: "exe-dev", companyId: "company-1", environmentId: "env-1",
+      config: { apiKey: "resolved-key", timeoutMs: 300000 },
+      lease: { providerLeaseId: "vm-1", metadata: { sshDest: "vm-1.exe.xyz" } },
+      command: "true", args: [], timeoutMs: 1000,
+    }).catch((failure: unknown) => failure);
+    expect(error).toMatchObject({ code: "ENOENT", spawnargs: [] });
   });
 
   it("returns exe.dev SSH onboarding guidance for command execution failures", async () => {

@@ -72,14 +72,12 @@ export function createSshCommandManagedRuntimeRunner(input: {
           throw new Error(`Invalid SSH environment variable key: ${key}`);
         }
       }
-      const envPrefix = envEntries.length > 0
-        ? `env ${envEntries.map(([key, value]) => shellQuote(`${key}=${value}`)).join(" ")} `
-        : "";
-      const commandScript = `exec ${envPrefix}${[shellQuote(command), ...args.map((arg) => shellQuote(arg))].join(" ")}`;
+      const commandScript = `exec ${[shellQuote(command), ...args.map((arg) => shellQuote(arg))].join(" ")}`;
       const remoteCommand = `cd ${shellQuote(cwd)} && ${commandScript}`;
 
       try {
         const result = await runSshCommand(input.spec, remoteCommand, {
+          env: Object.fromEntries(envEntries),
           stdin: commandInput.stdin,
           timeoutMs: commandInput.timeoutMs,
           maxBuffer: maxBufferBytes,
@@ -224,6 +222,22 @@ export function parseSshRemoteExecutionSpec(value: unknown): SshRemoteExecutionS
   };
 }
 
+/**
+ * Node puts the whole argument list in `message`, `stack`, `cmd` and
+ * `spawnargs` of a child-process error, and those reach logs. Keeps the fields
+ * callers read (`code`, `signal`, `killed`, `stdout`, `stderr`).
+ */
+function withoutCommandArgs<T extends Error>(error: T, file: string, stderr = ""): T {
+  const details = error as T & { cmd?: unknown; spawnargs?: unknown };
+  if (error.message.startsWith("Command failed:")) {
+    error.message = `Command failed: ${file}${stderr ? `\n${stderr}` : ""}`;
+    error.stack = `${error.name}: ${error.message}`;
+  }
+  if (details.cmd !== undefined) details.cmd = file;
+  if (details.spawnargs !== undefined) details.spawnargs = [];
+  return error;
+}
+
 async function execFileText(
   file: string,
   args: string[],
@@ -242,7 +256,7 @@ async function execFileText(
       },
       (error, stdout, stderr) => {
         if (error) {
-          reject(Object.assign(error, { stdout: stdout ?? "", stderr: stderr ?? "" }));
+          reject(Object.assign(withoutCommandArgs(error, file, stderr ?? ""), { stdout: stdout ?? "", stderr: stderr ?? "" }));
           return;
         }
         resolve({
@@ -335,7 +349,7 @@ async function spawnText(
 
     child.on("error", (error) => {
       clearTimers();
-      finishReject(Object.assign(error, { code: null }));
+      finishReject(Object.assign(withoutCommandArgs(error, file), { code: null }));
     });
 
     child.on("close", (code, signal) => {
@@ -1463,6 +1477,48 @@ export function buildKnownHostsEntry(input: {
   return `[${input.host}]:${input.port} ${input.publicKey.trim()}`;
 }
 
+/**
+ * Sends env values over ssh stdin, never on a command line: argv is readable by
+ * every local user (`ps`, `/proc`) here and on the remote host.
+ *
+ * `stdinPrefix` goes before the command's own stdin. `readScript` runs first in
+ * the remote shell, before a login profile can touch stdin. It takes exactly the
+ * prefix, because `read` consumes a pipe one byte at a time, and holds it in an
+ * unexported variable. `applyScript` exports the values after the profiles, so
+ * they win over anything a profile sets. Nothing is written to disk.
+ */
+function buildSshEnvStdin(env: Record<string, string | undefined>): {
+  stdinPrefix: string;
+  readScript: string | null;
+  applyScript: string | null;
+} {
+  const entries = Object.entries(env)
+    .filter((entry): entry is [string, string] => typeof entry[1] === "string");
+  for (const [key, value] of entries) {
+    // A shell cannot hold NUL; `read` would drop it and change the value.
+    if (value.includes("\0")) throw new Error(`SSH environment variable ${key} contains a NUL byte`);
+  }
+  if (entries.length === 0) return { stdinPrefix: "", readScript: null, applyScript: null };
+  // Random, so no value can contain the end line.
+  const marker = `paperclip-env-end-${randomUUID()}`;
+  // `command` stops a profile's `readonly NAME` from ending the shell; the
+  // refusal is reported by name only.
+  const exports = entries.map(([key, value]) =>
+    `command export ${key}=${shellQuote(value)} 2>/dev/null || echo 'paperclip: remote shell refused to set ${key}' >&2`);
+  return {
+    stdinPrefix: `${exports.join("\n")}\n${marker}\n`,
+    readScript: [
+      "{ paperclip_env_nl=$(printf '\\nx'); paperclip_env_nl=${paperclip_env_nl%x}; paperclip_env_block=; paperclip_env_seen=",
+      "while IFS= read -r paperclip_env_line; do " +
+        `if [ "$paperclip_env_line" = ${marker} ]; then paperclip_env_seen=1; break; fi`,
+      'paperclip_env_block="$paperclip_env_block$paperclip_env_line$paperclip_env_nl"; done',
+      "if [ -z \"$paperclip_env_seen\" ]; then echo 'paperclip: environment block incomplete' >&2; exit 126; fi; }",
+    ].join("; "),
+    applyScript:
+      '{ eval "$paperclip_env_block"; unset paperclip_env_block paperclip_env_line paperclip_env_nl paperclip_env_seen; }',
+  };
+}
+
 export async function runSshCommand(
   config: SshConnectionConfig,
   remoteCommand: string,
@@ -1492,8 +1548,8 @@ export async function runSshCommand(
       }
     }
 
-    // Mirror buildSshSpawnTarget: source the login profiles first, then run
-    // `env KEY=VAL cmd` so user-supplied identity overrides win over anything a
+    // Mirror buildSshSpawnTarget: source the login profiles first, then
+    // apply the env so user-supplied identity overrides win over anything a
     // profile re-exports. The SSH target is an operator-configured host, not a
     // Paperclip sandbox image, so it can expose `node` or an agent CLI only
     // through a login profile; a non-login SSH command would miss that PATH.
@@ -1503,15 +1559,15 @@ export async function runSshCommand(
     // .bash_profile typically sources .bashrc itself; only source .bashrc
     // directly when no .bash_profile exists, so a host that adds nvm in
     // .bashrc still resolves node without a double-run of the setup.
-    const envArgs = envEntries.map(([key, value]) => `${key}=${shellQuote(value)}`);
+    const envStdin = buildSshEnvStdin(Object.fromEntries(envEntries));
     const remoteScript = [
+      ...(envStdin.readScript ? [envStdin.readScript] : []),
       'if [ -f /etc/profile ]; then . /etc/profile >/dev/null 2>&1 || true; fi',
       'if [ -f "$HOME/.profile" ]; then . "$HOME/.profile" >/dev/null 2>&1 || true; fi',
       'if [ -f "$HOME/.bash_profile" ]; then . "$HOME/.bash_profile" >/dev/null 2>&1 || true; elif [ -f "$HOME/.bashrc" ]; then . "$HOME/.bashrc" >/dev/null 2>&1 || true; fi',
       'if [ -f "$HOME/.zprofile" ]; then . "$HOME/.zprofile" >/dev/null 2>&1 || true; fi',
-      envArgs.length > 0
-        ? `exec env ${envArgs.join(" ")} sh -c ${shellQuote(remoteCommand)}`
-        : `exec sh -c ${shellQuote(remoteCommand)}`,
+      ...(envStdin.applyScript ? [envStdin.applyScript] : []),
+      `exec sh -c ${shellQuote(remoteCommand)}`,
     ].join(" && ");
 
     sshArgs.push(
@@ -1521,9 +1577,9 @@ export async function runSshCommand(
       `sh -c ${shellQuote(remoteScript)}`,
     );
 
-    return options.stdin != null
+    return options.stdin != null || envStdin.stdinPrefix
       ? await spawnText("ssh", sshArgs, {
-          stdin: options.stdin,
+          stdin: envStdin.stdinPrefix + (options.stdin ?? ""),
           timeout: options.timeoutMs ?? 15_000,
           maxBuffer: options.maxBuffer ?? 1024 * 128,
         })
@@ -1740,6 +1796,8 @@ export async function buildSshSpawnTarget(input: {
 }): Promise<{
   command: string;
   args: string[];
+  /** Holds the env. Must be written to ssh stdin before any command input; absent without env. */
+  stdinPrefix?: string;
   cleanup: () => Promise<void>;
   stopRemote?: (signal: SshRemoteStopSignal) => Promise<SshRemoteStopOutcome>;
 }> {
@@ -1748,14 +1806,12 @@ export async function buildSshSpawnTarget(input: {
       throw new Error(`Invalid SSH environment variable key: ${key}`);
     }
   }
+  const envStdin = buildSshEnvStdin(input.env);
   const userAtHost = sshDestination(input.spec.username, input.spec.host);
   const auth = await createSshAuthArgs(input.spec);
   const sshArgs = [...auth.args];
-  const envArgs = Object.entries(input.env)
-    .filter((entry): entry is [string, string] => typeof entry[1] === "string")
-    .map(([key, value]) => `${key}=${shellQuote(value)}`);
   const remoteCommandParts = [shellQuote(input.command), ...input.args.map((arg) => shellQuote(arg))].join(" ");
-  // Source the login profiles first, then run `env KEY=VAL cmd` so
+  // Source the login profiles first, then apply the env so
   // user-supplied identity overrides win over anything a profile re-exports.
   // The SSH target is an operator-configured host, not a Paperclip sandbox
   // image, so it can expose `node` or an agent CLI only through a login
@@ -1767,6 +1823,7 @@ export async function buildSshSpawnTarget(input: {
   // directly when no .bash_profile exists, so a host that adds nvm in
   // .bashrc still resolves node without a double-run of the setup.
   const remoteScript = [
+    ...(envStdin.readScript ? [envStdin.readScript] : []),
     'if [ -f /etc/profile ]; then . /etc/profile >/dev/null 2>&1 || true; fi',
     'if [ -f "$HOME/.profile" ]; then . "$HOME/.profile" >/dev/null 2>&1 || true; fi',
     'if [ -f "$HOME/.bash_profile" ]; then . "$HOME/.bash_profile" >/dev/null 2>&1 || true; elif [ -f "$HOME/.bashrc" ]; then . "$HOME/.bashrc" >/dev/null 2>&1 || true; fi',
@@ -1775,17 +1832,17 @@ export async function buildSshSpawnTarget(input: {
       ? [buildSshRunRecordScript(input.spec.remoteWorkspacePath, input.remoteRunDir)]
       : []),
     `cd ${shellQuote(input.spec.remoteCwd)}`,
-    envArgs.length > 0
-      ? `exec env ${envArgs.join(" ")} ${remoteCommandParts}`
-      : `exec ${remoteCommandParts}`,
+    ...(envStdin.applyScript ? [envStdin.applyScript] : []),
+    `exec ${remoteCommandParts}`,
   ].join(" && ");
 
   const destination = ["-p", String(input.spec.port), userAtHost];
   sshArgs.push(...destination, `sh -c ${shellQuote(remoteScript)}`);
 
+  const stdinPrefix = envStdin.stdinPrefix ? { stdinPrefix: envStdin.stdinPrefix } : {};
   const remoteRunDir = input.remoteRunDir;
   if (remoteRunDir == null) {
-    return { command: "ssh", args: sshArgs, cleanup: auth.cleanup };
+    return { command: "ssh", args: sshArgs, ...stdinPrefix, cleanup: auth.cleanup };
   }
 
   // Stop connections reuse the spawn's auth files and skip the login profiles.
@@ -1813,6 +1870,7 @@ export async function buildSshSpawnTarget(input: {
   return {
     command: "ssh",
     args: sshArgs,
+    ...stdinPrefix,
     stopRemote,
     cleanup: () =>
       (cleanupPromise ??= (async () => {

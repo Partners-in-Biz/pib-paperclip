@@ -2784,10 +2784,9 @@ describe("shared ACPX engine runtime behavior", () => {
     const runner = createLocalSandboxRunner(
       (input: { args?: string[]; env?: Record<string, string> }) => {
         if (input.env?.PAPERCLIP_SANDBOX_EXEC_CHANNEL === "bridge") {
-          const script = input.args?.[1] ?? "";
-          const match = script.match(/PAPERCLIP_PROCESS_SESSION_COMMAND_B64='([^']+)'/);
-          if (match) {
-            sessionPayload = JSON.parse(Buffer.from(match[1]!, "base64").toString("utf8")) as Record<string, unknown>;
+          const payload = input.env.PAPERCLIP_PROCESS_SESSION_COMMAND_B64;
+          if (payload) {
+            sessionPayload = JSON.parse(Buffer.from(payload, "base64").toString("utf8")) as Record<string, unknown>;
           }
         }
       },
@@ -4310,16 +4309,15 @@ describe("ACPX engine remote sandbox staging seam (PR 1: workspace + cwd)", () =
   it("hands the merged paperclip env to the process-session launch when the setups overlap", async () => {
     const { stateDir, localCwd, remoteCwd, executionTarget } = await setupRemoteSandbox();
     // Decode the process-session LAUNCH payload (the base64 command blob) — the
-    // in-sandbox process env is carried there, NOT in the exec's own `env`.
+    // in-sandbox process env is carried inside that blob, NOT as plain exec `env` keys.
     let launchPayload: Record<string, unknown> | null = null;
     let bridgeExecEnv: Record<string, string> | undefined;
     (executionTarget as { runner: unknown }).runner = createLocalSandboxRunner((input) => {
       if (input.env?.PAPERCLIP_SANDBOX_EXEC_CHANNEL === "bridge") {
         bridgeExecEnv = input.env;
-        const script = input.args?.[1] ?? "";
-        const match = script.match(/PAPERCLIP_PROCESS_SESSION_COMMAND_B64='([^']+)'/);
-        if (match) {
-          launchPayload = JSON.parse(Buffer.from(match[1]!, "base64").toString("utf8")) as Record<
+        const payload = input.env.PAPERCLIP_PROCESS_SESSION_COMMAND_B64;
+        if (payload) {
+          launchPayload = JSON.parse(Buffer.from(payload, "base64").toString("utf8")) as Record<
             string,
             unknown
           >;
@@ -4366,10 +4364,9 @@ describe("ACPX engine remote sandbox staging seam (PR 1: workspace + cwd)", () =
     let launchPayload: Record<string, unknown> | null = null;
     (executionTarget as { runner: unknown }).runner = createLocalSandboxRunner((input) => {
       if (input.env?.PAPERCLIP_SANDBOX_EXEC_CHANNEL === "bridge") {
-        const script = input.args?.[1] ?? "";
-        const match = script.match(/PAPERCLIP_PROCESS_SESSION_COMMAND_B64='([^']+)'/);
-        if (match) {
-          launchPayload = JSON.parse(Buffer.from(match[1]!, "base64").toString("utf8")) as Record<
+        const payload = input.env.PAPERCLIP_PROCESS_SESSION_COMMAND_B64;
+        if (payload) {
+          launchPayload = JSON.parse(Buffer.from(payload, "base64").toString("utf8")) as Record<
             string,
             unknown
           >;
