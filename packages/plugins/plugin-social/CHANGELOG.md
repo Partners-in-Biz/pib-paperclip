@@ -1,5 +1,11 @@
 # Social changelog
 
+## 0.30.2
+
+- An account picture that is missing or no longer loads shows the platform's logo instead of a broken image: on Accounts, in the connect picker, in the composer's account chips and in the TikTok step. Facebook, Instagram and TikTok sign their picture links and let them expire. The feed preview falls back to the account's initial, as it does for an account without a picture.
+- Platform badges show the real logos (inline shapes, Simple Icons, CC0) instead of letters.
+- No migration. Rollback: deploy 0.30.0.
+
 ## 0.30.0
 
 - YouTube posts are public by default (PAR-22430). A blank privacy used to upload as private and still show as published. The composer option reads "Default (Public)"; an explicit private or unlisted is sent as chosen.

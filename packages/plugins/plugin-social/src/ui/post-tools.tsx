@@ -3,7 +3,7 @@
  */
 import { useEffect, useState } from "react";
 import { Button, TextArea, tokens, tone } from "@partnersinbiz/pib-plugin-ui";
-import { Card, fmtDate, ignore, Muted, PlatformBadge, platformLabel, Row, SmallButton } from "./parts.js";
+import { Avatar, Card, fmtDate, ignore, Muted, platformLabel, Row, SmallButton } from "./parts.js";
 import { atHandle } from "./preview-model.js";
 import type { Account, Post, RunAction, Snapshot } from "./types.js";
 
@@ -86,9 +86,7 @@ export function AccountPicker({ accounts, selected, onToggle, onAll, onNone, bus
               onClick={() => onToggle(account)}
               style={{ appearance: "none", display: "flex", gap: 8, alignItems: "center", padding: "6px 10px 6px 6px", borderRadius: 999, border: `1px solid ${on ? accent.border : tokens.border}`, background: on ? accent.soft : "transparent", color: tokens.fg, cursor: fixed ? "default" : "pointer", fontFamily: "inherit", minWidth: 0, maxWidth: "100%", opacity: busyId === account.id ? 0.6 : 1 }}
             >
-              {account.avatarUrl
-                ? <img src={account.avatarUrl} alt="" width={24} height={24} referrerPolicy="origin" style={{ borderRadius: 999, objectFit: "cover", flexShrink: 0 }} />
-                : <PlatformBadge platform={account.platform} size={24} />}
+              <Avatar url={account.avatarUrl} platform={account.platform} size={24} />
               <span style={{ display: "grid", textAlign: "left", minWidth: 0 }}>
                 <span style={{ fontSize: 12, fontWeight: 600, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{account.displayName}</span>
                 <span style={{ fontSize: 11, color: tokens.muted, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{platformLabel(account.platform)}{handle ? ` · ${handle}` : ""}{account.manual ? " · by hand" : ""}</span>
