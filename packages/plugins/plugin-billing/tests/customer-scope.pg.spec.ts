@@ -327,4 +327,12 @@ describe.skipIf(!available)("Billing records scoped to a limited person's own co
       expect(isRefusal(made)).toBe(false);
     }
   });
+
+  it("an agent run he limits for someone else names him and the way out (PAR-22316)", async () => {
+    await mode("enforce");
+    const tool = h.tools.get("create-invoice")!;
+    const run = { agentId: "agent-1", runId: "run-1", companyId: COMPANY, projectId: "p", ...runFor(OWNER, { people: [OWNER, LIMITED] }) };
+    const answer = await tool({ currency: "ZAR", customerKind: "company", customerRef: OTHER }, run);
+    expect((answer as { error?: string }).error).toContain(`another person on this run's tasks (user ${LIMITED}) may not do this (${OUTSIDE_SCOPE})`);
+  });
 });

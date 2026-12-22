@@ -1,5 +1,9 @@
 # Ads changelog
 
+## 0.6.5
+
+- A call limited to a person's own companies now names that person when the run is someone else's, with the way out (take the task over, or change access in Setup under People). Who is allowed or refused is unchanged (PAR-22316, kit 0.58.1).
+
 ## 0.6.4
 
 - src-only (PAR-22250): the sync also reads Meta ad-level numbers, one row per ad and day, into `ad_daily`; a failure there never fails the campaign sync. The campaign read also requests `conversions`, and Schedule is last in the default result list, so an account that only records Schedule starts showing results. Rows that already counted another event do not change. New `resultOf(row, event)` counts one named pixel event (LEAD, SCHEDULE, COMPLETE_REGISTRATION, PURCHASE). Not yet proven against live Meta. No migration, no capability change. Rollback: deploy the version before. (0.6.3 is taken by PR #1956.)

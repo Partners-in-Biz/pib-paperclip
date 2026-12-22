@@ -6,11 +6,13 @@ import {
   listManagedCrmCompanyIds,
   normalizeToolResult,
   ownCompaniesOf,
+  ownCompanyRefusalText,
   permissionRefusal,
   refusalOf,
   routeRefusal,
   parseCampaignMode,
   registerCanvasCards,
+  type AccessCheck,
   type AccessGuard,
   type CampaignMode,
   type PreferenceValue,
@@ -293,7 +295,7 @@ const plugin = definePlugin({
       g.tool(tool.name, tool, async (params, run, check) => {
         // A tool call never waits long for the skill sync (kit `soon`).
         await skillSync?.soon(run.companyId);
-        return runTool(ctx, tool.name, params, run, ownCompaniesOf(check)).then(normalizeToolResult);
+        return runTool(ctx, tool.name, params, run, check).then(normalizeToolResult);
       });
     }
     registerGrowthTools(ctx, campaignsGrowthToolsHost(ctx), g);
@@ -481,13 +483,14 @@ const plugin = definePlugin({
 export default plugin;
 runWorker(plugin, import.meta.url);
 
-/** `own`: the companies a limited person's call is limited to (stage B2), null for no limit. */
-async function runTool(ctx: PluginContext, name: string, params: unknown, run: ToolRunContext, own: ReadonlySet<string> | null = null): Promise<ToolResult> {
+/** `check` is the guard's: a limited person's call is held to his own companies (stage B2). */
+async function runTool(ctx: PluginContext, name: string, params: unknown, run: ToolRunContext, check?: AccessCheck): Promise<ToolResult> {
+  const own = ownCompaniesOf(check);
   try {
     let body = objectParams(params);
     if (!own) return { content: name, data: await dispatch(ctx, name, body, run) };
     const limited = await limitToOwnClients(ctx, run.companyId, own, `tool:${name}`, body);
-    if ("refused" in limited) return { error: `Access refused: ${limited.refused}.` };
+    if ("refused" in limited) return { error: ownCompanyRefusalText(limited.refused, check) };
     body = limited.params;
     const result = await dispatch(ctx, name, body, run);
     const data = limited.after ? await limited.after(result) : result;

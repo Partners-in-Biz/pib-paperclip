@@ -42,6 +42,7 @@ import {
   SETUP_STATUS_ROUTE,
   TAX_CODES,
   callerPersonId,
+  ownCompanyRefusalText,
   toolFail,
   toolOk,
   jobCompanyIds,
@@ -649,7 +650,11 @@ async function runTool(ctx: PluginContext, name: string, params: unknown, run: T
     const handler = entry ? ACTIONS[entry.action] : undefined;
     if (!entry || !handler) return toolFail("Unknown billing tool");
     const answer = await runAction(ctx, entry.action, handler, toolContext(run), body, check);
-    if (isRefusal(answer)) return toolFail(`Access refused: ${answer.message}`);
+    if (isRefusal(answer)) {
+      const plain = `Access refused: ${answer.message}`;
+      // Only the own-companies refusal names the person; every other refusal keeps its text.
+      return toolFail(answer.message === OUTSIDE_SCOPE ? ownCompanyRefusalText(answer.message, check, plain) : plain);
+    }
     const result = toolOk("", shapeToolResult(name, answer, body));
     return { ...result, content: typeof entry.message === "function" ? entry.message(result.data) : entry.message };
   } catch (error) {

@@ -158,6 +158,8 @@ export interface AccessCheck {
   mode: AccessMode;
   caller: AccessCaller;
   decision: AccessAllowed;
+  /** PAR-22316: the person whose own-companies limit (`linked`) this call carries; set with that decision only. */
+  limitedUserId?: string;
   /** PAR-17855: set only under `enforce` when an agent run passed a marked entry; the operator on record. */
   operatorUserId?: string;
 }
@@ -172,7 +174,7 @@ export function currentAccessCheck(): AccessCheck | undefined {
   return currentCheck.getStore();
 }
 
-type Verdict = { ok: true; decision: AccessAllowed; userId?: string | null; operatorUserId?: string } | { ok: false; reason: string; userId: string | null; code?: string };
+type Verdict = { ok: true; decision: AccessAllowed; userId?: string | null; operatorUserId?: string } | { ok: false; reason: string; userId: string | null; userIds?: readonly string[]; code?: string };
 
 export type GuardedAction = (params: Record<string, unknown>, context: PluginPerformActionContext, check: AccessCheck) => Promise<unknown>;
 export type GuardedTool = (params: unknown, run: ToolRunContext, check: AccessCheck) => Promise<ToolResult>;
@@ -323,12 +325,27 @@ export const routeRefusal = (reason: string, code?: string): PluginApiResponse =
  * someone else on that list is the one refused, the text names him (user id), so nobody reads it as the run's own
  * person (an owner) being limited. The fix then is the other person's access, or an owner taking the task over.
  */
-export function toolRefusalText(r: { refused: string; userId?: string | null }, caller: AccessCaller): string {
+export function toolRefusalText(r: { refused: string; userId?: string | null; userIds?: readonly string[] }, caller: AccessCaller): string {
   const runPerson = caller.onBehalfOf?.userId ?? null;
+  if (r.userIds && r.userIds.length > 1) {
+    return `Access refused: more than one person on this run's tasks has limited access (users ${r.userIds.join(", ")}) (${r.refused}). An owner can take the task over to remove them from it, or change their access in Setup under People.`;
+  }
   if (r.userId && caller.onBehalfOf?.people && r.userId !== runPerson) {
     return `Access refused: another person on this run's tasks (user ${r.userId}) may not do this (${r.refused}). An owner can take the task over to remove him from it, or change his access in Setup under People.`;
   }
   return `Access refused: the person this run works for may not do this (${r.refused}). An owner can change it in Setup under People.`;
+}
+
+/**
+ * The text of a refusal made after the guard, because the call is limited to a person's own companies (PAR-22316).
+ * When that person is not the run's own person, it names him and the way out (`toolRefusalText`); otherwise (his own
+ * run, a person's own call, no limit) it is `plain`. `reason` must not say whether a record exists or whose it is.
+ */
+export function ownCompanyRefusalText(reason: string, check: AccessCheck | null | undefined, plain = `Access refused: ${reason}.`): string {
+  const userId = check?.limitedUserId;
+  const caller = check?.caller;
+  if (!userId || caller?.type !== "agent" || !caller.onBehalfOf?.people || userId === caller.onBehalfOf.userId) return plain;
+  return toolRefusalText({ refused: reason, userId }, caller);
 }
 
 export const toolCaller = (run: ToolRunContext): AccessCaller =>
@@ -382,13 +399,26 @@ export function createAccessGuard(ctx: PluginContext, options: AccessGuardOption
       return { ok: true, decision: ALL, userId: null };
     }
     let limited: Extract<Verdict, { ok: true }> | null = null;
+    // Everyone limited on this key, so the refusal can name each (PAR-22316). Two or more are refused whatever follows.
+    const limitedIds: string[] = [];
+    const twoLimits = (): Verdict => ({ ok: false, reason: TWO_LIMITS, userId: limitedIds[1]!, userIds: [...limitedIds] });
     for (const userId of host.people) {
-      const verdict = judgeAccess(await cachedAccessFor(ctx, companyId, userId), entry);
-      if (!verdict.ok) return verdict;
+      let verdict: Verdict;
+      try {
+        verdict = judgeAccess(await cachedAccessFor(ctx, companyId, userId), entry);
+      } catch (error) {
+        if (limitedIds.length > 1) return twoLimits();
+        throw error;
+      }
+      if (!verdict.ok) {
+        if (limitedIds.length > 1) continue;
+        return verdict;
+      }
       if (verdict.decision.scope === "all") continue;
-      if (limited) return { ok: false, reason: TWO_LIMITS, userId };
+      limitedIds.push(userId);
       limited = { ...verdict, userId };
     }
+    if (limitedIds.length > 1) return twoLimits();
     return limited ?? { ok: true, decision: ALL, userId: null };
   }
 
@@ -450,7 +480,7 @@ export function createAccessGuard(ctx: PluginContext, options: AccessGuardOption
    * The decision for one call: `refused` means answer the refusal with that reason.
    * `strictKey` (API routes): a key with no table entry is refused under `report` too.
    */
-  async function check(companyId: string | null, key: string, caller: AccessCaller, strictKey = false): Promise<{ check: AccessCheck } | { refused: string; code?: string; userId?: string | null }> {
+  async function check(companyId: string | null, key: string, caller: AccessCaller, strictKey = false): Promise<{ check: AccessCheck } | { refused: string; code?: string; userId?: string | null; userIds?: readonly string[] }> {
     if (!companyId) {
       // Only an instance admin reaches an action with no company (the bridge checks it); there is no switch to read.
       const admin = caller.type === "system" || (caller.type === "user" && caller.userId !== null);
@@ -486,10 +516,11 @@ export function createAccessGuard(ctx: PluginContext, options: AccessGuardOption
     if (verdict.ok) {
       // PAR-17855: only `enforce` names the operator; under `report` the call passes as before, with none.
       const operator = mode === "enforce" && verdict.operatorUserId ? { operatorUserId: verdict.operatorUserId } : {};
-      return { check: { mode, caller, decision: mode === "enforce" ? verdict.decision : ALL, ...operator } };
+      const limitedBy = mode === "enforce" && verdict.decision.scope === "linked" && verdict.userId ? { limitedUserId: verdict.userId } : {};
+      return { check: { mode, caller, decision: mode === "enforce" ? verdict.decision : ALL, ...limitedBy, ...operator } };
     }
     await reportAccessRefusal(ctx, mode, { companyId, pluginKey, userId: verdict.userId, key, permission: permissionOf(entry), viaAgentId }, { now: options.now });
-    return mode === "enforce" ? { refused: verdict.reason, userId: verdict.userId, ...(verdict.code ? { code: verdict.code } : {}) } : { check: { mode, caller, decision: ALL } };
+    return mode === "enforce" ? { refused: verdict.reason, userId: verdict.userId, ...(verdict.userIds ? { userIds: verdict.userIds } : {}), ...(verdict.code ? { code: verdict.code } : {}) } : { check: { mode, caller, decision: ALL } };
   }
 
   /** `access.me` for one caller. A read that failed keeps the page open: the guard still refuses behind it. */

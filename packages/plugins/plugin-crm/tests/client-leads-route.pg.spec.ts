@@ -33,7 +33,7 @@ describe.skipIf(!available)("client-leads reads on Postgres", () => {
     } finally {
       await pg.stop();
     }
-  });
+  }, 30_000); // starts its own Postgres: over the 5s default on a busy CI runner
 
   it("reads consent of one sender for many subjects and purposes", async () => {
     const pg = await startPg();
