@@ -415,6 +415,96 @@ describe("TikTok", () => {
     expect((out as { error: string }).error).toMatch(/upload failed/i);
   });
 
+  const HOST = "media.example.com";
+  const pullUrl = `https://${HOST}/c.mp4`;
+  function pullRoutes(opts: { init?: () => Response; head?: (init: RequestInit) => Response; status?: string } = {}) {
+    return mockFetch([
+      ["POST https://open.tiktokapis.com/v2/post/publish/creator_info/query/", () => json({ data: { privacy_level_options: ["SELF_ONLY"], creator_username: "pib" }, error: { code: "ok" } })],
+      [`HEAD ${pullUrl}`, (_url, init) => opts.head?.(init) ?? new Response(null, { status: 200 })],
+      [`GET ${pullUrl}`, () => bytes(1_048_576, "video/mp4")],
+      ["POST https://open.tiktokapis.com/v2/post/publish/video/init/", () => opts.init?.() ?? json({ data: { publish_id: "pub-1", upload_url: "https://upload.tiktokapis.com/u/1" }, error: { code: "ok" } })],
+      ["PUT https://upload.tiktokapis.com/u/1", () => new Response(null, { status: 201 })],
+      ["POST https://open.tiktokapis.com/v2/post/publish/status/fetch/", () => json({ data: { status: opts.status ?? "PUBLISH_COMPLETE" }, error: { code: "ok" } })],
+    ]);
+  }
+  const publishPull = (hosts: string[] | undefined, url = pullUrl) => {
+    const base = env("tiktok");
+    return tiktokProvider.publish({ ...base, app: { ...base.app, verifiedMediaHosts: hosts } }, account("tiktok"), req({ text: "Clip", privacy: "private", media: [video(url)] }));
+  };
+  const sourceOf = (calls: ReturnType<typeof mockFetch>["calls"]) => (jsonOf(calls.find((c) => c.url.endsWith("/video/init/"))!) as { source_info: Record<string, unknown> }).source_info;
+
+  it("lets TikTok pull a video on a verified host, with no download and no PUT", async () => {
+    const { calls } = pullRoutes();
+    expect(await publishPull([HOST])).toMatchObject({ ok: true, externalId: "pub-1" });
+    expect(sourceOf(calls)).toEqual({ source: "PULL_FROM_URL", video_url: pullUrl });
+    expect(calls.filter((c) => c.method === "PUT" || (c.method === "GET" && c.url === pullUrl))).toHaveLength(0);
+  });
+
+  it.each([
+    ["no host is marked", undefined],
+    ["another host is marked", ["other.example.com"]],
+    ["only the parent domain is marked", ["example.com"]],
+  ])("uploads the file when %s", async (_label, hosts) => {
+    const { calls } = pullRoutes();
+    expect(await publishPull(hosts)).toMatchObject({ ok: true });
+    expect(sourceOf(calls)).toMatchObject({ source: "FILE_UPLOAD" });
+    expect(calls.filter((c) => c.method === "PUT")).toHaveLength(1);
+  });
+
+  it("uploads the file when a verified host redirects, because TikTok follows no redirect", async () => {
+    const { calls } = pullRoutes({ head: () => new Response(null, { status: 302, headers: { location: "https://elsewhere.example.com/c.mp4" } }) });
+    expect(await publishPull([HOST])).toMatchObject({ ok: true });
+    expect(sourceOf(calls)).toMatchObject({ source: "FILE_UPLOAD" });
+  });
+
+  it("probes without following redirects, so a redirect is seen and not pulled", async () => {
+    let redirect: RequestInit["redirect"];
+    pullRoutes({ head: (init) => { redirect = init.redirect; return new Response(null, { status: 200 }); } });
+    await publishPull([HOST]);
+    expect(redirect).toBe("manual");
+  });
+
+  it("uploads the file when the verified host's URL names a port", async () => {
+    const url = `https://${HOST}:8443/c.mp4`;
+    const { calls } = mockFetch([
+      ["POST https://open.tiktokapis.com/v2/post/publish/creator_info/query/", () => json({ data: { privacy_level_options: ["SELF_ONLY"] }, error: { code: "ok" } })],
+      [`GET ${url}`, () => bytes(1_048_576, "video/mp4")],
+      ["POST https://open.tiktokapis.com/v2/post/publish/video/init/", () => json({ data: { publish_id: "pub-1", upload_url: "https://upload.tiktokapis.com/u/1" }, error: { code: "ok" } })],
+      ["PUT https://upload.tiktokapis.com/u/1", () => new Response(null, { status: 201 })],
+      ["POST https://open.tiktokapis.com/v2/post/publish/status/fetch/", () => json({ data: { status: "PUBLISH_COMPLETE" }, error: { code: "ok" } })],
+    ]);
+    expect(await publishPull([HOST], url)).toMatchObject({ ok: true });
+    expect(sourceOf(calls)).toMatchObject({ source: "FILE_UPLOAD" });
+  });
+
+  it("never probes or pulls a private address, even when it is listed", async () => {
+    const { calls } = pullRoutes();
+    expect(await publishPull(["127.0.0.1"], "https://127.0.0.1/c.mp4")).toMatchObject({ ok: false, error: "Video URL must point at a public host" });
+    expect(calls.filter((c) => c.method === "HEAD" || c.url.endsWith("/video/init/"))).toHaveLength(0);
+  });
+
+  it("reports a download still running after the poll as processing, not failed", async () => {
+    pullRoutes({ status: "PROCESSING_DOWNLOAD" });
+    expect(await publishPull([HOST])).toMatchObject({ ok: true, externalId: "pub-1", detail: { state: "processing" } });
+  });
+
+  it.each([
+    ["a server error", () => new Response("boom", { status: 500 })],
+    ["a request timeout", () => new Response("timeout", { status: 408 })],
+    ["a dropped connection", () => { throw new TypeError("fetch failed"); }],
+    ["no publish id", () => json({ data: {}, error: { code: "ok" } })],
+  ])("never retries a pull after %s at init", async (_label, init) => {
+    pullRoutes({ init });
+    const out = await publishPull([HOST]);
+    expect(out).toMatchObject({ ok: false, retryable: false });
+    expect(out.error).toMatch(/could post twice/);
+  });
+
+  it("retries a pull TikTok clearly refused for the rate limit", async () => {
+    pullRoutes({ init: () => json({ error: { code: "rate_limit_exceeded", message: "slow down", log_id: "l" } }, 429) });
+    expect(await publishPull([HOST])).toMatchObject({ ok: false, retryable: true });
+  });
+
   it("always asks TikTok to show the consent page", async () => {
     const { url } = await tiktokProvider.authorize!(env("tiktok"), "st", {});
     expect(new URL(url).searchParams.get("disable_auto_auth")).toBe("1");

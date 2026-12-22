@@ -56,6 +56,8 @@ const TIKTOK_HINTS: Record<string, string> = {
     "Until the app passes TikTok's Direct Post audit, the TikTok account itself must be set to Private (TikTok app > Settings and privacy > Privacy > Private account).",
   privacy_level_option_mismatch: "The chosen privacy level is not offered for this account right now; pick one of the options TikTok lists for the creator.",
   spam_risk_too_many_posts: "TikTok blocked this because the account hit its daily post limit; try again tomorrow.",
+  url_ownership_unverified:
+    "TikTok has not verified this video's domain for the app in use. Verify it under URL properties in the TikTok developer portal, or remove it from Verified media domains in the Social settings.",
   reached_active_user_cap: "The app reached TikTok's daily cap of posting users; try again tomorrow.",
 };
 

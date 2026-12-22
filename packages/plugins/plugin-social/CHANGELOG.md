@@ -1,5 +1,10 @@
 # Social changelog
 
+## 0.36.0
+
+- TikTok videos can be sent with `PULL_FROM_URL` (PAR-22507). New setting under TikTok, "Verified media domains": a video on a listed host, answering over https without a redirect, is pulled by TikTok; every other video is uploaded as before. The list is empty by default, so nothing changes until an admin fills it in. A pull that TikTok does not clearly accept or refuse is not retried.
+- No migration, no new capability. Rollback: deploy 0.35.1.
+
 ## 0.35.1
 
 - `validate-post` warns when the Instagram caption (override, else body) has a web address. A warned post is not auto-approved (PAR-22664).
