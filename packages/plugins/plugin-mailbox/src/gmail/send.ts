@@ -17,11 +17,13 @@
  *   Gmail account. A request whose sender is a send-only account of the email provider (0.6.0) goes to
  *   `esp/send.ts` instead, which answers with the same `mail.send.result`; nothing changes for a request that names
  *   no provider account.
+ * - Cold mail (`cold: true`) goes to `cold-send.ts` before any of that. Its "not yet" answer (`retryAt`) is emitted but not stored.
  */
 import type { PluginEvent } from "@paperclipai/plugin-sdk";
 import { isModuleEnabled, MAIL_EVENTS, OWN_SENDER, receiveOnce, type MailAddress, type MailAttachmentRef, type MailSendRequested } from "@partnersinbiz/pib-plugin-kit";
 import { loadMailboxConfig, type LoadedConfig } from "../config.js";
 import { GmailUnavailable, MailboxError, SendThrottled } from "../domain.js";
+import { COLD_RETRY_REFUSED, performColdSend, readColdSend } from "../cold-send.js";
 import { performDryRunSend } from "../dry-run-send.js";
 import { performEspSend } from "../esp/send.js";
 import { PLUGIN_ID } from "../namespace.js";
@@ -115,6 +117,7 @@ export function normaliseRequest(payload: unknown, sender: string): { request: M
     }
     attachments.push({ url, filename, mime: str(a.mime, 200) ?? "application/octet-stream", bytes: typeof a.bytes === "number" ? a.bytes : undefined });
   }
+  const coldSend = p.cold === true ? readColdSend(p.coldSend) : null;
   const replyTo = parseReplyTo(p.replyTo);
   if (replyTo.invalid) problems.push("Invalid replyTo address");
   const unsubscribe = parseUnsubscribeUrl(p.unsubscribeUrl);
@@ -138,7 +141,7 @@ export function normaliseRequest(payload: unknown, sender: string): { request: M
     labels: (Array.isArray(p.labels) ? p.labels : []).map((l) => str(l, 200)).filter((l): l is string => Boolean(l)).slice(0, 10),
     marketing: p.marketing === true,
     // Cold mail (W1-25) is marketing too; the flag survives a stored-row retry, so a retry is refused the same way.
-    ...(p.cold === true ? { cold: true, marketing: true } : {}),
+    ...(p.cold === true ? { cold: true, marketing: true, ...(coldSend ? { coldSend } : {}) } : {}),
   };
   if (to.length + cc.length + bcc.length === 0 && problems.length === 0) problems.push("The message has no recipients");
   if (!request.html && !request.text) problems.push("The message has no body");
@@ -211,6 +214,9 @@ export async function performSend(env: Env, companyId: string, request: MailSend
   const before = await env.store.getSend(companyId, request.key);
   if (before?.status === "sent") return resultFromRow(before);
   if (before?.status === "failed" && before.permanent && !options.force) return resultFromRow(before);
+
+  // Cold mail is decided before any other sender is looked at.
+  if (request.cold === true) return performColdSend(env, companyId, request, options, before, problem);
 
   const loaded = await loadMailboxConfig(env.ctx, companyId);
   const picked = await pickSender(env, loaded, companyId, request, { send: true });
@@ -411,6 +417,13 @@ async function finishSent(
   };
 }
 
+/** Carries a "not yet" answer (`retryAt`) past `receiveOnce`, which would store it and repeat it for ever. */
+class NotYet extends Error {
+  constructor(readonly result: SendResult) {
+    super(result.error ?? "Not sent yet");
+  }
+}
+
 /** Event handler for `plugin.<sender>.mail.send.requested`. */
 export const MAILBOX_OFF = "The Mailbox is switched off for this company. Turn it on in Setup, then retry the send from the Mailbox.";
 
@@ -426,10 +439,17 @@ export async function handleSendRequested(env: Env, event: PluginEvent): Promise
   // Switched off in Setup: answer at once so the sender hands the mail to a person.
   const problem = (await isModuleEnabled(env.ctx, companyId, PLUGIN_ID)) ? normalised.problem : MAILBOX_OFF;
   try {
-    const { result } = await receiveOnce(env.ctx, companyId, event.eventType, request.key, () =>
-      performSend(env, companyId, request, { sourcePlugin: sender }, problem).then((r) => r as unknown as Record<string, unknown>),
+    const out = await receiveOnce(env.ctx, companyId, event.eventType, request.key, async () => {
+      const result = await performSend(env, companyId, request, { sourcePlugin: sender }, problem);
+      if (result.retryAt) throw new NotYet(result);
+      return result as unknown as Record<string, unknown>;
+    }).then(
+      ({ result }) => result as unknown as SendResult,
+      (error: unknown) => {
+        if (error instanceof NotYet) return error.result;
+        throw error;
+      },
     );
-    const out = result as unknown as SendResult;
     await env.ctx.events.emit(MAIL_EVENTS.sendResult, companyId, out as unknown as Record<string, unknown>);
     return out;
   } catch (error) {
@@ -444,6 +464,8 @@ export async function retrySend(env: Env, companyId: string, key: string): Promi
   const row = await env.store.getSend(companyId, key);
   if (!row) throw new MailboxError("Send request not found");
   if (row.status === "sent") return resultFromRow(row);
+  // The stored checks are old by now; only the campaign can run them again.
+  if (row.request?.cold === true) throw new MailboxError(COLD_RETRY_REFUSED);
   // A client message's text is gone once its send ended: there is nothing to send again (the plugin that made it makes a new one).
   if (bodyIsGone(row)) throw new MailboxError(PRIVATE_RETRY_NOTE);
   const normalised = normaliseRequest(row.request, row.source_plugin);

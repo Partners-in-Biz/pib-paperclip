@@ -92,7 +92,7 @@ Listens to `plugin.<sender>.mail.send.requested` for every kit `MAIL_SENDERS` pl
 ## 0.15.0: cold mail never takes Resend, SES or the default account (PAR-20832, W1-25)
 
 - A send request with `cold: true` (kit 0.44.0: an ICP campaign's step, or a contact tagged `outbound:*`) is refused in `pickSender` before any sender is chosen: never the email provider (Resend, Amazon SES: their terms forbid cold mail), never the default Gmail account, never a named account, under every `prefer`, and never a fallback. There is no cold sending lane yet, so it fails for good (`permanent: true`) with the reason, and nothing is sent.
-- A company in dry run: the cold send goes to the mock outbox as any dry-run send does.
+- A company in dry run: the cold send goes to the mock outbox as any dry-run send does (since 0.23.0 only through the cold lane, see below).
 - `cold: true` also makes the request marketing, and is kept on the stored row, so a retry by hand is refused the same way. Non-cold picks are unchanged (`tests/cold.spec.ts` keeps the table).
 - No migration, no capability change. **Release order:** kit 0.44.0, this, then Campaigns 0.43.0. **Rollback:** reinstall 0.14.0 (it ignores `cold`; keep Campaigns on 0.42.0 or a company in dry run until then).
 
@@ -653,3 +653,15 @@ Deploy: hot. No migration, no new capability or action.
 - Mailboxes tab: each lane mailbox with its status, sent today against today's cap, ramp day and pause reason, with Pause and Resume.
 - A lane mailbox is no longer offered in New draft, in the agent access pickers, or for all module mail or a client. Its mail has no Reply, Reply all or Forward, and a draft on it says why it cannot be sent.
 - Rollback: reinstall 0.21.0.
+
+## 0.23.0: cold send path (dry run only)
+
+Deploy: **stop-first** (additive migration `017_cold_campaign_start.sql`). A live cold send is still refused: only the mock outbox of a dry-run company is a cold transport.
+
+- `src/cold-send.ts` handles every `cold: true` request before another sender is chosen. The request must carry `coldSend` (kit): time zones, `checkedAt`, campaign, enrollment, first step or follow-up, `poolDailyCap` and the follow-ups due that day. Without it the send is refused, in dry run too.
+- It answers `failed`, `permanent: false`, with `retryAt` inside the next window when it is outside sending hours, over a cap, within 5 minutes of the mailbox's last email, or when the mailbox is paused. No slot is taken and no answer is stored. Checks older than 15 minutes get `retryAt` now, so Campaigns checks the lead again.
+- First steps go to the active mailbox with the fewest sends that day. Later steps stay on it: they wait while it is paused and stop when it is removed.
+- `dailyCap` counts first steps per campaign and lane day. `cold_sends.campaign_start` is unique per campaign and day, so parallel requests on different mailboxes cannot pass it. Follow-ups due that day keep their room.
+- From is the lane mailbox and a Reply-To is dropped. The Retry button is refused for cold mail.
+- The lane is the company's own: a cold request whose context names a client is refused for good, before anything is reserved.
+- Rollback: reinstall 0.22.0. The new column stays and is empty for the rows that version writes.

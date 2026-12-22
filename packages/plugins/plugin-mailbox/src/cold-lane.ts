@@ -2,7 +2,7 @@
  * The cold sending lane (PAR-22264): which mailboxes may send cold mail, how many a day, and how far apart.
  *
  * Nothing here sends. `reserveColdSlot` only claims a place in a mailbox's day; every limit is decided inside one SQL statement, so
- * requests that arrive together cannot pass a limit together. The rows live in migration 016.
+ * requests that arrive together cannot pass a limit together. The rows live in migrations 016 and 017.
  */
 import { MailboxError } from "./domain.js";
 import { NAMESPACE } from "./namespace.js";
@@ -90,6 +90,7 @@ export function coldLaneCondition(account: string): string {
 const COLUMNS = "id, company_id, address, account_id, status, ceiling, pause_reason, created_at, updated_at";
 const MAILBOXES = `${NAMESPACE}.cold_mailboxes`;
 const SENDS = `${NAMESPACE}.cold_sends`;
+const ASSIGNMENTS = `${NAMESPACE}.cold_assignments`;
 
 export async function listColdMailboxes(db: ColdDb, companyId: string): Promise<ColdMailboxRow[]> {
   return db.query<ColdMailboxRow>(`SELECT ${COLUMNS} FROM ${MAILBOXES} WHERE company_id = $1 ORDER BY address`, [companyId]);
@@ -117,12 +118,59 @@ export interface ColdReservationRequest {
   enrollmentId: string;
   campaignId: string;
   stepKind: "first" | "follow_up";
+  /** First steps only: the most leads this campaign may start on one lane day, over all mailboxes. Null or absent: only the mailbox cap. */
+  campaignDailyCap?: number | null;
+  /** First steps only: the follow-ups due today. Each one that has no slot yet keeps a slot free on its own mailbox. */
+  followUpsDue?: ReadonlyArray<{ key: string; enrollmentId: string }>;
 }
 
 export type ColdReservation =
   | { kind: "reserved"; mailboxId: string; laneDay: string; slot: number; reservedAt: string; existing: boolean }
-  | { kind: "wait"; reason: "spacing" | "cap" | "day_change" | "busy"; retryAt: string }
+  | { kind: "wait"; reason: "spacing" | "cap" | "campaign_cap" | "day_change" | "busy"; retryAt: string }
   | { kind: "refused"; reason: "unknown_mailbox" | "paused" | "removed" };
+
+/** SQL: the slots of a mailbox kept for the due follow-ups of its enrollments that have none on this day yet. `due` is a jsonb array. */
+function heldSlots(company: string, mailbox: string, day: string, due: string): string {
+  return `(SELECT count(DISTINCT d.key) FROM jsonb_to_recordset(${due}::jsonb) AS d(key text, enrollment text)
+            JOIN ${ASSIGNMENTS} a ON a.company_id = ${company} AND a.enrollment_id = d.enrollment AND a.mailbox_id = ${mailbox}
+           WHERE NOT EXISTS (SELECT 1 FROM ${SENDS} h WHERE h.company_id = ${company} AND h.send_key = d.key AND h.lane_day = ${day}))`;
+}
+
+/** SQL: how many leads a campaign started on this day. */
+function campaignStarts(company: string, campaign: string, day: string): string {
+  return `(SELECT COALESCE(max(c.campaign_start), 0) FROM ${SENDS} c WHERE c.company_id = ${company} AND c.campaign_id = ${campaign} AND c.lane_day = ${day})`;
+}
+
+/** The active mailboxes, the one with the fewest sends on this day first, then by id. */
+export async function rotationOrder(db: ColdDb, companyId: string, day: string): Promise<string[]> {
+  const rows = await db.query<{ id: string }>(
+    `SELECT m.id FROM ${MAILBOXES} m WHERE m.company_id = $1 AND m.status = 'active'
+      ORDER BY (SELECT count(*) FROM ${SENDS} s WHERE s.company_id = m.company_id AND s.mailbox_id = m.id AND s.lane_day = $2), m.id`,
+    [companyId, day],
+  );
+  return rows.map((row) => row.id);
+}
+
+/** The mailbox an enrollment stays on. A slot without an assignment (a crash between the two writes) counts as one. */
+export async function assignedMailbox(db: ColdDb, companyId: string, enrollmentId: string): Promise<string | null> {
+  const rows = await db.query<{ mailbox_id: string | null }>(
+    `SELECT COALESCE((SELECT a.mailbox_id FROM ${ASSIGNMENTS} a WHERE a.company_id = $1 AND a.enrollment_id = $2),
+                     (SELECT s.mailbox_id FROM ${SENDS} s WHERE s.company_id = $1 AND s.enrollment_id = $2 ORDER BY s.reserved_at, s.mailbox_id LIMIT 1)) AS mailbox_id`,
+    [companyId, enrollmentId],
+  );
+  return rows[0]?.mailbox_id ?? null;
+}
+
+/** Fixes the enrollment to the mailbox of its first slot, once; it is never changed. Answers the mailbox that holds it. */
+export async function assignMailbox(db: ColdDb, companyId: string, enrollmentId: string): Promise<string | null> {
+  await db.execute(
+    `INSERT INTO ${ASSIGNMENTS} (company_id, enrollment_id, mailbox_id)
+     SELECT s.company_id, s.enrollment_id, s.mailbox_id FROM ${SENDS} s WHERE s.company_id = $1 AND s.enrollment_id = $2 ORDER BY s.reserved_at, s.mailbox_id LIMIT 1
+     ON CONFLICT DO NOTHING`,
+    [companyId, enrollmentId],
+  );
+  return assignedMailbox(db, companyId, enrollmentId);
+}
 
 /**
  * Claims one slot of a mailbox's lane day.
@@ -131,6 +179,9 @@ export type ColdReservation =
  * nothing, reads again, and now sees the winner in both the cap and the spacing check. A pause or a lower ceiling saved at the same
  * moment is waited for by FOR SHARE and checked again. The key only covers one day, so nothing is reserved in the first five minutes
  * of a day: that keeps the spacing across midnight. Slots are never deleted, or the first argument would not hold.
+ *
+ * The campaign cap works the same way. Two first steps on different mailboxes share no slot, so each first step also takes the next
+ * start number of its campaign and day, which is unique (migration 017): only one of them gets it and the other counts again.
  */
 export async function reserveColdSlot(db: ColdDb, request: ColdReservationRequest, now: () => Date = () => new Date()): Promise<ColdReservation> {
   for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt += 1) {
@@ -143,11 +194,16 @@ export async function reserveColdSlot(db: ColdDb, request: ColdReservationReques
     const { cap, ramp } = await coldCapToday(db, mailbox, day);
     const from = new Date(at.getTime() - COLD_SPACING_MS).toISOString();
     const until = new Date(at.getTime() + COLD_SPACING_MS).toISOString();
+    const first = request.stepKind === "first";
+    const campaignCap = first ? (request.campaignDailyCap ?? null) : null;
+    const due = JSON.stringify(first ? (request.followUpsDue ?? []).map((item) => ({ key: item.key, enrollment: item.enrollmentId })) : []);
     const state = (
-      await db.query<{ used: number | string; near: string | null }>(
+      await db.query<{ used: number | string; near: string | null; held: number | string; started: number | string }>(
         `SELECT (SELECT count(*) FROM ${SENDS} WHERE company_id = $1 AND mailbox_id = $2 AND lane_day = $3) AS used,
-                (SELECT max(reserved_at) FROM ${SENDS} WHERE company_id = $1 AND mailbox_id = $2 AND reserved_at > $4::timestamptz AND reserved_at < $5::timestamptz) AS near`,
-        [request.companyId, request.mailboxId, day, from, until],
+                (SELECT max(reserved_at) FROM ${SENDS} WHERE company_id = $1 AND mailbox_id = $2 AND reserved_at > $4::timestamptz AND reserved_at < $5::timestamptz) AS near,
+                ${heldSlots("$1", "$2", "$3", "$6")} AS held,
+                ${campaignStarts("$1", "$7", "$3")} AS started`,
+        [request.companyId, request.mailboxId, day, from, until, due, request.campaignId],
       )
     )[0]!;
     // Read after the use above: when a twin of this request made the day full or too close, its slot is found here.
@@ -162,19 +218,22 @@ export async function reserveColdSlot(db: ColdDb, request: ColdReservationReques
     if (at.getTime() < laneDayStart(day) + COLD_SPACING_MS) {
       return { kind: "wait", reason: "day_change", retryAt: new Date(laneDayStart(day) + COLD_SPACING_MS).toISOString() };
     }
-    if (Number(state.used) >= cap) return { kind: "wait", reason: "cap", retryAt: nextLaneOpening(day).toISOString() };
+    if (campaignCap !== null && Number(state.started) >= campaignCap) return { kind: "wait", reason: "campaign_cap", retryAt: nextLaneOpening(day).toISOString() };
+    if (Number(state.used) + Number(state.held) >= cap) return { kind: "wait", reason: "cap", retryAt: nextLaneOpening(day).toISOString() };
     if (state.near) return { kind: "wait", reason: "spacing", retryAt: new Date(Date.parse(state.near) + COLD_SPACING_MS).toISOString() };
 
     const inserted = await db.execute(
-      `INSERT INTO ${SENDS} (company_id, mailbox_id, lane_day, slot, send_key, enrollment_id, campaign_id, step_kind, reserved_at)
-       SELECT m.company_id, m.id, $3, (SELECT COALESCE(max(s.slot), 0) + 1 FROM ${SENDS} s WHERE s.mailbox_id = m.id AND s.lane_day = $3), $4, $5, $6, $7, $8::timestamptz
+      `INSERT INTO ${SENDS} (company_id, mailbox_id, lane_day, slot, send_key, enrollment_id, campaign_id, step_kind, reserved_at, campaign_start)
+       SELECT m.company_id, m.id, $3, (SELECT COALESCE(max(s.slot), 0) + 1 FROM ${SENDS} s WHERE s.mailbox_id = m.id AND s.lane_day = $3), $4, $5, $6, $7, $8::timestamptz,
+              CASE WHEN $7 = 'first' THEN ${campaignStarts("$1", "$6", "$3")} + 1 END
          FROM ${MAILBOXES} m
         WHERE m.company_id = $1 AND m.id = $2 AND m.status = 'active'
-          AND (SELECT COALESCE(max(s.slot), 0) FROM ${SENDS} s WHERE s.mailbox_id = m.id AND s.lane_day = $3) < LEAST(m.ceiling, $9::int)
+          AND (SELECT COALESCE(max(s.slot), 0) FROM ${SENDS} s WHERE s.mailbox_id = m.id AND s.lane_day = $3) + ${heldSlots("$1", "m.id", "$3", "$12")} < LEAST(m.ceiling, $9::int)
+          AND ($13::int IS NULL OR ${campaignStarts("$1", "$6", "$3")} < $13::int)
           AND NOT EXISTS (SELECT 1 FROM ${SENDS} s WHERE s.mailbox_id = m.id AND s.reserved_at > $10::timestamptz AND s.reserved_at < $11::timestamptz)
           FOR SHARE OF m
        ON CONFLICT DO NOTHING`,
-      [request.companyId, request.mailboxId, day, request.sendKey, request.enrollmentId, request.campaignId, request.stepKind, at.toISOString(), ramp, from, until],
+      [request.companyId, request.mailboxId, day, request.sendKey, request.enrollmentId, request.campaignId, request.stepKind, at.toISOString(), ramp, from, until, due, campaignCap],
     );
     if (inserted.rowCount === 1) {
       const row = (await db.query<{ slot: number; reserved_at: string }>(`SELECT slot, reserved_at FROM ${SENDS} WHERE company_id = $1 AND send_key = $2 AND lane_day = $3`, [request.companyId, request.sendKey, day]))[0]!;
