@@ -204,7 +204,7 @@ export interface MailSendRequested {
    */
   cold?: boolean;
   /**
-   * The cold lane's facts for this send (kit 0.57.0, PAR-22262), sent with `cold`. Optional: a request without them is
+   * The cold lane's facts for this send (kit 0.58.0, PAR-22262), sent with `cold`. Optional: a request without them is
    * still a cold request, and never a reason to send it any other way.
    */
   coldSend?: ColdSend;
