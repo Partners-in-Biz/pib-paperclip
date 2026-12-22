@@ -417,19 +417,19 @@ describe("TikTok", () => {
 
   const HOST = "media.example.com";
   const pullUrl = `https://${HOST}/c.mp4`;
-  function pullRoutes(opts: { init?: () => Response; head?: () => Response; status?: string } = {}) {
+  function pullRoutes(opts: { init?: () => Response; head?: (init: RequestInit) => Response; status?: string } = {}) {
     return mockFetch([
       ["POST https://open.tiktokapis.com/v2/post/publish/creator_info/query/", () => json({ data: { privacy_level_options: ["SELF_ONLY"], creator_username: "pib" }, error: { code: "ok" } })],
-      [`HEAD ${pullUrl}`, () => opts.head?.() ?? new Response(null, { status: 200 })],
+      [`HEAD ${pullUrl}`, (_url, init) => opts.head?.(init) ?? new Response(null, { status: 200 })],
       [`GET ${pullUrl}`, () => bytes(1_048_576, "video/mp4")],
       ["POST https://open.tiktokapis.com/v2/post/publish/video/init/", () => opts.init?.() ?? json({ data: { publish_id: "pub-1", upload_url: "https://upload.tiktokapis.com/u/1" }, error: { code: "ok" } })],
       ["PUT https://upload.tiktokapis.com/u/1", () => new Response(null, { status: 201 })],
       ["POST https://open.tiktokapis.com/v2/post/publish/status/fetch/", () => json({ data: { status: opts.status ?? "PUBLISH_COMPLETE" }, error: { code: "ok" } })],
     ]);
   }
-  const publishPull = (hosts: string[] | undefined) => {
+  const publishPull = (hosts: string[] | undefined, url = pullUrl) => {
     const base = env("tiktok");
-    return tiktokProvider.publish({ ...base, app: { ...base.app, verifiedMediaHosts: hosts } }, account("tiktok"), req({ text: "Clip", privacy: "private", media: [video(pullUrl)] }));
+    return tiktokProvider.publish({ ...base, app: { ...base.app, verifiedMediaHosts: hosts } }, account("tiktok"), req({ text: "Clip", privacy: "private", media: [video(url)] }));
   };
   const sourceOf = (calls: ReturnType<typeof mockFetch>["calls"]) => (jsonOf(calls.find((c) => c.url.endsWith("/video/init/"))!) as { source_info: Record<string, unknown> }).source_info;
 
@@ -457,6 +457,32 @@ describe("TikTok", () => {
     expect(sourceOf(calls)).toMatchObject({ source: "FILE_UPLOAD" });
   });
 
+  it("probes without following redirects, so a redirect is seen and not pulled", async () => {
+    let redirect: RequestInit["redirect"];
+    pullRoutes({ head: (init) => { redirect = init.redirect; return new Response(null, { status: 200 }); } });
+    await publishPull([HOST]);
+    expect(redirect).toBe("manual");
+  });
+
+  it("uploads the file when the verified host's URL names a port", async () => {
+    const url = `https://${HOST}:8443/c.mp4`;
+    const { calls } = mockFetch([
+      ["POST https://open.tiktokapis.com/v2/post/publish/creator_info/query/", () => json({ data: { privacy_level_options: ["SELF_ONLY"] }, error: { code: "ok" } })],
+      [`GET ${url}`, () => bytes(1_048_576, "video/mp4")],
+      ["POST https://open.tiktokapis.com/v2/post/publish/video/init/", () => json({ data: { publish_id: "pub-1", upload_url: "https://upload.tiktokapis.com/u/1" }, error: { code: "ok" } })],
+      ["PUT https://upload.tiktokapis.com/u/1", () => new Response(null, { status: 201 })],
+      ["POST https://open.tiktokapis.com/v2/post/publish/status/fetch/", () => json({ data: { status: "PUBLISH_COMPLETE" }, error: { code: "ok" } })],
+    ]);
+    expect(await publishPull([HOST], url)).toMatchObject({ ok: true });
+    expect(sourceOf(calls)).toMatchObject({ source: "FILE_UPLOAD" });
+  });
+
+  it("never probes or pulls a private address, even when it is listed", async () => {
+    const { calls } = pullRoutes();
+    expect(await publishPull(["127.0.0.1"], "https://127.0.0.1/c.mp4")).toMatchObject({ ok: false, error: "Video URL must point at a public host" });
+    expect(calls.filter((c) => c.method === "HEAD" || c.url.endsWith("/video/init/"))).toHaveLength(0);
+  });
+
   it("reports a download still running after the poll as processing, not failed", async () => {
     pullRoutes({ status: "PROCESSING_DOWNLOAD" });
     expect(await publishPull([HOST])).toMatchObject({ ok: true, externalId: "pub-1", detail: { state: "processing" } });
@@ -464,6 +490,7 @@ describe("TikTok", () => {
 
   it.each([
     ["a server error", () => new Response("boom", { status: 500 })],
+    ["a request timeout", () => new Response("timeout", { status: 408 })],
     ["a dropped connection", () => { throw new TypeError("fetch failed"); }],
     ["no publish id", () => json({ data: {}, error: { code: "ok" } })],
   ])("never retries a pull after %s at init", async (_label, init) => {

@@ -122,7 +122,7 @@ function platformSchema(platform: SocialPlatform): JsonSchema {
     properties.verifiedMediaHosts = {
       type: "array",
       title: "Verified media domains",
-      description: "Domains verified under URL properties in the TikTok app (the sandbox app has its own list), one per line, e.g. media.partnersinbiz.online. TikTok pulls videos on these itself; all others are uploaded. Exact host match. Empty: always upload.",
+      description: "Domains verified under URL properties in the TikTok app (the sandbox app has its own list), one per entry, e.g. media.partnersinbiz.online. TikTok pulls videos on these itself; all others are uploaded. Exact host match. Empty: always upload.",
       items: { type: "string" },
       default: [],
     };
