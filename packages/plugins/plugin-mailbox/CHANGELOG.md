@@ -1,5 +1,9 @@
 # Mailbox changelog
 
+## 0.23.1
+
+- A sent cold email now records its Message-ID and answers with the lane mailbox as `replyTo` (PAR-22270). A reply is linked to its send by In-Reply-To even from another address, and Campaigns can match it by the mailbox it arrived at. Live cold mail is still refused. No migration, no new capability: hot deploy. Rollback: reinstall 0.23.0.
+
 ## 0.23.0
 
 - Cold send path (PAR-22268). A request with `cold: true` is handled by `src/cold-send.ts` before any other sender is chosen. It goes out only from a lane mailbox, while the window is open in all of the lead's zones, under the mailbox's cap and the campaign's `dailyCap` (first steps only). First steps go to the active mailbox with the fewest sends that day; every later step stays on that mailbox. Follow-ups due that day are held back from first steps. When it cannot go yet the answer is `failed`, `permanent: false`, with `retryAt`, and nothing is reserved or stored. **Only the mock outbox of a dry-run company is a transport: a live cold email is still refused (`COLD_REFUSED`).** A dry-run cold request without `coldSend` is now refused too. The board's Retry is refused for cold mail. The lane is the company's own, so a cold request for a client is refused for good.

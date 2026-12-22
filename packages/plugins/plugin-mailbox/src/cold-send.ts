@@ -15,6 +15,7 @@ import { assignedMailbox, assignMailbox, getColdMailbox, laneDay, reserveColdSlo
 import { MailboxError } from "./domain.js";
 import { DRY_RUN_PROVIDER, dryRunOutbox, readDryRun } from "./dry-run.js";
 import { errorMessage, type Env } from "./gmail/env.js";
+import { messageIdFor } from "./gmail/mime.js";
 import type { SendRecordInput, SendRow } from "./gmail/types.js";
 import { COLD_REFUSED } from "./pick-sender.js";
 import { OWN_SENDER, requestSenderKey } from "./sender.js";
@@ -36,6 +37,7 @@ interface ColdTransport {
   provider: string;
   /** The id of a message already handed over under this key, or null. Asked before a second attempt. */
   find(key: string): Promise<string | null>;
+  /** A live transport must send the header `Message-ID: messageIdFor(request.key, mailbox.address)`: that is what is recorded, and what a reply's In-Reply-To is matched on. */
   send(mailbox: ColdMailboxRow, request: MailSendRequested): Promise<string>;
 }
 
@@ -56,7 +58,10 @@ function mockTransport(companyId: string): ColdTransport {
         subject: request.subject,
         html: request.html ?? null,
         text: request.text ?? null,
-        headers: request.attachments?.length ? { "X-Dry-Run-Attachments": request.attachments.map((a) => a.filename).join(", ").slice(0, 500) } : {},
+        headers: {
+          "Message-ID": messageIdFor(request.key, mailbox.address),
+          ...(request.attachments?.length ? { "X-Dry-Run-Attachments": request.attachments.map((a) => a.filename).join(", ").slice(0, 500) } : {}),
+        },
         tags: [{ name: "pib_dry_run", value: "1" }],
         idempotencyKey: idempotencyKey(request.key),
       });
@@ -187,11 +192,14 @@ export async function performColdSend(env: Env, companyId: string, request: Mail
   if (requestSenderKey(request) !== OWN_SENDER) return refuse(COLD_CLIENT_REFUSED);
 
   const sent = async (mailbox: ColdMailboxRow | null, messageId: string, skipped: NonNullable<SendResult["suppressed"]>): Promise<SendResult> => {
+    const address = mailbox?.address ?? before?.from_address ?? "";
     await env.store.markSendSentProvider(request.key, {
       provider: transport.provider,
       providerMessageId: messageId,
       accountId: mailbox?.account_id ?? before?.account_id ?? null,
-      fromAddress: mailbox?.address ?? before?.from_address ?? "",
+      fromAddress: address,
+      // An answer's In-Reply-To names this, so it is linked to this send even when it comes from another address.
+      rfcMessageId: address ? messageIdFor(request.key, address) : null,
       skipped,
     });
     return {
@@ -205,7 +213,8 @@ export async function performColdSend(env: Env, companyId: string, request: Mail
       context: request.context,
       provider: transport.provider,
       dryRun: true,
-      replyTo: null,
+      // The message carries no Reply-To, so an answer arrives at the lane mailbox it was sent from.
+      replyTo: address || null,
       ...(skipped.length ? { suppressed: skipped } : {}),
     };
   };

@@ -332,7 +332,7 @@ export interface GmailStore {
   sendByProviderMessage(companyId: string, provider: string, providerMessageId: string): Promise<SendRow | null>;
   /** Find a failed-unknown send by matching pib_send tag value. Searches recent failed sends with provider null or 'ses'. */
   findSendByPibSendTag(companyId: string, pibSendTag: string): Promise<SendRow | null>;
-  markSendSentProvider(key: string, fields: { provider: string; providerMessageId: string; accountId: string | null; fromAddress: string; skipped?: SkippedRecipient[] }): Promise<void>;
+  markSendSentProvider(key: string, fields: { provider: string; providerMessageId: string; accountId: string | null; fromAddress: string; rfcMessageId?: string | null; skipped?: SkippedRecipient[] }): Promise<void>;
   setSendDelivery(companyId: string, key: string, status: string, detail: Record<string, unknown>): Promise<void>;
   /** Merges notes into a send's `delivery` detail WITHOUT touching its `delivery_status` (which only the provider's events move). A key set to null is cleared. */
   patchSendDelivery(companyId: string, key: string, detail: Record<string, unknown>): Promise<void>;
@@ -1804,13 +1804,13 @@ export class SqlStore implements GmailStore {
     return null;
   }
 
-  async markSendSentProvider(key: string, fields: { provider: string; providerMessageId: string; accountId: string | null; fromAddress: string; skipped?: SkippedRecipient[] }): Promise<void> {
+  async markSendSentProvider(key: string, fields: { provider: string; providerMessageId: string; accountId: string | null; fromAddress: string; rfcMessageId?: string | null; skipped?: SkippedRecipient[] }): Promise<void> {
     await this.db.execute(
       `UPDATE ${this.t("send_requests")} SET status = 'sent', permanent = false, error = NULL, provider = $2, provider_message_id = $3, account_id = $4, from_address = $5,
-         skipped = $6::jsonb, sent_at = now(), updated_at = now(),
+         skipped = $6::jsonb, rfc_message_id = COALESCE($7, rfc_message_id), sent_at = now(), updated_at = now(),
          request = CASE WHEN context ->> 'kind' = '${PRIVATE_KIND_SQL}' THEN request - 'text' - 'html' - 'attachments' ELSE request END
         WHERE key = $1`,
-      [key, fields.provider, fields.providerMessageId, fields.accountId, fields.fromAddress, json(fields.skipped ?? [])],
+      [key, fields.provider, fields.providerMessageId, fields.accountId, fields.fromAddress, json(fields.skipped ?? []), fields.rfcMessageId ?? null],
     );
   }
 

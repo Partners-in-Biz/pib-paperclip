@@ -465,6 +465,96 @@ describe("campaign replies", () => {
   });
 });
 
+describe("replies to rotated lane mailboxes (PAR-22270)", () => {
+  const LANES = ["lane-a@partnersinbiz.online", "lane-b@partnersinbiz.online", "lane-c@partnersinbiz.online"] as const;
+  const LEADS = ["lead-one@partnersinbiz.online", "lead-two@partnersinbiz.online", "lead-three@partnersinbiz.online"] as const;
+  const IDS = ["e-one", "e-two", "e-three"] as const;
+
+  const laneSend = (enrollmentId: string, lane: string, to: string, at = "2026-09-20T08:00:00.000Z"): Row => ({
+    ...sentEvent(enrollmentId, 1, "a", to, at),
+    meta: { to, key: campaignMailKey(enrollmentId, 1), replyTo: lane, subject: "Hi there" },
+  });
+
+  /** Three leads, one per lane mailbox; the first is also in a second campaign that wrote later from the second mailbox. */
+  function laneStore() {
+    const store = seed();
+    store.crm_contacts!.push(...LEADS.map((email, i) => contact(`lead-${i}`, `Lead ${i}`, [email])));
+    store.campaign_enrollments = [
+      ...IDS.map((id, i) => enrollment(id, "camp-mail", `lead-${i}`)),
+      enrollment("e-one-other", "camp-other", "lead-0"),
+    ];
+    store.campaign_step_events = [
+      ...IDS.map((id, i) => laneSend(id, LANES[i]!, LEADS[i]!)),
+      { ...laneSend("e-one-other", LANES[1], LEADS[0], "2026-09-22T08:00:00.000Z"), campaign_id: "camp-other" },
+    ];
+    return store;
+  }
+
+  const answer = (from: string, lane: string, extra: Record<string, unknown> = {}) =>
+    mail({ accountAddress: lane, to: [{ email: lane }], from: { email: from }, subject: "Re: Hi there", ...extra });
+  const stopped = (store: Store) => store.campaign_enrollments!.filter((row) => row.status === "stopped").map((row) => row.id);
+
+  async function received(payload: Record<string, unknown>) {
+    stubJev({ choice: "interested", confidence: 0.9 });
+    const booted = await boot({ store: laneStore() });
+    await receive(booted.harness, payload);
+    return booted.store;
+  }
+
+  it.each([0, 1, 2])("a reply to lane mailbox %i stops the enrollment that wrote from it", async (i) => {
+    expect(stopped(await received(answer(LEADS[i]!, LANES[i]!)))).toEqual([IDS[i]]);
+  });
+
+  it("one lead in two campaigns: the mailbox the reply arrived at decides, not the newest send", async () => {
+    expect(stopped(await received(answer(LEADS[0], LANES[0])))).toEqual(["e-one"]);
+    expect(stopped(await received(answer(LEADS[0], LANES[1])))).toEqual(["e-one-other"]);
+  });
+
+  it("a changed subject still matches", async () => {
+    expect(stopped(await received(answer(LEADS[2], LANES[2], { subject: "Something else entirely" })))).toEqual(["e-three"]);
+  });
+
+  it("a reply from another address with In-Reply-To stops the enrollment the Mailbox linked it to", async () => {
+    const store = await received(answer("colleague@partnersinbiz.online", LANES[1], {
+      inReplyTo: "<pib.0123@partnersinbiz.online>",
+      replyTo: { plugin: "partnersinbiz.campaigns", kind: "campaign_step", id: "e-two" },
+    }));
+    expect(stopped(store)).toEqual(["e-two"]);
+  });
+
+  it("an unrelated mail matches nothing", async () => {
+    const store = await received(answer("stranger@partnersinbiz.online", LANES[0], { subject: "Invoice question" }));
+    expect(stopped(store)).toEqual([]);
+    expect(store.inbox![0]!.result).toEqual({ matched: false });
+  });
+
+  it("a cold send keeps the lane mailbox the Mailbox named, never the campaign's Reply-To, and a reply to it stops the enrollment", async () => {
+    stubJev({ choice: "interested", confidence: 0.9 });
+    const store = laneStore();
+    store.campaign_step_events = [];
+    store.campaign_enrollments = [enrollment("e-one", "camp-mail", "lead-0", { sending_key: campaignMailKey("e-one", 1) })];
+    const key = campaignMailKey("e-one", 1);
+    store.outbox = [{ key, company_id: CO, status: "pending", attempts: 1, result: null, payload: { key, cold: true, to: [{ email: LEADS[0] }], replyTo: { email: "peet@partnersinbiz.online" }, subject: "Hi there" } }];
+    const { harness } = await boot({ store });
+    await harness.emit(`${MAILBOX}.mail.send.result` as `plugin.${string}`, { key, status: "sent", messageId: "dry-run:1", threadId: null, replyTo: LANES[0], context: { plugin: "partnersinbiz.campaigns", kind: "campaign_step", id: "e-one" } }, { companyId: CO });
+    expect(store.campaign_step_events.find((row) => row.event_type === "sent")).toMatchObject({ meta: { replyTo: LANES[0] } });
+    await receive(harness, answer(LEADS[0], LANES[0], { receivedAt: new Date().toISOString() }));
+    expect(stopped(store)).toEqual(["e-one"]);
+  });
+
+  it("a cold send with no mailbox named records no reply address, not the campaign's Reply-To", async () => {
+    const store = laneStore();
+    store.campaign_step_events = [];
+    store.campaign_enrollments = [enrollment("e-one", "camp-mail", "lead-0", { sending_key: campaignMailKey("e-one", 1) })];
+    const key = campaignMailKey("e-one", 1);
+    store.outbox = [{ key, company_id: CO, status: "pending", attempts: 1, result: null, payload: { key, cold: true, to: [{ email: LEADS[0] }], replyTo: { email: "peet@partnersinbiz.online" }, subject: "Hi there" } }];
+    const { harness } = await boot({ store });
+    await harness.emit(`${MAILBOX}.mail.send.result` as `plugin.${string}`, { key, status: "sent", messageId: "dry-run:1", threadId: null, replyTo: null, context: { plugin: "partnersinbiz.campaigns", kind: "campaign_step", id: "e-one" } }, { companyId: CO });
+    const event = store.campaign_step_events.find((row) => row.event_type === "sent")!;
+    expect((event.meta as Record<string, unknown>).replyTo).toBeFalsy();
+  });
+});
+
 describe("A/B suggestion tools", () => {
   function abStore(aReplies: number, bReplies: number) {
     const store = seed();
