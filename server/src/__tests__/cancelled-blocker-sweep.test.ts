@@ -5,12 +5,13 @@ import { and, eq } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import {
   activityLog, agents, agentWakeupRequests, authUsers, companies, companyMemberships, createDb,
-  heartbeatRuns, issueRelations, issues,
+  heartbeatRuns, issueRelations, issues, issueTreeHolds,
 } from "@paperclipai/db";
 import { errorHandler } from "../middleware/index.js";
 import { agentRoutes } from "../routes/agents.js";
 import {
-  CANCELLED_BLOCKER_SWEEP_REFUSED_RETRY_MS, CANCELLED_BLOCKERS_NOTICE_ACTION, cancelledBlockerSweep,
+  CANCELLED_BLOCKER_SWEEP_REFUSED_RETRY_MS, CANCELLED_BLOCKER_SWEEP_RETRY_MS, CANCELLED_BLOCKERS_NOTICE_ACTION,
+  cancelledBlockerSweep, cancelledBlockersWakeKey,
 } from "../services/cancelled-blocker-sweep.js";
 import { systemCausingActor } from "../services/heartbeat/causing-actor.js";
 import { heartbeatService } from "../services/heartbeat.js";
@@ -182,5 +183,54 @@ if (process.env.CI && !support.supported) throw new Error("embedded Postgres req
     expect(sent()).toBe(1);
     await refusing.sweep(new Date(Date.now() + CANCELLED_BLOCKER_SWEEP_REFUSED_RETRY_MS + 60_000));
     expect(sent()).toBe(2);
+  }, 60_000);
+
+  it("asks the real queue once a day while a pause hold refuses the wake", async () => {
+    const t = await seed(["cancelled"]);
+    const [hold] = await db.insert(issueTreeHolds)
+      .values({ companyId: t.companyId, rootIssueId: t.taskId, mode: "pause", status: "active" }).returning();
+    const wakeup = vi.spyOn(heartbeat, "wakeup");
+    const attempts = () => wakeup.mock.calls.filter(([agentId]) => agentId === t.agentId).length;
+    try {
+      await sweep();
+      await sweep();
+      expect(attempts()).toBe(1);
+      expect(await t.runs()).toEqual([]);
+      expect(await t.wakes()).toEqual([expect.objectContaining({
+        status: "skipped", reason: "issue_tree_hold_active", coalescedCount: 0,
+        idempotencyKey: cancelledBlockersWakeKey(t.taskId, t.blockerIds),
+      })]);
+      // A released hold does not wake the task early; the daily retry does.
+      await db.update(issueTreeHolds).set({ status: "released", releasedAt: new Date() }).where(eq(issueTreeHolds.id, hold!.id));
+      await sweep();
+      expect(attempts()).toBe(1);
+      await sweep(new Date(Date.now() + CANCELLED_BLOCKER_SWEEP_REFUSED_RETRY_MS + 60_000));
+      expect(attempts()).toBe(2);
+      expect(await t.runs()).toEqual([expect.objectContaining({ status: "succeeded" })]);
+    } finally {
+      wakeup.mockRestore();
+    }
+  }, 60_000);
+
+  it("looks again soon at a task whose blocker was cancelled during a run", async () => {
+    const t = await seed(["cancelled"]);
+    const [run] = await db.insert(heartbeatRuns).values({
+      companyId: t.companyId, agentId: t.agentId, status: "running", contextSnapshot: { issueId: t.taskId },
+    }).returning();
+    await db.update(issues).set({ executionRunId: run!.id }).where(eq(issues.id, t.taskId));
+    const wakeup = vi.fn(async (_agentId: string) => null);
+    const busy = cancelledBlockerSweep(db, { wakeup: wakeup as never });
+    const now = new Date();
+    const calls = () => wakeup.mock.calls.filter(([agentId]) => agentId === t.agentId);
+    await busy.sweep(now);
+    expect(calls()).toEqual([]);
+    expect(await busy.nextDueAt(now)).toBe(now.getTime() + CANCELLED_BLOCKER_SWEEP_RETRY_MS);
+    // A finished run that still holds the task's execution lock counts as busy too.
+    await db.update(heartbeatRuns).set({ status: "succeeded", finishedAt: now }).where(eq(heartbeatRuns.id, run!.id));
+    await busy.sweep(now);
+    expect(calls()).toEqual([]);
+    await db.update(issues).set({ executionRunId: null }).where(eq(issues.id, t.taskId));
+    await sweep();
+    expect((await t.runs()).filter((row) => row.id !== run!.id)).toEqual([expect.objectContaining({ status: "succeeded" })]);
   }, 60_000);
 });

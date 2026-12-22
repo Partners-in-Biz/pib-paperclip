@@ -14,7 +14,7 @@ export const CANCELLED_BLOCKER_SWEEP_MIN_AGE_MS = 30 * 60 * 1000;
 export const CANCELLED_BLOCKER_SWEEP_MAX_PER_TICK = 50;
 /** How soon an overdue task the sweep had to leave alone (busy, paused agent) is looked at again. */
 export const CANCELLED_BLOCKER_SWEEP_RETRY_MS = 5 * 60 * 1000;
-/** How soon a wake the queue refused (run cap, pause hold) is tried again. */
+/** How soon a wake the queue refused (run cap, pause hold) is tried again, also when the hold ends sooner. */
 export const CANCELLED_BLOCKER_SWEEP_REFUSED_RETRY_MS = 24 * 60 * 60 * 1000;
 export const CANCELLED_BLOCKERS_NOTICE_ACTION = "issue.cancelled_blockers_notified";
 const WAKEABLE_AGENT_STATUSES = new Set(["idle", "active", "running"]);
@@ -53,6 +53,7 @@ export function cancelledBlockerSweep(db: Db, heartbeat: IssueAssignmentWakeupDe
         companyId: issues.companyId,
         identifier: issues.identifier,
         assigneeAgentId: issues.assigneeAgentId,
+        executionRunId: issues.executionRunId,
         heldSince,
       })
       .from(issues)
@@ -64,7 +65,6 @@ export function cancelledBlockerSweep(db: Db, heartbeat: IssueAssignmentWakeupDe
           isNull(issues.hiddenAt),
           isNull(issues.assigneeUserId),
           isNotNull(issues.assigneeAgentId),
-          isNull(issues.executionRunId),
           hasBlocker(sql`b.status = 'cancelled'`),
           sql`not ${hasBlocker(sql`b.status not in ('done', 'cancelled')`)}`,
         ),
@@ -148,6 +148,7 @@ export function cancelledBlockerSweep(db: Db, heartbeat: IssueAssignmentWakeupDe
         const agent = agentRows.find((a) => a.id === row.assigneeAgentId && a.companyId === row.companyId);
         if (
           !agent ||
+          row.executionRunId ||
           !WAKEABLE_AGENT_STATUSES.has(agent.status) ||
           !isAgentInvokable({ agent, agents: agentRows.filter((a) => a.companyId === row.companyId) }) ||
           (await hasActiveRun(row.companyId, row.id))
@@ -162,6 +163,8 @@ export function cancelledBlockerSweep(db: Db, heartbeat: IssueAssignmentWakeupDe
           triggerDetail: "system",
           reason: CANCELLED_BLOCKERS_WAKE_REASON,
           idempotencyKey: row.wakeKey,
+          // A coalesced refusal is stored under the queue's own key, which hides it from listPending.
+          allowRunCoalescing: false,
           requestedByActorType: "system",
           requestedByActorId: CANCELLED_BLOCKERS_WAKE_ACTOR_ID,
           payload: { issueId: row.id, cancelledBlockerIssueIds: row.blockerIssueIds },
