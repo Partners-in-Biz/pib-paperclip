@@ -422,6 +422,26 @@ describe.skipIf(!available)("cold launch approval (postgres)", () => {
     await notLaunched(s, /asked for while the cold sending lane was closed/);
   });
 
+  it("a lane that can be read for the enrolment check and not for the preflight right after it refuses the launch", async () => {
+    lane.open = true;
+    const s = await setup();
+    await s.leadsApproved();
+    await s.ask();
+    await s.harness.ctx.issues.update((await s.camp()).approvalIssueId!, { status: "done", assigneeUserId: "user-owner", assigneeAgentId: null } as never, CO);
+    const { state } = s.harness.ctx;
+    const get = state.get.bind(state);
+    let reads = 0;
+    const flaky = vi.spyOn(state, "get").mockImplementation(async (key) => {
+      if (key.stateKey === "cold-lane" && ++reads === 2) throw new Error("state down");
+      return get(key);
+    });
+    await expect(s.harness.performAction("campaigns.launch", { campaignId: s.campaignId }, s.board)).rejects.toThrow(/It cannot launch yet: .*cold sending lane is closed \(no_cold_lane\)/);
+    flaky.mockRestore();
+    expect(reads).toBe(2);
+    expect(await s.enrolled()).toEqual([]);
+    expect((await s.camp()).status).toBe("draft");
+  });
+
   it.each(["off", "warn"])("the gate on %s refuses the launch with the lane open", async (value) => {
     lane.open = true;
     const s = await setup();

@@ -18,8 +18,17 @@ export type ColdEnrolmentRefusal = "no_cold_lane" | "cold_gate_not_enforce";
 
 const laneState = (companyId: string) => ({ scopeKind: "company" as const, scopeId: companyId, namespace: "campaigns-senders", stateKey: "cold-lane" });
 
+/** One announcement of a company at a time: it is a read and then a write, and an older `open` must not land over a newer `closed`. */
+const announcements = new Map<string, Promise<unknown>>();
+
 /** Keeps the Mailbox's last word on the lane, the newest `checkedAt` winning (events can arrive late). False: not kept. */
-export async function rememberColdLane(ctx: PluginContext, companyId: string, payload: unknown): Promise<boolean> {
+export function rememberColdLane(ctx: PluginContext, companyId: string, payload: unknown): Promise<boolean> {
+  const kept = (announcements.get(companyId) ?? Promise.resolve()).then(() => keepNewest(ctx, companyId, payload));
+  announcements.set(companyId, kept.catch(() => undefined));
+  return kept;
+}
+
+async function keepNewest(ctx: PluginContext, companyId: string, payload: unknown): Promise<boolean> {
   const state = readColdLaneState(payload);
   if (!state) return false;
   let before: ColdLaneState | null;

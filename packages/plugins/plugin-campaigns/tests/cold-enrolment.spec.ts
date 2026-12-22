@@ -73,6 +73,21 @@ describe("the lane state Campaigns keeps (S5-14)", () => {
     await expect(rememberColdLane(ctx, CO, laneState())).rejects.toThrow("state down");
     expect(await rememberColdLane(ctx, CO, laneState({ open: false }))).toBe(true);
   });
+
+  it("two announcements handled together: an older open never lands over a newer closed", async () => {
+    const { harness } = await boot({ store: store() });
+    const { ctx } = harness;
+    const set = ctx.state.set.bind(ctx.state);
+    // The write of the open one is slow, so without a queue it lands last.
+    vi.spyOn(ctx.state, "set").mockImplementation(async (key, value) => {
+      if ((value as { open?: boolean }).open) await new Promise((resolve) => setTimeout(resolve, 20));
+      return set(key, value);
+    });
+    const older = rememberColdLane(ctx, CO, laneState({ checkedAt: new Date(Date.now() - 5000).toISOString() }));
+    const newer = rememberColdLane(ctx, CO, laneState({ open: false }));
+    expect(await Promise.all([older, newer])).toEqual([true, true]);
+    expect((await readColdLane(ctx, CO))!.open).toBe(false);
+  });
 });
 
 describe("cold enrolment refused (B1)", () => {
