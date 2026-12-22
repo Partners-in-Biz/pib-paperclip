@@ -6,7 +6,7 @@
 import { useState, type CSSProperties, type ReactNode } from "react";
 import { tokens, tone } from "@partnersinbiz/pib-plugin-ui";
 import type { SocialPlatform } from "../platforms.js";
-import { chipStyle, Muted, PlatformBadge, platformLabel, Row, SmallButton } from "./parts.js";
+import { chipStyle, Muted, PlatformBadge, platformLabel, Row, SmallButton, usePicture } from "./parts.js";
 import { atHandle, foldText, previewModel, textParts, type PreviewModel, type PreviewSource } from "./preview-model.js";
 import type { Account } from "./types.js";
 
@@ -28,7 +28,8 @@ const frame: CSSProperties = { background: "#fff", color: INK, borderRadius: 12,
 
 function Face({ account, size = 40, square = false }: { account: PreviewAccount; size?: number; square?: boolean }) {
   const radius = square ? 6 : 999;
-  if (account.avatarUrl) return <img src={account.avatarUrl} alt="" width={size} height={size} referrerPolicy="origin" style={{ borderRadius: radius, objectFit: "cover", flexShrink: 0 }} />;
+  const { src, onError } = usePicture(account.avatarUrl);
+  if (src) return <img src={src} alt="" width={size} height={size} onError={onError} referrerPolicy="origin" style={{ borderRadius: radius, objectFit: "cover", flexShrink: 0 }} />;
   return (
     <span aria-hidden="true" style={{ width: size, height: size, borderRadius: radius, display: "grid", placeItems: "center", background: "#dfe3e8", color: "#4b5563", fontWeight: 700, fontSize: Math.round(size * 0.42), flexShrink: 0 }}>
       {account.name.replace(/^@/, "").slice(0, 1).toUpperCase() || "?"}

@@ -1444,12 +1444,43 @@ function applyRunLifecycleToCompanyLiveRuns(
   return present;
 }
 
+/**
+ * Task summaries feed the sidebar's recent tasks and a task's blocker links.
+ * Every task and run event used to refetch them, so one open tab asked for them
+ * about twice a second while agents worked. The first event refreshes at once;
+ * later ones share one refresh per window, so a change shows within the window.
+ */
+const ISSUE_SUMMARIES_REFRESH_WINDOW_MS = 5_000;
+const issueSummaryRefreshes = new WeakMap<
+  object,
+  Map<string, { lastRequestedAt: number; timer: ReturnType<typeof setTimeout> | null }>
+>();
+
+function refreshIssueSummaries(queryClient: QueryClient, companyId: string) {
+  let refreshes = issueSummaryRefreshes.get(queryClient);
+  if (!refreshes) {
+    refreshes = new Map();
+    issueSummaryRefreshes.set(queryClient, refreshes);
+  }
+  const state = refreshes.get(companyId) ?? { lastRequestedAt: 0, timer: null };
+  refreshes.set(companyId, state);
+  if (state.timer !== null) return;
+  const refresh = () => {
+    state.timer = null;
+    state.lastRequestedAt = Date.now();
+    void queryClient.invalidateQueries({ queryKey: queryKeys.issues.summaries(companyId) });
+  };
+  const wait = state.lastRequestedAt + ISSUE_SUMMARIES_REFRESH_WINDOW_MS - Date.now();
+  if (wait <= 0) refresh();
+  else state.timer = setTimeout(refresh, wait);
+}
+
 function invalidateHeartbeatQueries(
   queryClient: ReturnType<typeof useQueryClient>,
   companyId: string,
   payload: Record<string, unknown>,
 ) {
-  queryClient.invalidateQueries({ queryKey: queryKeys.issues.summaries(companyId) });
+  refreshIssueSummaries(queryClient, companyId);
   // Note: liveRuns(companyId) is intentionally NOT invalidated here — it is
   // event-sourced via applyRunLifecycleToCompanyLiveRuns in the caller.
   queryClient.invalidateQueries({ queryKey: queryKeys.heartbeats(companyId) });
@@ -1624,8 +1655,9 @@ function invalidateActivityQueries(
     }
     queryClient.invalidateQueries({
       queryKey: queryKeys.issues.list(companyId),
-      predicate: excludingQueryKeys(queryKeys.issues.mentionPool(companyId)),
+      predicate: excludingQueryKeys(queryKeys.issues.mentionPool(companyId), queryKeys.issues.summaries(companyId)),
     });
+    refreshIssueSummaries(queryClient, companyId);
     refreshMentionPoolForActivity(
       queryClient,
       companyId,

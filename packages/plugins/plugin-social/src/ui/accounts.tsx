@@ -156,7 +156,7 @@ export function PickerModal({ pickerId, run, onClose, onDone }: {
             {data.options.map((option) => (
               <label key={option.key} style={{ display: "flex", gap: 10, alignItems: "center", padding: "8px 10px", borderRadius: 10, border: `1px solid ${tokens.border}`, cursor: "pointer" }}>
                 <input type="checkbox" checked={selected.has(option.key)} onChange={() => toggle(option.key)} />
-                <Avatar url={option.avatarUrl} label={option.displayName} />
+                <Avatar url={option.avatarUrl} platform={option.platform} />
                 <span style={{ display: "grid", gap: 2, minWidth: 0 }}>
                   <strong style={{ fontSize: 13 }}>{option.displayName}</strong>
                   <Muted>
@@ -512,7 +512,7 @@ export function AccountsTab({ snapshot, companyId, run }: {
               <Card key={account.id} style={{ gap: 8, borderLeft: `3px solid ${tone(toneOf(ACCOUNT_TONE, account.status)).solid}` }}>
                 <Row style={{ justifyContent: "space-between", alignItems: "flex-start" }}>
                   <Row style={{ minWidth: 0, flex: "1 1 240px", flexWrap: "nowrap" }}>
-                    {account.avatarUrl ? <Avatar url={account.avatarUrl} label={account.displayName} /> : <PlatformBadge platform={account.platform} size={30} />}
+                    <Avatar url={account.avatarUrl} platform={account.platform} size={30} />
                     <div style={{ display: "grid", gap: 2, minWidth: 0 }}>
                       <strong style={{ fontSize: 13 }}>{account.displayName}</strong>
                       <Muted>

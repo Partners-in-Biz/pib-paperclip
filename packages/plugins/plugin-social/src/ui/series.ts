@@ -263,23 +263,6 @@ export function upcoming(posts: Post[], now: Date, limit = 5): Post[] {
     .slice(0, limit);
 }
 
-/** Short platform monogram for a badge: "f", "in", "X", "IG"… */
-export const PLATFORM_MONOGRAM: Record<string, string> = {
-  facebook: "f",
-  instagram: "IG",
-  linkedin: "in",
-  x: "X",
-  tiktok: "TT",
-  pinterest: "P",
-  reddit: "R",
-  bluesky: "BS",
-  threads: "@",
-  youtube: "YT",
-  mastodon: "M",
-  dribbble: "Dr",
-};
-
-
 /** Short words for the first missing step, shown after "Not scheduled:". */
 const STEP_WORDS: Record<ReadinessStep, string> = {
   destination: "add a destination",

@@ -1,8 +1,14 @@
 # Social changelog
 
-## 0.30.1
+## 0.30.3
 
 - Src-only, skill text only (PAR-22281): `pib-social-publish` says what proves a post is scheduled or published: the plugin status plus the link.
+
+## 0.30.2
+
+- An account picture that is missing or no longer loads shows the platform's logo instead of a broken image: on Accounts, in the connect picker, in the composer's account chips and in the TikTok step. Facebook, Instagram and TikTok sign their picture links and let them expire. The feed preview falls back to the account's initial, as it does for an account without a picture.
+- Platform badges show the real logos (inline shapes, Simple Icons, CC0) instead of letters.
+- No migration. Rollback: deploy 0.30.0.
 
 ## 0.30.0
 

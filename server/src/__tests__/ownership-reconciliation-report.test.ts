@@ -467,6 +467,29 @@ describe("report-only ownership reconciliation", () => {
     expect(later.violations.filter(row => row.reason === "user_comment_without_wake")).toEqual([]);
   });
 
+  it("finds the task's runs by either name a run can have for it", async () => {
+    const task = async (title: string) => (await db.insert(issues).values({ companyId, title, status: "todo", assigneeAgentId: agentId }).returning())[0]!.id;
+    const run = (values: Partial<typeof heartbeatRuns.$inferInsert>) => db.insert(heartbeatRuns).values({ companyId, agentId,
+      status: "succeeded", invocationSource: "manual", startedAt: minutesAgo(5), createdAt: minutesAgo(5), finishedAt: minutesAgo(4), ...values });
+    const comment = async (issueId: string) => (await db.insert(issueComments).values({ companyId, issueId, authorUserId: "user-1",
+      body: "hello", createdAt: minutesAgo(2) }).returning())[0]!.id;
+    const byContext = await task("run named in its context");
+    const byNative = await task("run named in its native column");
+    const never = await task("no run yet");
+    const readLater = await task("read by a later native run");
+    const readNow = await task("a live run by context, an old native one");
+    await run({ contextSnapshot: { issueId: byContext } });
+    await run({ nativeIssueId: byNative, contextSnapshot: {} });
+    await run({ contextSnapshot: { issueId: readLater } });
+    await run({ nativeIssueId: readLater, contextSnapshot: {}, startedAt: minutesAgo(1), createdAt: minutesAgo(1) });
+    await run({ nativeIssueId: readNow, contextSnapshot: {} });
+    await run({ contextSnapshot: { issueId: readNow }, status: "queued", startedAt: null, finishedAt: null });
+    const owed = [await comment(byContext), await comment(byNative)];
+    for (const id of [never, readLater, readNow]) await comment(id);
+    const report = await runOwnershipReconciliationPass(db, { state: createOwnershipReportState(), record: false });
+    expect(report.violations.filter(row => row.reason === "user_comment_without_wake").map(row => row.recordId).sort()).toEqual(owed.sort());
+  });
+
   it("keeps a backstop deadline for a lifted pause still inside its grace window", async () => {
     const updatedAt = minutesAgo(1);
     await db.insert(agentWakeupRequests).values({ companyId, agentId, source: "automation", status: "deferred_issue_execution",
