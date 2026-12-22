@@ -1,5 +1,11 @@
 # Campaigns changelog
 
+## 0.57.0
+
+- A cold email step the Mailbox cannot send yet (`retryAt`) is due again at that time, and every check runs again then (S5-06, PAR-22265). Waiting never counts as a failed attempt. The key is written before the request, and the `redeliver-mail` job recovers a step that a crash left between two writes.
+- A cold step never becomes a "send by hand" issue: a permanent failure, attempts used up, no email address or issue delivery stops the enrollment, with the reason on a `failed` step event. Cold means a campaign built from an ICP, or a contact tagged `outbound:*`. An email step to a contact who has left the CRM stops too, because its tags can no longer be read. Other steps work as before.
+- Cold requests carry `coldSend`: time zones, when the checks ran, the pool's daily cap, and the company's cold follow-ups due today. Live cold mail is still refused by the Mailbox. No migration, no new capability. Rollback: deploy 0.55.0.
+
 ## 0.55.0
 
 - The company owner writes the UK legitimate-interest assessment on the campaign page of an ICP draft (S5-13, PAR-22267). Preflight already required it for UK contacts, but nothing could save it. New action `campaigns.set-li-assessment`: an agent and any other person are refused; saving approves the text (at most 1500 characters) and writes one activity entry; a change cancels an open approval. No default wording. No migration, no new capability; a normal plugin reload. Rollback: deploy 0.54.1 (saved text stays in the column).

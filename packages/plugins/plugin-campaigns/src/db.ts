@@ -899,6 +899,106 @@ export async function dueEnrollments(ctx: PluginContext): Promise<EnrollmentDraf
   return rows.map(mapEnrollment);
 }
 
+// ---------------------------------------------------------------------------
+// Cold steps (S5-06, PAR-22265). Each write is one guarded statement: a result can arrive while the request is still being
+// queued, so a cold step is never saved from an enrollment that was read earlier.
+// ---------------------------------------------------------------------------
+
+/** Marks a due cold step as being sent, before it is requested. False when it moved on meanwhile (stopped, sent, claimed): request nothing. */
+export async function claimColdStep(ctx: PluginContext, enrollment: Pick<EnrollmentDraft, "id" | "stepPosition">, key: string): Promise<boolean> {
+  const res = await ctx.db.execute(
+    `UPDATE ${table(ctx, "campaign_enrollments")} SET sending_key = $2, updated_at = now()
+      WHERE id = $1 AND status = 'running' AND step_position = $3 AND sending_key IS NULL AND open_issue_id IS NULL`,
+    [enrollment.id, key, enrollment.stepPosition],
+  );
+  return (res.rowCount ?? 0) > 0;
+}
+
+/** The Mailbox cannot send it yet: due again at `retryAt`. An enrollment that stopped meanwhile stays stopped. False when it is not waiting on this key. */
+export async function deferColdStep(ctx: PluginContext, enrollmentId: string, key: string, retryAt: string): Promise<boolean> {
+  const res = await ctx.db.execute(
+    `UPDATE ${table(ctx, "campaign_enrollments")}
+        SET sending_key = NULL, next_due_at = CASE WHEN status = 'running' THEN $3::timestamptz ELSE next_due_at END, updated_at = now()
+      WHERE id = $1 AND sending_key = $2`,
+    [enrollmentId, key, retryAt],
+  );
+  return (res.rowCount ?? 0) > 0;
+}
+
+/** Stops a running enrollment on this step and clears its request. False when it had already moved on. */
+export async function stopColdEnrollment(ctx: PluginContext, enrollment: Pick<EnrollmentDraft, "id" | "stepPosition">): Promise<boolean> {
+  const res = await ctx.db.execute(
+    `UPDATE ${table(ctx, "campaign_enrollments")} SET status = 'stopped', next_due_at = NULL, sending_key = NULL, updated_at = now()
+      WHERE id = $1 AND status = 'running' AND step_position = $2`,
+    [enrollment.id, enrollment.stepPosition],
+  );
+  return (res.rowCount ?? 0) > 0;
+}
+
+/** Removes a send request that was not sent, so the next attempt is a fresh one with its own checks and attempts. */
+export async function dropUnsentRequest(ctx: PluginContext, key: string): Promise<void> {
+  await ctx.db.execute(`DELETE FROM ${table(ctx, "outbox")} WHERE key = $1 AND status <> 'done'`, [key]);
+}
+
+/**
+ * The sweep: an email step marked as being sent for 10 minutes with no request behind it (a crash between the two
+ * writes) is due again. Only email keys: an SMS or WhatsApp step keeps its key in the same column and never has an
+ * outbox row, so clearing it could send the message twice.
+ */
+export async function releaseStrandedSteps(ctx: PluginContext): Promise<number> {
+  const res = await ctx.db.execute(
+    `UPDATE ${table(ctx, "campaign_enrollments")} SET sending_key = NULL, updated_at = now()
+      WHERE sending_key LIKE 'campaigns:step:%' AND updated_at < now() - interval '10 minutes'
+        AND NOT EXISTS (SELECT 1 FROM ${table(ctx, "outbox")} o WHERE o.key = sending_key)`,
+  );
+  return res.rowCount ?? 0;
+}
+
+/** Cold sends answered `sent` 10 minutes ago whose enrollment never moved on (a crash between the two writes). */
+export async function unappliedColdKeys(ctx: PluginContext): Promise<string[]> {
+  const rows = await ctx.db.query<{ key: string }>(
+    `SELECT o.key
+       FROM ${table(ctx, "campaign_enrollments")} e
+       JOIN ${table(ctx, "outbox")} o ON o.key = e.sending_key
+      WHERE o.status = 'done' AND o.payload->>'cold' = 'true' AND o.settled_at < now() - interval '10 minutes'
+      ORDER BY o.settled_at, o.key
+      LIMIT 200`,
+  );
+  return rows.map((row) => row.key);
+}
+
+/** Whether this enrollment was ever sent a step: its next one is then a follow-up. */
+export async function hasSentStep(ctx: PluginContext, enrollmentId: string): Promise<boolean> {
+  const rows = await ctx.db.query<{ id: string }>(`SELECT id FROM ${table(ctx, "campaign_step_events")} WHERE enrollment_id = $1 AND event_type = 'sent' LIMIT 1`, [enrollmentId]);
+  return rows.length > 0;
+}
+
+/** The company's cold follow-ups due before `before`, in flight or not, oldest first. Throws when the read fails: a first step then waits. */
+export async function coldFollowUpsDue(ctx: PluginContext, companyId: string, before: string): Promise<Array<{ enrollmentId: string; stepPosition: number }>> {
+  const rows = await ctx.db.query<{ id: string; step_position: number | string }>(
+    `SELECT e.id, e.step_position
+       FROM ${table(ctx, "campaign_enrollments")} e
+       JOIN ${table(ctx, "campaigns")} c ON c.id = e.campaign_id
+       LEFT JOIN ${table(ctx, "crm_contacts")} p ON p.id = e.contact_id AND p.company_id = e.company_id
+      WHERE e.company_id = $1 AND e.status = 'running' AND e.open_issue_id IS NULL AND e.next_due_at < $2::timestamptz AND c.status = 'active'
+        AND (trim(COALESCE(c.icp_id, '')) <> '' OR EXISTS (SELECT 1 FROM unnest(p.tags) AS t(tag) WHERE lower(trim(t.tag)) LIKE 'outbound:%'))
+        AND EXISTS (SELECT 1 FROM ${table(ctx, "campaign_steps")} s WHERE s.campaign_id = e.campaign_id AND s.position = e.step_position AND s.channel = 'email')
+        AND EXISTS (SELECT 1 FROM ${table(ctx, "campaign_step_events")} v WHERE v.enrollment_id = e.id AND v.event_type = 'sent')
+      ORDER BY e.next_due_at, e.id
+      LIMIT 1000`,
+    [companyId, before],
+  );
+  return rows.map((row) => ({ enrollmentId: row.id, stepPosition: Number(row.step_position) }));
+}
+
+/** The CRM country of a contact, as a code where the CRM holds a known name for it. Throws when the read fails. */
+export async function contactCountry(ctx: PluginContext, companyId: string, contactId: string): Promise<string | null> {
+  const rows = await ctx.db.query<{ country: string | null }>(`SELECT country FROM ${table(ctx, "crm_contacts")} WHERE company_id = $1 AND deleted = false AND id = $2`, [companyId, contactId]);
+  const country = (rows[0]?.country ?? "").trim().toUpperCase();
+  if (!country) return null;
+  return Object.keys(COUNTRY_ALIASES).find((code) => COUNTRY_ALIASES[code]!.includes(country)) ?? country;
+}
+
 export async function enrollmentByIssue(ctx: PluginContext, issueId: string): Promise<EnrollmentDraft | null> {
   const rows = await ctx.db.query<EnrollmentRow>(
     `SELECT ${ENROLLMENT_COLUMNS}
@@ -1629,16 +1729,17 @@ export async function abEvents(
 }
 
 /** Running enrollments whose step email the outbox gave up on. */
-export async function enrollmentsWithFailedSend(ctx: PluginContext): Promise<Array<EnrollmentDraft & { lastError: string | null }>> {
-  const rows = await ctx.db.query<EnrollmentRow & { last_error: string | null }>(
+export async function enrollmentsWithFailedSend(ctx: PluginContext): Promise<Array<EnrollmentDraft & { lastError: string | null; cold: boolean }>> {
+  const rows = await ctx.db.query<EnrollmentRow & { last_error: string | null; cold?: string | null }>(
     `SELECT e.id, e.company_id, e.campaign_id, e.contact_id, e.status, e.step_position, e.variant, e.next_due_at, e.open_issue_id,
-            e.sending_key, e.mail_thread_id, e.mail_last_message_id, e.created_at, o.last_error
+            e.sending_key, e.mail_thread_id, e.mail_last_message_id, e.created_at, o.last_error,
+            o.payload->>'cold' AS cold
        FROM ${table(ctx, "campaign_enrollments")} e
        JOIN ${table(ctx, "outbox")} o ON o.key = e.sending_key
       WHERE e.status = 'running' AND o.status = 'failed'
       LIMIT 200`,
   );
-  return rows.map((row) => ({ ...mapEnrollment(row), lastError: row.last_error ?? null }));
+  return rows.map((row) => ({ ...mapEnrollment(row), lastError: row.last_error ?? null, cold: row.cold === "true" }));
 }
 
 export async function markDecisionActed(ctx: PluginContext, decisionId: string): Promise<void> {

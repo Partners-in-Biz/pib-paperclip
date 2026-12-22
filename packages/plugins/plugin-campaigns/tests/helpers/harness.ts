@@ -55,6 +55,8 @@ export const AUTO_PAUSE_ROUTES: Route[] = [
 /** The approval and step-issue sweeps read `public.issues`; tests keep those rows in `store.issues`. */
 export const SWEEP_ROUTES: Route[] = [
   ...AUTO_PAUSE_ROUTES,
+  // The cold follow-ups due today (S5-06): the SQL runs for real in cold-reschedule.pg.spec.ts.
+  [/SELECT e\.id, e\.step_position\s+FROM/, () => []],
   // The sends to one address (a reply is matched to one of them): the SQL runs for real in delivery.pg.spec.ts.
   [/lower\(meta ->> 'to'\) = \$2/, (p, s) =>
     (s.campaign_step_events ?? [])

@@ -34,3 +34,13 @@ export function coldEnrolmentMessage(refusal: ColdEnrolmentRefusal, who: string)
     ? `no_cold_lane: ${who} cannot be enrolled. Cold outreach (a campaign built from an ICP, or a contact tagged outbound:*) needs a cold sending lane, and there is none yet (Stage 5). Nobody was enrolled and nothing was sent.`
     : `cold_gate_not_enforce: ${who} cannot be enrolled. Cold outreach needs the company's email gate on enforce. Nobody was enrolled and nothing was sent.`;
 }
+
+/**
+ * The end of the lane day `at` falls in. The lane day is the calendar day in Africa/Johannesburg (the Mailbox counts its
+ * slots by it), which has no daylight saving: always UTC+2.
+ */
+export function laneDayEnd(at: Date): Date {
+  const day = 86_400_000;
+  const offset = 2 * 3_600_000;
+  return new Date((Math.floor((at.getTime() + offset) / day) + 1) * day - offset);
+}
