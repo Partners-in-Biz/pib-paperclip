@@ -403,12 +403,13 @@ export const metaProvider: AdsProvider = {
             ...(request.imageHash ? { image_hash: request.imageHash } : {}),
           },
         };
-    const adCreative = { name: request.name, object_story_spec: { page_id: request.pageId, ...storySpec } };
     const created = await post<{ id?: string }>(
       env,
       token,
       `/${actId(account.externalId)}/adcreatives`,
-      { creative: JSON.stringify(adCreative) },
+      // Meta: `name` and `object_story_spec` are top-level fields of /adcreatives, not wrapped in `creative` (that is /ads).
+      // https://developers.facebook.com/docs/marketing-api/reference/ad-creative/
+      { name: request.name, object_story_spec: JSON.stringify({ page_id: request.pageId, ...storySpec }) },
       "Meta create ad creative",
     );
     if (!created.id) throw new ProviderError("Meta did not return the new creative's id.");
