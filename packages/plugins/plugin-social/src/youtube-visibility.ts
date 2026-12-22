@@ -50,10 +50,14 @@ export async function recheckYoutubeVisibility(ctx: PluginContext, ensureCompany
   for (const row of rows) byAccount.set(`${row.company_id} ${row.account_id}`, [...(byAccount.get(`${row.company_id} ${row.account_id}`) ?? []), row]);
   for (const group of byAccount.values()) {
     const { company_id: companyId, account_id: accountId } = group[0]!;
-    if (!(await socialOn(ctx, companyId))) continue;
-    await ensureCompany(companyId).catch(() => undefined);
-    const config = await loadSocialConfig(ctx, companyId);
-    if (!config.saved) continue;
+    const on = await socialOn(ctx, companyId);
+    if (on) await ensureCompany(companyId).catch(() => undefined);
+    const config = on ? await loadSocialConfig(ctx, companyId) : null;
+    if (!config?.saved) {
+      // Stamp them too: never-checked rows sort first, so unstamped ones would fill the batch on every run.
+      for (const dest of group) await saveDestinationVisibility(ctx, dest.id, { privacyCheckedAt: now.toISOString() });
+      continue;
+    }
     for (let i = 0; i < group.length; i += 50) {
       const list = group.slice(i, i + 50);
       let reads = new Map<string, VideoPrivacy>();
@@ -115,6 +119,8 @@ export async function setYoutubeVisibility(ctx: PluginContext, viewer: Viewer, p
   await saveDestinationVisibility(ctx, dest.id, {
     ...checkFields({ privacy: change.actual, error: change.readError }),
     ...(changed ? { privacy: wanted } : {}),
+    // Google took the change but it could not be read back: the old visibility is no longer known.
+    ...(!change.actual && !change.error ? { privacy: wanted, actualPrivacy: null } : {}),
   });
   ctx.logger.info("Social YouTube visibility change", { companyId: viewer.companyId, postId: post.id, destinationId: dest.id, wanted, actual: change.actual ?? null, agentId: viewer.agentId ?? null, userId: viewer.userId ?? null });
   return {

@@ -44,7 +44,7 @@ import { AgentBox } from "./agent.js";
 import { MediaViewer } from "./media-viewer.js";
 import { Thumb, uploadToR2 } from "./composer.js";
 import { Banner, Card, chipStyle, ExternalLink, fmtDate, ignore, Muted, PlatformBadge, platformLabel, Row, scopeName, scopeParams, SmallButton } from "./parts.js";
-import { ACCOUNT_TONE, countDelta, destinationSegments, liftTrend, platformIndex, postSegments, publishedSeries, recentActivity, toneOf, upcoming } from "./series.js";
+import { ACCOUNT_TONE, countDelta, destinationSegments, liftTrend, platformIndex, postSegments, problemSummary, publishedSeries, recentActivity, toneOf, upcoming } from "./series.js";
 import type { InboxItem, Post, RunAction, Snapshot } from "./types.js";
 
 export type TabLink = (tab: string) => LinkProps;
@@ -75,7 +75,7 @@ export function OverviewTab({ snapshot, posts, run, onOpenPicker, onOpenPost, ta
   const needsAttention = snapshot.accounts.filter((a) => a.status === "needs_reconnect" || a.status === "expiring");
   const broken = snapshot.accounts.filter((a) => a.status === "needs_reconnect").length;
   const connected = snapshot.accounts.filter((a) => a.connected).length;
-  const failed = (byStatus.failed ?? 0) + (byStatus.partially_published ?? 0);
+  const problems = useMemo(() => problemSummary(posts), [posts]);
   const review = byStatus.review ?? 0;
   const scheduled = byStatus.scheduled ?? 0;
   const lastLift = lift.values.length ? lift.values[lift.values.length - 1]! : null;
@@ -109,7 +109,7 @@ export function OverviewTab({ snapshot, posts, run, onOpenPicker, onOpenPost, ta
         />
         <KpiCard label="Scheduled" value={scheduled} icon={CalendarCheck} hint={next[0]?.scheduledAt ? `Next ${relativeTime(next[0].scheduledAt, now)}` : "Nothing queued"} link={link("calendar")} />
         <KpiCard label="In review" value={review} icon={Eye} tone={review ? "warn" : undefined} hint={review ? "Waiting for approval" : "Nothing waiting"} link={link("posts")} />
-        <KpiCard label="Failed" value={failed} icon={CircleX} tone={failed ? "bad" : undefined} hint={failed ? "Open the post to retry" : "No failures"} link={link("posts")} />
+        <KpiCard label="Problems" value={problems.count} icon={CircleX} tone={problems.count ? "bad" : undefined} hint={problems.hint} link={link("posts")} />
         <KpiCard
           label="Accounts"
           value={`${connected} / ${snapshot.accounts.length}`}
@@ -187,7 +187,7 @@ export function OverviewTab({ snapshot, posts, run, onOpenPicker, onOpenPost, ta
               at: a.at,
               tone: a.kind === "failed" ? "bad" : "ok",
               icon: a.kind === "failed" ? CircleX : CircleCheck,
-              title: `${a.kind === "failed" ? "Failed on" : "Published to"} ${platformLabel(a.platform)} · ${a.accountName}`,
+              title: `${a.hidden ? "Private on" : a.kind === "failed" ? "Failed on" : "Published to"} ${platformLabel(a.platform)} · ${a.accountName}`,
               detail: a.error ?? snippet(a.body),
             }))}
           />

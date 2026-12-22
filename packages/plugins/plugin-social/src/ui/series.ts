@@ -224,6 +224,8 @@ export interface Activity {
   postId: string;
   body: string;
   error: string | null;
+  /** Published, but private on the platform. */
+  hidden?: boolean;
 }
 
 /** Recent publish results (and upcoming scheduled posts), newest first. */
@@ -231,12 +233,26 @@ export function recentActivity(posts: Post[], now: Date, limit = 8): Activity[] 
   const out: Activity[] = [];
   for (const post of posts) {
     for (const d of post.destinations) {
-      if (d.problem) out.push({ id: d.id, at: d.publishedAt ?? now.toISOString(), kind: "failed", platform: d.platform, accountName: d.accountName, postId: post.id, body: post.body, error: d.problem });
+      if (d.problem) out.push({ id: d.id, at: d.publishedAt ?? now.toISOString(), kind: "failed", platform: d.platform, accountName: d.accountName, postId: post.id, body: post.body, error: d.problem, hidden: true });
       else if (d.status === "published" && d.publishedAt) out.push({ id: d.id, at: d.publishedAt, kind: "published", platform: d.platform, accountName: d.accountName, postId: post.id, body: post.body, error: null });
       else if (d.status === "failed") out.push({ id: d.id, at: post.updatedAt ?? post.createdAt ?? now.toISOString(), kind: "failed", platform: d.platform, accountName: d.accountName, postId: post.id, body: post.body, error: d.lastError });
     }
   }
   return out.filter((a) => Date.parse(a.at) <= now.getTime() + 60_000).sort((a, b) => b.at.localeCompare(a.at)).slice(0, limit);
+}
+
+/** Failed somewhere, or published but private on the platform. Overview, the Posts tab and the header count the same posts. */
+export function hasProblem(post: Pick<Post, "status" | "problem">): boolean {
+  return post.status === "failed" || post.status === "partially_published" || Boolean(post.problem);
+}
+
+/** The Overview "Problems" card. A private video is already on the channel, so it is never "retry". */
+export function problemSummary(posts: Array<Pick<Post, "status" | "problem">>): { count: number; hint: string } {
+  const count = posts.filter(hasProblem).length;
+  const failed = posts.filter((p) => p.status === "failed" || p.status === "partially_published").length;
+  const hidden = count - failed;
+  const hint = !count ? "No problems" : !hidden ? "Open the post to retry" : !failed ? "Private on YouTube; do not re-post" : `Retry failed only; ${hidden} private on YouTube`;
+  return { count, hint };
 }
 
 /** Posts scheduled from now on, soonest first. */

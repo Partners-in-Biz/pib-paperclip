@@ -4,6 +4,7 @@ import { PROVIDERS } from "../src/oauth/registry.js";
 import type { ProviderAccount, ProviderEnv, PublishRequest } from "../src/oauth/types.js";
 import { getPostDetail } from "../src/service.js";
 import { PRIVATE_PROBLEM, UNCHECKED_NOTE } from "../src/visibility-state.js";
+import { hasProblem, problemSummary } from "../src/ui/series.js";
 import { recheckYoutubeVisibility, setYoutubeVisibility } from "../src/youtube-visibility.js";
 import { account, approvalWorld, PERSON, SOCIAL_AGENT } from "./world.js";
 import { bytes, fakeCtx, fastNetwork, json, jsonOf, mockFetch } from "./helpers.js";
@@ -14,7 +15,7 @@ vi.mock("../src/tokens.js", async (original) => ({
 }));
 vi.mock("../src/accounts.js", async (original) => ({ ...(await original<object>()), envFor: vi.fn(async () => ({})) }));
 vi.mock("../src/config.js", async (original) => ({ ...(await original<object>()), loadSocialConfig: vi.fn(async () => ({ companyId: "co", saved: true })) }));
-vi.mock("../src/modules.js", async (original) => ({ ...(await original<object>()), socialOn: vi.fn(async () => true) }));
+vi.mock("../src/modules.js", async (original) => ({ ...(await original<object>()), socialOn: vi.fn(async (_ctx: unknown, companyId: string) => companyId !== "off") }));
 
 const youtube = PROVIDERS.youtube!;
 const env = {} as ProviderEnv;
@@ -108,6 +109,31 @@ describe("recheck of published videos", () => {
   });
 });
 
+describe("recheck batch", () => {
+  it("videos of a switched-off company do not hold the batch for good", async () => {
+    const rows = [...Array.from({ length: 200 }, (_, i) => ({ ...publishedRow({}, `off${i}`), company_id: "off" })), publishedRow({}, "due")];
+    const stamped = new Set<string>();
+    const ctx = fakeCtx({ logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() } }, {
+      // As the query does: never-checked first, at most 200.
+      queryResult: (sql) => (sql.includes("privacyCheckedAt") ? rows.filter((r) => !stamped.has(r.id)).slice(0, 200) : sql.includes(".accounts WHERE") ? [account("a1", { platform: "youtube" })] : []),
+      executeResult: (_sql, params) => { stamped.add(String(params[0])); return 1; },
+    });
+    mockFetch([[`GET ${API}`, statusOf({ privacyStatus: "public" })]]);
+    expect((await recheckYoutubeVisibility(ctx, async () => undefined)).checked).toBe(0);
+    expect((await recheckYoutubeVisibility(ctx, async () => undefined)).checked).toBe(1);
+  });
+});
+
+describe("Overview problem count", () => {
+  const posts: Array<{ status: "published" | "failed"; problem: string | null }> = [{ status: "published", problem: PRIVATE_PROBLEM }, { status: "published", problem: null }, { status: "failed", problem: null }];
+
+  it("counts what the Problems tab counts, and never says to retry a private video", () => {
+    expect(problemSummary(posts).count).toBe(posts.filter(hasProblem).length);
+    expect(problemSummary(posts)).toEqual({ count: 2, hint: "Retry failed only; 1 private on YouTube" });
+    expect(problemSummary(posts.slice(0, 1))).toEqual({ count: 1, hint: "Private on YouTube; do not re-post" });
+  });
+});
+
 describe("set-youtube-visibility", () => {
   const world = (extra: Parameters<typeof approvalWorld>[0] = {}) =>
     approvalWorld({ accounts: [{ id: "a1", platform: "youtube", client_kind: "company", client_ref: "c1" }], destinations: [publishedRow({ privacy: "public", actualPrivacy: "private" })], ...extra });
@@ -136,6 +162,23 @@ describe("set-youtube-visibility", () => {
     const out = await setYoutubeVisibility(world().ctx, PERSON, { postId: "p1", visibility: "public" });
     expect(out).toMatchObject({ changed: false, actual: "private" });
     expect(out.error).toContain("forbiddenPrivacySetting");
+  });
+
+  it("a change that cannot be read back shows as not checked, not as the old visibility", async () => {
+    let reads = 0;
+    mockFetch([
+      [`GET ${API}`, () => (reads++ ? json({ error: { message: "backend error" } }, 500) : statusOf(current)())],
+      [`PUT ${API}`, () => json({ id: "vid" })],
+    ]);
+    const w = world();
+    const saved: unknown[] = [];
+    const execute = w.ctx.db.execute.bind(w.ctx.db);
+    w.ctx.db.execute = async (sql: string, params?: unknown[]) => {
+      if (sql.includes("result = result ||")) saved.push(JSON.parse(String(params![1])));
+      return execute(sql, params);
+    };
+    await setYoutubeVisibility(w.ctx, PERSON, { postId: "p1", visibility: "public" });
+    expect(saved[0]).toMatchObject({ privacy: "public", actualPrivacy: null, privacyError: expect.stringContaining("500") });
   });
 
   it("takes one post id, and needs the Reviewer's pass before an agent widens who can see it", async () => {

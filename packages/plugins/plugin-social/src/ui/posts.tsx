@@ -7,7 +7,7 @@ import { MediaViewer } from "./media-viewer.js";
 import { canPostByHand, HandPost } from "./hand-post.js";
 import { Banner, Card, chipStyle, destinationLabel, DestinationStatus, ExternalLink, fmtDate, ignore, Muted, PlatformBadge, platformLabel, PostStatus, Row, scopeParams, SmallButton, timeLabel, toLocalInput } from "./parts.js";
 import { NOT_SCHEDULED } from "../readiness.js";
-import { calendarState, DEST_TONE, POST_TONE, toneOf } from "./series.js";
+import { hasProblem, calendarState, DEST_TONE, POST_TONE, toneOf } from "./series.js";
 import { AccountPicker, AskForChanges, Switch, useStoredChoice } from "./post-tools.js";
 import { PostPreview, previewAccounts } from "./preview.js";
 import { PostTarget } from "./target.js";
@@ -24,8 +24,6 @@ const FILTERS = [
   { id: "by_hand", label: "Post by hand" },
   { id: "problems", label: "Problems" },
 ];
-
-const hasProblem = (post: Post): boolean => post.status === "failed" || post.status === "partially_published" || Boolean(post.problem);
 
 /** The publish time came and a person still has to post it on a manual account. */
 const waitsForHand = (post: Post): boolean => post.destinations.some((d) => d.status === "awaiting_manual");
