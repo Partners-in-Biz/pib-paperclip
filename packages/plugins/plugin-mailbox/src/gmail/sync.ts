@@ -55,6 +55,7 @@ import { withGmail } from "./tokens.js";
 import { opensReplyTask, senderContactLookup, triageMessage, type TriageRunContext } from "./triage.js";
 import type { AccountRow, AttachmentMeta, BounceInfo, ClientMapRow, CrmClientRow, MessageRow, NewGmailMessage } from "./types.js";
 import { suppressFromInbound } from "../suppression.js";
+import { pauseForHardBounces } from "../cold-lane-manage.js";
 import { replyOrigin, unansweredMessage } from "../done-checks.js";
 import { isFreeMailDomain } from "../free-mail.js";
 import { ensureDefaultDelegations } from "../delegations.js";
@@ -366,6 +367,13 @@ async function syncLocked(env: Env, loaded: LoadedConfig, account: AccountRow, r
       } catch (error) {
         env.ctx.logger.info("Suppression from inbound mail failed", { messageId: row.id, error: errorMessage(error) });
       }
+    }
+  }
+  if (account.cold_lane) {
+    try {
+      await pauseForHardBounces(env, account);
+    } catch (error) {
+      env.ctx.logger.info("Lane mailbox bounce check failed; the next sync checks again", { accountId: account.id, error: errorMessage(error) });
     }
   }
 

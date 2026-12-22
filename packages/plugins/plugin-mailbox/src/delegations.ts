@@ -88,6 +88,7 @@ export function defaultMailboxes(accounts: AccountRow[]): AccountRow[] {
       account.status !== "disconnected" &&
       account.status !== "manual" &&
       !account.client_ref &&
+      !account.cold_lane &&
       (account.auto_tasks_mode ?? "company_default") === "company_default",
   );
 }

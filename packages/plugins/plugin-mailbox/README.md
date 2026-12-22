@@ -633,3 +633,13 @@ Deploy: **stop-first** (additive migration `016_cold_lane.sql`). No code uses th
 - `cold_assignments`: the one mailbox of an enrollment (key: company and enrollment).
 - `cold_sends`: one row per reserved slot, unique on mailbox, lane day and slot. The lane day is the calendar day in Africa/Johannesburg. Send-request retention does not touch these rows.
 - Rollback: reinstall 0.19.1; the tables stay unused.
+
+## 0.21.0: cold lane mailboxes and send slots
+
+Deploy: **stop-first** (new capability `activity.log.write`). No migration. Nothing sends cold email yet.
+
+- A signed-in person adds, pauses, resumes, removes a lane mailbox or sets its ceiling (1 to 25). Agents and run tokens are refused. Every change is in the activity log.
+- `src/cold-lane.ts` reserves slots. The cap follows days with a send: 5 days at 10, 5 at 15, 5 at 20, then 25. 14 days without a send start it again. Sends on one mailbox are at least 5 minutes apart. No slot is given in the first 5 minutes of a lane day (00:00 to 00:05 in Johannesburg), which keeps the spacing across midnight.
+- Three hard bounces in 7 days pause the mailbox. After a person resumes it, only newer bounces count.
+- A lane mailbox is never the default account or an ordinary sender. Once it has sent cold mail it stays out of ordinary mail, even after removal.
+- Rollback: reinstall 0.20.1. Pause or disconnect lane accounts first: 0.20.1 treats them as ordinary accounts.

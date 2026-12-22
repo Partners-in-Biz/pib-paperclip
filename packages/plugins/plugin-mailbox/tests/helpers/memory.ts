@@ -195,7 +195,7 @@ export class MemoryStore implements GmailStore {
   }
   async defaultAccount(companyId: string) {
     const list = [...this.accounts.values()]
-      .filter((a) => a.company_id === companyId && a.token_sealed && !a.client_ref && (a.status === "connected" || a.status === "needs_reconnect"))
+      .filter((a) => a.company_id === companyId && a.token_sealed && !a.client_ref && !a.cold_lane && (a.status === "connected" || a.status === "needs_reconnect"))
       .sort((a, b) => Number(b.is_default) - Number(a.is_default) || Number(b.status === "connected") - Number(a.status === "connected"));
     return list[0] ? { ...list[0] } : null;
   }
@@ -214,6 +214,7 @@ export class MemoryStore implements GmailStore {
     row.last_error = error;
     return true;
   }
+  async linkColdMailbox() {}
   async setDefaultAccount(companyId: string, id: string) {
     for (const row of this.accounts.values()) if (row.company_id === companyId) row.is_default = row.id === id;
   }
@@ -295,6 +296,9 @@ export class MemoryStore implements GmailStore {
         row.read_at = labels.includes("UNREAD") ? null : row.read_at ?? nowIso();
       }
     }
+  }
+  async bouncesSince(companyId: string, accountId: string, sinceIso: string) {
+    return [...this.messages.values()].filter((m) => m.company_id === companyId && m.account_id === accountId && m.direction === "inbound" && m.bounce && (m.received_at ?? m.created_at) >= sinceIso).map((m) => ({ ...m }));
   }
   async untriaged(accountId: string, limit: number) {
     return [...this.messages.values()].filter((m) => m.account_id === accountId && m.direction === "inbound" && !m.triaged_at && m.gmail_message_id).slice(0, limit).map((m) => ({ ...m }));

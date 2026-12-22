@@ -34,6 +34,8 @@ describe.skipIf(!available)("migration 015: per-account OAuth client (real Postg
     const migration = readFileSync(new URL(MIGRATION, migrationsDir), "utf8");
     for (const statement of splitSqlStatements(migration)) validateMigrationStatement(statement, NAMESPACE);
     await pg.client.query(migration);
+    // The store of today also reads the tables of the migrations after 015.
+    for (const file of readdirSync(migrationsDir).filter((f) => f.endsWith(".sql") && f > MIGRATION).sort()) await pg.client.query(readFileSync(new URL(file, migrationsDir), "utf8"));
   }, 180_000);
 
   afterAll(async () => {

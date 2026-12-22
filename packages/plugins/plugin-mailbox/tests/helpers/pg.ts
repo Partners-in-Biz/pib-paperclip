@@ -46,6 +46,8 @@ export interface PgDb {
 export interface PgHarness {
   db: PgDb;
   client: PgClient;
+  /** The same database over its own connection, for requests that really run at the same time. */
+  connect: () => Promise<PgDb>;
   /** Empties every table of the plugin's schema. */
   reset: () => Promise<void>;
   stop: () => Promise<void>;
@@ -69,7 +71,8 @@ export async function startPg(options: { migrations?: string[] } = {}): Promise<
     for (const statement of splitSqlStatements(sql)) validateMigrationStatement(statement, NAMESPACE);
     await client.query(sql);
   }
-  const db: PgDb = {
+  const extra: PgClient[] = [];
+  const over = (client: PgClient): PgDb => ({
     namespace: NAMESPACE,
     async query<T>(sql: string, params: unknown[] = []) {
       validateRuntimeQuery(sql, NAMESPACE);
@@ -84,15 +87,23 @@ export async function startPg(options: { migrations?: string[] } = {}): Promise<
       const bound = bindLikeHost(sql, params);
       return { rowCount: (await client.query(bound.sql, bound.values)).rowCount ?? 0 };
     },
-  };
+  });
   return {
-    db,
+    db: over(client),
     client,
+    async connect() {
+      const next = pg.getPgClient();
+      await next.connect();
+      await next.query("SET TIME ZONE 'UTC'");
+      extra.push(next);
+      return over(next);
+    },
     async reset() {
       const tables = (await client.query(`SELECT tablename FROM pg_tables WHERE schemaname = '${NAMESPACE}'`)).rows as Array<{ tablename: string }>;
       if (tables.length > 0) await client.query(`TRUNCATE ${tables.map((row) => `${NAMESPACE}.${row.tablename}`).join(", ")} CASCADE`);
     },
     async stop() {
+      for (const each of extra) await each.end();
       await client.end();
       await pg.stop();
       rmSync(dir, { recursive: true, force: true });

@@ -30,7 +30,8 @@ describe.skipIf(!available)("migration 016: cold lane tables (real Postgres)", (
 
   beforeAll(async () => {
     pg = await startPg({ migrations: before });
-    await account("acc-old");
+    // Raw SQL, as the code before 016 wrote it: the store of today also reads the lane tables.
+    await sql(`INSERT INTO ${NAMESPACE}.accounts (id, company_id, provider, address) VALUES ('acc-old', $1, 'gmail', 'acc-old@ours.co')`, [CO]);
     const migration = readFileSync(new URL(MIGRATION, migrationsDir), "utf8");
     for (const statement of splitSqlStatements(migration)) {
       validateMigrationStatement(statement, NAMESPACE);

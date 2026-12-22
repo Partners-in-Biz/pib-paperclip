@@ -1,5 +1,9 @@
 # Mailbox changelog
 
+## 0.21.0
+
+- Cold sending lane, mailboxes and slots (PAR-22264). New person-only actions `mailbox.cold-lane-add`, `-pause`, `-resume`, `-remove` and `-ceiling`, each written to the activity log, and the read `mailbox.cold-lane`. `reserveColdSlot` gives a send slot: 10 a day for the first 5 sending days, then 15, 20 and 25, never above the mailbox's ceiling; the ramp starts again after 14 days without a send; sends on one mailbox are at least 5 minutes apart. Three hard bounces in 7 days pause the mailbox. **Nothing calls `reserveColdSlot` yet and nothing here sends: live cold email stays refused.** A lane mailbox is never the default account, a normal campaign's sender, a draft sender or a delegated mailbox. New capability `activity.log.write`: **stop-first** release. No migration. Rollback: reinstall 0.20.1; pause or disconnect lane accounts first, because 0.20.1 treats them as ordinary accounts.
+
 ## 0.20.0
 
 - Cold sending lane, schema only (PAR-22263): migration `016_cold_lane.sql` adds `cold_mailboxes`, `cold_assignments` and `cold_sends`. No code reads or writes them yet, so nothing changes in behaviour and live cold email stays refused. **Stop-first** release (new migration). `lane_day` is text, `YYYY-MM-DD`, the calendar day in Africa/Johannesburg. The database refuses a slot or ceiling above 25, a second lane mailbox for the same address or account, one send key taking two slots on one day, and an assignment or send that points to another company's mailbox. Removing a Gmail account clears `account_id` and keeps the lane rows. Rollback: reinstall 0.19.1; the tables stay unused.
