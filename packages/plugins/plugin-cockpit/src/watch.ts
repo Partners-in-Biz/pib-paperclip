@@ -200,12 +200,22 @@ function reblockedAfterSweepSql(param: string): string {
 }
 
 /**
+ * SQL test: the assignee already has a run queued or running on this issue, so
+ * it is only waiting for a run slot, not stuck. An Unblock issue would become an
+ * open blocker, and the host claims runs with open blockers last (PAR-22552).
+ */
+const WAITING_RUN_SQL = `EXISTS (SELECT 1 FROM public.heartbeat_runs wr
+          WHERE wr.company_id = i.company_id AND wr.issue_id = i.id AND wr.agent_id = i.assignee_agent_id
+            AND wr.status IN ('queued', 'running'))`;
+
+/**
  * Ladder candidates: blocked issues with no open blocker and nobody else named
  * to act. That is no unblock descriptor at all, or a descriptor whose owner is
  * the assignee itself (the host refuses any other owner from an agent, so a
  * self-owned block is the normal shape of "I cannot do this": PAR-8362). They
  * qualify once blocked for `WATCH.ladderBlockedHours`, or at once when the
- * assignee re-blocked after a sweep. Oldest first.
+ * assignee re-blocked after a sweep. None while the assignee's run on it is
+ * queued or running. Oldest first.
  */
 async function readBlockedForLadder(ctx: PluginContext, companyId: string, now: Date, queryLimit: number): Promise<{ total: number; items: BlockedIssue[] }> {
   const rows = await ctx.db.query<Raw>(
@@ -217,6 +227,7 @@ async function readBlockedForLadder(ctx: PluginContext, companyId: string, now: 
         AND (jsonb_typeof(i.unblock_descriptor) IS DISTINCT FROM 'object'
              OR (i.assignee_agent_id IS NOT NULL AND i.unblock_descriptor -> 'owner' ->> 'agentId' = i.assignee_agent_id::text))
         AND (coalesce(i.blocked_transition_at, i.updated_at) < $2::timestamptz OR ${reblockedAfterSweepSql("$3")})
+        AND NOT ${WAITING_RUN_SQL}
         AND NOT EXISTS (SELECT 1 FROM public.issue_relations r JOIN public.issues b ON b.id = r.issue_id
                          WHERE r.company_id = i.company_id AND r.related_issue_id = i.id AND r.type = 'blocks' AND b.status NOT IN ('done', 'cancelled'))
         AND NOT EXISTS (SELECT 1 FROM ${NAMESPACE}.asks a WHERE a.company_id = i.company_id::text AND a.issue_id = i.id::text AND a.status = 'open')
@@ -516,7 +527,8 @@ export async function readLadderIssues(ctx: PluginContext, companyId: string, no
               (SELECT count(*) FROM public.issue_relations r2 JOIN public.issues b2 ON b2.id = r2.issue_id
                 WHERE r2.company_id = i.company_id AND r2.related_issue_id = i.id AND r2.type = 'blocks' AND b2.status IN ('done', 'cancelled'))::text AS closed_blockers
          FROM public.issues i
-        WHERE i.company_id = $1 AND i.id IN (${idParams})`,
+        WHERE i.company_id = $1 AND i.id IN (${idParams})
+          AND NOT (i.status = 'blocked' AND ${WAITING_RUN_SQL})`,
       [companyId, ...idArray, ago(now, WATCH.reblockLookbackHours)],
     );
   }

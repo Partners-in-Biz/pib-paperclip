@@ -1,5 +1,9 @@
 # Cockpit changelog
 
+## 0.49.4
+
+- The ladder no longer raises an Unblock issue, or the next level, for a blocked issue while its assignee has a run queued or running on it (PAR-22552). The new issue became an open blocker, so the host claimed the waiting run last. No migration, no new capability. Rollback: deploy 0.49.3.
+
 ## 0.49.3
 
 - A call limited to a person's own companies now names that person when the run is someone else's, with the way out (take the task over, or change access in Setup under People). Who is allowed or refused is unchanged (PAR-22316, kit 0.58.1).
