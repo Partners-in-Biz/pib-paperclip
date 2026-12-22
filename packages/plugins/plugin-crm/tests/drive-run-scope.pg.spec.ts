@@ -29,7 +29,7 @@ describe.skipIf(!available)("run-scope", () => {
   }, 120_000);
   afterAll(async () => {
     await pg?.stop();
-    rmSync(base, { recursive: true, force: true });
+    if (base) rmSync(base, { recursive: true, force: true });
   });
   beforeEach(() => pg.client.query(`TRUNCATE public.heartbeat_runs`));
 

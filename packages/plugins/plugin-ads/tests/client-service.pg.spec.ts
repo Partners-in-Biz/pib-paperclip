@@ -14,7 +14,7 @@ beforeAll(async () => {
   if (available) pg = await startPg();
 }, 120_000);
 afterAll(async () => {
-  if (available) await pg.stop();
+  if (available) await pg?.stop();
 });
 
 const WITH = "company:acme";

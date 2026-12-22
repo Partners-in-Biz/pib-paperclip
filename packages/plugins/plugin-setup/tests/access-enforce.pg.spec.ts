@@ -20,7 +20,7 @@ beforeAll(async () => {
 }, 120_000);
 
 afterAll(async () => {
-  if (available) await pg.stop();
+  if (available) await pg?.stop();
 });
 
 const CO = "0b5e1c7a-1111-4a2b-8c3d-000000000001";

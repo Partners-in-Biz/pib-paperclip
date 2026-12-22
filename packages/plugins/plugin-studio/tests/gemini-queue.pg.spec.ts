@@ -36,8 +36,8 @@ beforeAll(async () => {
 }, 120_000);
 
 afterAll(async () => {
-  if (available) await pg.stop();
-  rmSync(workdir, { recursive: true, force: true });
+  if (available) await pg?.stop();
+  if (workdir) rmSync(workdir, { recursive: true, force: true });
   delete process.env.PIB_STUDIO_WORKDIR;
 });
 

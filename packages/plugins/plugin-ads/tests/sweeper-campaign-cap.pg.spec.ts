@@ -11,7 +11,7 @@ import { campaign as mkCampaign, syncedAccount } from "./helpers/scenario.js";
 const available = await embeddedAvailable();
 let pg: Pg;
 beforeAll(async () => { if (available) pg = await startPg(); }, 120_000);
-afterAll(async () => { if (available) await pg.stop(); });
+afterAll(async () => { if (available) await pg?.stop(); });
 
 /** Cap rows are dated here, so the cap read is the only insights call with this `since`. */
 const CAP_DAY = "2026-10-02";

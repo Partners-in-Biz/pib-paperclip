@@ -30,7 +30,7 @@ beforeAll(async () => {
   registerCrmProjection(pg.ctx, NAMESPACE, { companies: true, contacts: true, outreach: true });
   registerProspectingErasure(pg.ctx);
 }, 120_000);
-afterAll(async () => { if (available) await pg.stop(); });
+afterAll(async () => { if (available) await pg?.stop(); });
 beforeEach(async () => {
   if (!available) return;
   await pg.reset();

@@ -3,14 +3,13 @@
  * PluginContext that enforces the host's SQL rules. Tests that need it skip
  * when embedded-postgres is not installed.
  */
-import { mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { readdirSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { PluginContext, PluginEvent } from "@paperclipai/plugin-sdk";
 import { NAMESPACE } from "../../src/namespace.js";
 import { bindLikeHost, validateExecute, validateMigration, validateQuery } from "./sql-guard.js";
-import { freePort } from "./free-port.js";
+import { startEmbeddedPg } from "@partnersinbiz/pib-plugin-kit/pg-testing";
 
 const here = fileURLToPath(new URL(".", import.meta.url));
 /** Plugin root (overridable so scratch scripts that bundle this file still find it). */
@@ -70,11 +69,7 @@ const TABLES_IN_ORDER = [
 
 export async function startHarness(): Promise<Harness> {
   const { default: EmbeddedPostgres } = (await import(EMBEDDED)) as { default: new (opts: Record<string, unknown>) => { initialise: () => Promise<void>; start: () => Promise<void>; stop: () => Promise<void>; getPgClient: () => PgClient } };
-  const dir = mkdtempSync(join(tmpdir(), "billing-pg-"));
-  const port = await freePort();
-  const pg = new EmbeddedPostgres({ databaseDir: dir, user: "t", password: "t", port, persistent: false, onLog: () => {}, onError: () => {} });
-  await pg.initialise();
-  await pg.start();
+  const { pg, dir } = await startEmbeddedPg(EmbeddedPostgres, "billing-pg-");
   const client = pg.getPgClient();
   await client.connect();
   await client.query("SET TIME ZONE 'UTC'");

@@ -13,7 +13,7 @@ describe.skipIf(!available)("CRM Telephony migrations", () => {
   });
 
   afterAll(async () => {
-    await db.stop();
+    await db?.stop();
   });
 
   it("creates all 11 tables including crm_contacts and tel_number_optouts", async () => {

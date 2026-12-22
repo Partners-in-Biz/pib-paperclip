@@ -4,8 +4,7 @@
  * `managers`); a contact is his when it belongs to one of them. A guessed id and another company's record get the same
  * refusal. With the switch off nothing changes.
  */
-import { mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { readdirSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
@@ -20,6 +19,7 @@ import { OWN_SCOPE_RULES } from "../src/own-scope.js";
 import { accountVisible, getPostDetail, listPostsRecord, markInboxReadRecord, postVisible, type Viewer } from "../src/service.js";
 import plugin from "../src/worker.js";
 import { runFor } from "@partnersinbiz/pib-plugin-kit/access-testing";
+import { startEmbeddedPg } from "@partnersinbiz/pib-plugin-kit/pg-testing";
 
 const MIGRATIONS = fileURLToPath(new URL("../migrations/", import.meta.url));
 const EMBEDDED = fileURLToPath(new URL("../../../db/node_modules/embedded-postgres/dist/index.js", import.meta.url));
@@ -42,18 +42,7 @@ let stop: () => Promise<void> = async () => undefined;
 beforeAll(async () => {
   if (!available) return;
   const { default: EmbeddedPostgres } = (await import(EMBEDDED)) as { default: new (o: Record<string, unknown>) => { initialise: () => Promise<void>; start: () => Promise<void>; stop: () => Promise<void>; getPgClient: () => PgClient } };
-  const { createServer } = await import("node:net");
-  const port = await new Promise<number>((resolve) => {
-    const s = createServer();
-    s.listen(0, "127.0.0.1", () => {
-      const p = (s.address() as { port: number }).port;
-      s.close(() => resolve(p));
-    });
-  });
-  const dir = mkdtempSync(join(tmpdir(), "social-own-pg-"));
-  const pg = new EmbeddedPostgres({ databaseDir: dir, user: "t", password: "t", port, persistent: false, onLog: () => {}, onError: () => {} });
-  await pg.initialise();
-  await pg.start();
+  const { pg, dir } = await startEmbeddedPg(EmbeddedPostgres, "social-own-pg-");
   client = pg.getPgClient();
   await client.connect();
   await client.query(`CREATE SCHEMA ${NAMESPACE}`);

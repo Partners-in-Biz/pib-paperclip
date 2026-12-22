@@ -4,13 +4,12 @@
  * the unique indexes that make a delivery count once, the upserts) and the worker end to end. Tests that need it skip when
  * embedded-postgres is not installed.
  */
-import { mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { readdirSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { NAMESPACE } from "../../src/namespace.js";
-import { freePort } from "./free-port.js";
 import { splitSqlStatements, validateMigrationStatement, validateParams, validateRuntimeExecute, validateRuntimeQuery } from "./sql-guard.js";
+import { startEmbeddedPg } from "@partnersinbiz/pib-plugin-kit/pg-testing";
 
 const here = fileURLToPath(new URL(".", import.meta.url));
 const PLUGIN_ROOT = join(here, "../..");
@@ -56,11 +55,7 @@ export interface PgHarness {
 
 export async function startPg(options: { migrations?: string[] } = {}): Promise<PgHarness> {
   const { default: EmbeddedPostgres } = (await import(EMBEDDED)) as { default: new (opts: Record<string, unknown>) => { initialise: () => Promise<void>; start: () => Promise<void>; stop: () => Promise<void>; getPgClient: () => PgClient } };
-  const dir = mkdtempSync(join(tmpdir(), "mailbox-pg-"));
-  const port = await freePort();
-  const pg = new EmbeddedPostgres({ databaseDir: dir, user: "t", password: "t", port, persistent: false, onLog: () => {}, onError: () => {} });
-  await pg.initialise();
-  await pg.start();
+  const { pg, dir } = await startEmbeddedPg(EmbeddedPostgres, "mailbox-pg-");
   const client = pg.getPgClient();
   await client.connect();
   await client.query("SET TIME ZONE 'UTC'");

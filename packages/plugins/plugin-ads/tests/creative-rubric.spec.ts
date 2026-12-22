@@ -169,7 +169,7 @@ beforeAll(async () => {
   if (pgAvailable) pg = await startPg();
 }, 120_000);
 afterAll(async () => {
-  if (pgAvailable) await pg.stop();
+  if (pgAvailable) await pg?.stop();
 });
 
 describe.skipIf(!pgAvailable)("check-ad-creative: two-scope isolation via worker (PAR-4166)", () => {

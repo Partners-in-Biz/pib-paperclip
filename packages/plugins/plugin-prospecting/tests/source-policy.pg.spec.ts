@@ -58,7 +58,7 @@ beforeAll(async () => {
   await plugin.definition.setup(harness.ctx as PluginContext);
 }, 180_000);
 afterAll(async () => {
-  if (available) await pg.stop();
+  if (available) await pg?.stop();
 });
 beforeEach(async () => {
   if (available) await pg.reset();

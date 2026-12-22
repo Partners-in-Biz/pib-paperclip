@@ -15,7 +15,7 @@ import { embeddedAvailable, startPg, type PgHarness } from "./helpers/pg.js";
 const available = await embeddedAvailable();
 let pg: PgHarness;
 beforeAll(async () => { if (available) pg = await startPg(); }, 120_000);
-afterAll(async () => { if (available) await pg.stop(); });
+afterAll(async () => { if (available) await pg?.stop(); });
 
 describe.skipIf(!available)("purge job wiring", () => {
   it("every manifest job has a handler, and the job purges a 31-day row and keeps its hash", async () => {

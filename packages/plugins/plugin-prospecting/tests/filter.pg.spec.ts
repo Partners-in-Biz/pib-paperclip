@@ -23,7 +23,7 @@ beforeAll(async () => {
   registerSuppressionCopy(pg.ctx);
 }, 120_000);
 afterAll(async () => {
-  if (available) await pg.stop();
+  if (available) await pg?.stop();
 });
 beforeEach(async () => {
   if (!available) return;

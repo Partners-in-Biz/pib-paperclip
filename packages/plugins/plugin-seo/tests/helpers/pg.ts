@@ -5,12 +5,12 @@
  * process runs as root (the VPS deploy gate): embedded-postgres then spawns
  * initdb as the postgres user, which cannot reach a tree under /root (PAR-9296).
  */
-import { mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { readdirSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { PluginContext } from "@paperclipai/plugin-sdk";
 import { NAMESPACE } from "../../src/namespace.js";
+import { startEmbeddedPg } from "@partnersinbiz/pib-plugin-kit/pg-testing";
 
 const here = fileURLToPath(new URL(".", import.meta.url));
 const PLUGIN_ROOT = join(here, "../..");
@@ -50,11 +50,7 @@ const GROWTH_TABLES = ["growth_programs", "growth_experiments", "growth_experime
 
 export async function startPg(): Promise<PgHarness> {
   const { default: EmbeddedPostgres } = (await import(EMBEDDED)) as { default: new (opts: Record<string, unknown>) => { initialise: () => Promise<void>; start: () => Promise<void>; stop: () => Promise<void>; getPgClient: () => PgClient } };
-  const dir = mkdtempSync(join(tmpdir(), "seo-pg-"));
-  const port = 5432 + Math.floor(Math.random() * 1000);
-  const pg = new EmbeddedPostgres({ databaseDir: dir, user: "t", password: "t", port, persistent: false, onLog: () => {}, onError: () => {} });
-  await pg.initialise();
-  await pg.start();
+  const { pg, dir } = await startEmbeddedPg(EmbeddedPostgres, "seo-pg-");
   const client = pg.getPgClient();
   await client.connect();
   await client.query("SET TIME ZONE 'UTC'");

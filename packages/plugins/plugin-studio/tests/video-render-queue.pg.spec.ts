@@ -31,7 +31,7 @@ beforeAll(async () => {
 }, 120_000);
 
 afterAll(async () => {
-  if (available) await pg.stop();
+  if (available) await pg?.stop();
 });
 
 const enqueue = (ctx: PluginContext, editId = "edit-1", companyId = CO) => enqueueRender(ctx, { companyId, editId, editRevision: 3, doc: DOC, preset: "9:16" });

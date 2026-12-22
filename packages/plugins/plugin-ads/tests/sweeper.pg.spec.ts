@@ -12,7 +12,7 @@ import { campaign as mkCampaign, syncedAccount } from "./helpers/scenario.js";
 const available = await embeddedAvailable();
 let pg: Pg;
 beforeAll(async () => { if (available) pg = await startPg(); }, 120_000);
-afterAll(async () => { if (available) await pg.stop(); });
+afterAll(async () => { if (available) await pg?.stop(); });
 
 describe.skipIf(!available)("sweepCaps", () => {
   let w: World;

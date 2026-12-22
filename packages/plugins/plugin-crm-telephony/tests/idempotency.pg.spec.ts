@@ -21,7 +21,7 @@ describe.skipIf(!available)("insertOnce with Postgres", () => {
   });
 
   afterAll(async () => {
-    if (db) await db.stop();
+    if (db) await db?.stop();
   });
 
   it("returns true for first call_sid, false for duplicate", async () => {
