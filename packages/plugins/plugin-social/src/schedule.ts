@@ -9,7 +9,9 @@
  *   `approved` and the Social agent gets a task to pick a time: one open
  *   "Schedule approved social posts" issue per scope, with a comment (and a
  *   wake-up) for each post added later.
- * The Cockpit lists approved posts without a time as waiting.
+ * A personal post never goes to the agent (agents cannot schedule it): its
+ * owner gets a task of their own. The Cockpit lists approved company and
+ * client posts without a time as waiting.
  */
 import type { PluginContext } from "@paperclipai/plugin-sdk";
 import { wakeIssue, type WakeActor } from "@partnersinbiz/pib-plugin-kit";
@@ -17,7 +19,7 @@ import { clientPrefix, formatClientParam, scopeOfRow } from "./clients.js";
 import { loadSocialConfig } from "./config.js";
 import { getPost, iso, setPostScheduleIssue, setPostStatus, type PostRow } from "./db.js";
 import { clip } from "./domain.js";
-import { createIssueSafely, ORIGIN_KIND, projectIdForRow, scopeLine, SOCIAL_ORIGINS, socialAssignee } from "./issues.js";
+import { createIssueSafely, openPersonalScheduleIssue, ORIGIN_KIND, projectIdForRow, scopeLine, SOCIAL_ORIGINS, socialAssignee } from "./issues.js";
 import { socialPath } from "./oauth/flow.js";
 
 /** A proposed time must be at least this far ahead to be kept on approval. */
@@ -29,7 +31,7 @@ export interface ApprovalOutcome {
   /** True when approval moved the post to `scheduled`. */
   scheduled: boolean;
   scheduledAt: string | null;
-  /** Why it was not scheduled (then `issueId` is the agent's task). */
+  /** Why it was not scheduled (then `issueId` is the task: the agent's, or the owner's for a personal post). */
   reason?: ScheduleReason;
   problems?: string[];
   issueId?: string | null;
@@ -101,12 +103,18 @@ export function scheduleTaskDescription(post: PostRow, line: string, pagePath: s
 
 /**
  * Give an approved post without a usable time to the Social agent: comment
- * on the scope's open task, or open one. Never throws; returns the issue id.
+ * on the scope's open task, or open one. A personal post goes to its owner
+ * instead. Never throws; returns the issue id.
  */
 export async function openScheduleTask(ctx: PluginContext, companyId: string, post: PostRow, why: string, cause?: WakeActor): Promise<string | null> {
   const key = taskState(companyId, scopeKey(post));
   const line = postLine(post, why);
   try {
+    if (post.scope === "personal") {
+      const issueId = await openPersonalScheduleIssue(ctx, companyId, post, why);
+      if (issueId) await setPostScheduleIssue(ctx, companyId, post.id, issueId);
+      return issueId;
+    }
     const assignee = await socialAssignee(ctx, companyId, post.owner_user_id);
     let existing: string | null = null;
     try {
@@ -185,7 +193,8 @@ export async function scheduleApproved(
   }
   const why = reasonText(reason, { proposed: when, problems });
   const issueId = await openScheduleTask(ctx, companyId, post, why, cause);
-  const who = issueId ? "The Social agent has a task to pick a time." : "Pick a time on the post.";
+  const holder = post.scope === "personal" ? "The post's owner" : "The Social agent";
+  const who = issueId ? `${holder} has a task to pick a time.` : "Pick a time on the post.";
   const what = reason === "invalid" ? "Approved, but not scheduled: a destination fails validation." : reason === "time_passed" ? "Approved, but its proposed time has passed." : "Approved. It has no proposed time yet.";
   return {
     scheduled: false,
@@ -194,6 +203,6 @@ export async function scheduleApproved(
     ...(problems ? { problems } : {}),
     issueId,
     message: `${what} ${who}`,
-    note: `${approver} approved the post, but it is not scheduled: ${why}. ${issueId ? "The Social agent has a task to pick a time." : "Someone has to pick a time on the post."}`,
+    note: `${approver} approved the post, but it is not scheduled: ${why}. ${issueId ? who : "Someone has to pick a time on the post."}`,
   };
 }
