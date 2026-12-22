@@ -83,6 +83,17 @@ Its step is "Provision hosted company for <client>", for the Operator, with the 
 First open the module's client workspace: if the service already runs (a sprint set up by hand), log it on the client (\`log-activity\` with the link or id) and close. Otherwise do what starting means, then log the proof on the client and close. Closing is checked: proof must be logged on the client since the step opened. Removing a service cancels its open step.
 `;
 
+export const LEAD_SIGNALS_REFERENCE = `# Lead signal tags (priority order)
+
+1. Funding plus hiring: raised in the last 6 months and hiring ops, support, sales-admin or data-entry roles.
+2. Public pain in reviews (Google, G2, Trustpilot, HelloPeter): slow replies, missed calls, booking chaos, broken site.
+3. Tech-stack trigger: new CRM adopted but manual processes still visible.
+4. Owner posts asking about AI in operations or admin load.
+5. Website pain: broken, blank, parked or directory-only sites.
+
+Prefer two independent signals for High confidence. Cite the URL and date for each signal. Never invent emails, phones or sizes.
+`;
+
 export const CANARY_REFERENCE = `# The canary client
 
 One internal test client for proving lead, qualify, quote, invoice and payment proof end to end without touching a real client. \`create-canary-client\` finds or creates it (asking again returns the same one). It has a company (named for the canary), a contact whose address ends @canary.invalid, and a canary lead form. Everything about it is flagged: its ids start with \`canary-\`, its records carry the tag and custom field \`canary\`, and the \`.invalid\` name can never exist, so no mail system can deliver to it.
