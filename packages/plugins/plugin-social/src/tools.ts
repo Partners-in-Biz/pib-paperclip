@@ -197,7 +197,7 @@ export const SOCIAL_TOOLS: PluginToolDeclaration[] = [
   {
     name: "validate-post",
     displayName: "Validate post",
-    description: "Check a post against every destination's platform rules (length, media, subreddit, board, account connected). Returns the problems to fix, and warnings (an account outside the scope's default set, a personal account on an org post): warnings never block, but a warned post is not auto-approved, so check them.",
+    description: "Check a post against every destination's platform rules (length, media, subreddit, board, account connected). Returns the problems to fix, and warnings (an account outside the scope's default set, a personal account on an org post, a web address in the Instagram caption): warnings never block, but a warned post is not auto-approved, so check them.",
     parametersSchema: schema(["postId"], { postId: POST_ID }),
   },
   {

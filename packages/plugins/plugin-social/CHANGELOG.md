@@ -1,5 +1,10 @@
 # Social changelog
 
+## 0.35.1
+
+- `validate-post` warns when the Instagram caption (override, else body) has a web address. A warned post is not auto-approved (PAR-22664).
+- The calendar check no longer opens an issue for free slots alone. It still does for missed posts, same-opening groups, dry-run escalations, a post not approved and due within 48 hours, or a changed focus / proof list. A check that stays quiet for that reason leaves the open calendar issue open (PAR-22664).
+
 ## 0.35.0
 
 - TikTok Direct Post audit gaps (PAR-22506). "Save & send for review" and Approve stay disabled while TikTok's creator query is loading or failed; at the posting limit they say to try again later. The composer checks this whichever platform's tab is open.

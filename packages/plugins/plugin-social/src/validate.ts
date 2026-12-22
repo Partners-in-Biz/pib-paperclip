@@ -46,7 +46,17 @@ export async function validatePostRow(ctx: PluginContext, companyId: string, pos
     problems.push(...list.map((p) => `${PLATFORM_LABELS[account.platform as SocialPlatform]} (${account.display_name}): ${p}`));
   }
   problems.push(...(await samePostOnAccounts(ctx, companyId, post)));
-  return { postId: post.id, ok: problems.length === 0, problems, warnings: await destinationChecks(ctx, companyId, post, pending), destinations: results };
+  return { postId: post.id, ok: problems.length === 0, problems, warnings: [...(await destinationChecks(ctx, companyId, post, pending)), ...captionWarnings(post, pending)], destinations: results };
+}
+
+/** A web address written out: with a scheme or `www.`, or a domain followed by a path. */
+const RAW_URL = /\bhttps?:\/\/\S|\bwww\.\S|\b[a-z0-9-]+(?:\.[a-z0-9-]+)*\.(?:com|co\.za|online|app|io|net|org)\/\S/i;
+export const INSTAGRAM_LINK_WARNING = 'Instagram: the caption has a web address, which nobody can tap there. Give Instagram its own text (override) with "link in bio".';
+
+/** Checks the text Instagram will actually publish (its override when set, else the body). Pure. */
+function captionWarnings(post: PostRow, accounts: AccountRow[]): string[] {
+  const instagram = accounts.some((a) => a.platform === "instagram");
+  return instagram && RAW_URL.test(buildPublishRequest(post, "instagram").text) ? [INSTAGRAM_LINK_WARNING] : [];
 }
 
 /**
