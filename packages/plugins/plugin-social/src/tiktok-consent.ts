@@ -9,7 +9,7 @@ import { postFingerprint } from "./content-hash.js";
 import { destinationsForPost, getAccountsByIds, isManual, postOverrides, type PostRow } from "./db.js";
 import { SocialError } from "./domain.js";
 import { tiktokConsentText } from "./oauth/providers/tiktok-post.js";
-import { currentSignoffs, outcomesForPost, type OutcomeRow } from "./review-outcomes.js";
+import { currentSignoffs, latestAt, outcomesForPost, stampOf, type OutcomeRow } from "./review-outcomes.js";
 
 export const NEEDS_PERSON = "This post goes to a connected TikTok account, so a person must approve it: open the post on the Social page → Posts, check the TikTok choices and click Approve. TikTok asks a person to agree to its terms; an agent, a policy or the client's link cannot.";
 
@@ -32,11 +32,15 @@ export function assertConsentGiven(post: PostRow, consent: string | undefined): 
   if (consent !== tiktokConsentText(postOverrides(post).tiktok)) throw new SocialError("Not approved: the TikTok choices of this post changed after you opened it. Reload and check them again.");
 }
 
-/** The owner's latest sign-off is a person's consent to this version's text. Pure. */
+/**
+ * The owner's latest sign-off is a person's consent to this version's text, given after the post last went back to draft:
+ * pulling a post back withdraws the consent, even when it is sent for review again unchanged. An unreadable time does not count. Pure.
+ */
 export function consentInLedger(rows: OutcomeRow[], post: PostRow, hash: string): boolean {
   if (currentSignoffs(rows, hash).owner !== "approved") return false;
-  const latest = rows.filter((r) => r.stage === "owner").reduce<OutcomeRow | null>((a, b) => (a && Number(a.round) >= Number(b.round) ? a : b), null);
-  return latest?.via === "ui" && !latest.actor_agent_id && latest.note === consentNote(post);
+  const latest = latestAt(rows, "owner");
+  if (latest?.via !== "ui" || latest.actor_agent_id || latest.note !== consentNote(post)) return false;
+  return post.drafted_at == null || stampOf(latest.created_at) > stampOf(post.drafted_at);
 }
 
 /** Null when the post may be approved; otherwise why not. Read again from the ledger, whoever asks. */

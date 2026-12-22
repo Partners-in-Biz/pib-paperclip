@@ -6,7 +6,8 @@
 - The Approve step of a post to a connected TikTok account shows who posts, who can view, the interactions, the commercial label and TikTok's consent line. My Social's Approve too.
 - Only a person's click with that consent approves such a post. A delegated approver is refused; a Reviewer's pass, a policy change, the client's approval and the autonomy ladder wait for the click, also in a scope where only the client approves. The consent text is kept on the owner's sign-off.
 - A connected TikTok account cannot be added to a post after its approval. Manual TikTok accounts work as before.
-- No migration. Rollback: deploy the version before it; the notes on the sign-offs are ignored.
+- Going back to draft withdraws the consent, whoever pulls the post back: sent for review again unchanged, it needs a new click.
+- Migration 026 adds `posts.drafted_at` (nullable, no backfill). Rollback: deploy the version before it; the column and the notes on the sign-offs are ignored.
 
 ## 0.33.0
 

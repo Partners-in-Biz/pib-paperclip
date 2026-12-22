@@ -10,7 +10,8 @@ import { loadSocialConfig } from "../src/config.js";
 import { postFingerprint } from "../src/content-hash.js";
 import { tiktokConsentText } from "../src/oauth/providers/tiktok-post.js";
 import { delegateForPost } from "../src/review.js";
-import { approvalStatusRecord, attachDestination, recordReviewVerdictRecord, setApprovalPolicyRecord, transitionPost } from "../src/service.js";
+import { publishPost } from "../src/publish.js";
+import { approvalStatusRecord, attachDestination, recordReviewVerdictRecord, runReviewsNowRecord, setApprovalPolicyRecord, transitionPost, unschedulePostRecord } from "../src/service.js";
 import { NEEDS_PERSON } from "../src/tiktok-consent.js";
 import { delegateWorld, RHEA } from "./delegate-world.js";
 import { account, approvalWorld, PERSON, postRow, REVIEWER_AGENT, SOCIAL_AGENT, type WorldOptions } from "./world.js";
@@ -217,5 +218,51 @@ describe("after the click", () => {
     w.post.status = "approved";
     await expect(attachDestination(w.ctx, PERSON, { postId: "p1", accountId: "a2" })).rejects.toThrow(/cannot take a connected TikTok account/);
     await expect(attachDestination(w.ctx, PERSON, { postId: "p1", accountId: "a3" })).resolves.toBeTruthy();
+  });
+});
+
+describe("back to draft withdraws the consent, whoever pulls the post back", () => {
+  type TikTokWorld = ReturnType<typeof tiktokWorld>;
+  const routes: Array<[string, (w: TikTokWorld) => Promise<unknown>]> = [
+    ["Back to draft on an approved post", (w) => transitionPost(w.ctx, PERSON, "p1", "draft")],
+    ["Back to draft on a failed post", (w) => { w.post.status = "failed"; return transitionPost(w.ctx, PERSON, "p1", "draft"); }],
+    ["unschedule-post by an agent", (w) => { w.post.status = "scheduled"; return unschedulePostRecord(w.ctx, SOCIAL_AGENT, { postId: "p1", reason: "Wrong day" }); }],
+    ["the publish job holding it back", async (w) => {
+      w.post.status = "scheduled";
+      const policy = w.policy()!;
+      const before = policy.require_reviewer;
+      const kept = w.outcomes.splice(0, w.outcomes.length, ...w.outcomes.filter((o) => o.stage !== "reviewer"));
+      policy.require_reviewer = true;
+      await publishPost(w.ctx, await loadSocialConfig(w.ctx, "co"), "p1");
+      policy.require_reviewer = before;
+      w.outcomes.splice(0, w.outcomes.length, ...kept);
+    }],
+  ];
+
+  describe.each(routes)("%s", (_name, pullBack) => {
+    it.each([["connected", CONNECTED, "review"], ["manual", MANUAL, "approved"]] as const)("a new Reviewer pass: %s account ends %s", async (_kind, acct, expected) => {
+      const w = tiktokWorld({ reviewer: "rev-1", reviewIssue: "iss-9", policy: { require_reviewer: true, require_owner: false } }, [acct]);
+      await recordReviewVerdictRecord(w.ctx, REVIEWER_AGENT, { postId: "p1", verdict: "pass" });
+      if (acct === CONNECTED) await transitionPost(w.ctx, PERSON, "p1", "approved", MUSIC);
+      expect(w.post.status).toBe("approved");
+      await pullBack(w);
+      expect(w.post.status).toBe("draft");
+      await transitionPost(w.ctx, SOCIAL_AGENT, "p1", "review");
+      if (w.post.status === "review") await recordReviewVerdictRecord(w.ctx, REVIEWER_AGENT, { postId: "p1", verdict: "pass" });
+      expect(w.post.status).toBe(expected);
+    });
+
+    it("Run reviews now leaves it in review, and a new click approves it", async () => {
+      const w = tiktokWorld({ policy: {} });
+      await transitionPost(w.ctx, PERSON, "p1", "approved", MUSIC);
+      await pullBack(w);
+      expect(w.post.status).toBe("draft");
+      await transitionPost(w.ctx, SOCIAL_AGENT, "p1", "review");
+      expect(await runReviewsNowRecord(w.ctx, PERSON, { client: "company:c1" })).toMatchObject({ total: 1, approved: 0 });
+      expect(w.post.status).toBe("review");
+      expect((await signoffState(w.ctx, "co", postRow(w))).missing).toEqual(["owner"]);
+      await transitionPost(w.ctx, PERSON, "p1", "approved", MUSIC);
+      expect(w.post.status).toBe("approved");
+    });
   });
 });

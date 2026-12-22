@@ -724,6 +724,8 @@ export interface PostRow {
   schedule_issue_id?: string | null;
   /** Set when the post is archived (soft delete); null otherwise. */
   archived_at?: unknown;
+  /** When the post last went back to draft; null when it never did. A TikTok consent from before it no longer counts. */
+  drafted_at?: unknown;
   created_at: unknown;
   updated_at: unknown;
 }
@@ -731,7 +733,7 @@ export interface PostRow {
 export const POST_COLS = [
   "id", "company_id", "body", "overrides", "media", "status", "scheduled_at", "scope", "owner_user_id", "client_kind", "client_ref", "client_name",
   "first_comment", "source", "source_ref", "failure_issue_id", "published_at", "error", "created_by_agent_id", "experiment_id", "experiment_arm",
-  "schedule_issue_id", "reply_to_url", "quote_url", "note", "archived_at", "created_at", "updated_at",
+  "schedule_issue_id", "reply_to_url", "quote_url", "note", "archived_at", "drafted_at", "created_at", "updated_at",
 ].join(", ");
 
 export function postMedia(row: Pick<PostRow, "media">): MediaRef[] {
@@ -959,6 +961,7 @@ export async function setPostStatus(
     `UPDATE ${table(ctx, "posts")}
         SET status = $3,
             scheduled_at = CASE WHEN $4::boolean THEN $5::timestamptz ELSE scheduled_at END,
+            drafted_at = CASE WHEN $3::text = 'draft' THEN now() ELSE drafted_at END,
             updated_at = now()
       WHERE id = $1 AND company_id = $2 AND status = ANY(${textArrayParam(6)})`,
     [id, companyId, to, scheduledAt !== undefined, scheduledAt ?? null, JSON.stringify(from)],
@@ -974,6 +977,7 @@ export async function setPostOutcome(ctx: PluginContext, id: string, fields: {
   await ctx.db.execute(
     `UPDATE ${table(ctx, "posts")}
         SET status = $2, error = $3,
+            drafted_at = CASE WHEN $2::text = 'draft' THEN now() ELSE drafted_at END,
             published_at = CASE WHEN $4::boolean THEN COALESCE(published_at, now()) ELSE published_at END,
             updated_at = now()
       WHERE id = $1`,
