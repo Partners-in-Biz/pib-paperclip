@@ -1,7 +1,9 @@
 /** The words around a proposal: the approval issue, the Reviewer's checklist, and the plain message a client can be asked with. */
 import type { ProposalRow } from "./db.js";
 import { formatMoney, pct } from "./money.js";
+import { AdsError } from "./domain.js";
 import { PROPOSAL_KIND_LABELS, type ProposalKind } from "./platforms.js";
+import type { SetAd } from "./campaign-set.js";
 import type { CampaignTarget, Creative } from "./proposal-input.js";
 
 export interface ImpactSnapshot {
@@ -24,8 +26,35 @@ export function impactOf(p: Pick<ProposalRow, "impact">): ImpactSnapshot | null 
 
 const money = (minor: unknown, currency: string) => (typeof minor === "number" ? formatMoney(minor, currency) : "n/a");
 
-/** The number lines an approver reads, one per fact. */
-export function numberLines(p: ProposalRow, currency: string): string[] {
+/** A kind nobody wrote words for must not reach an approver with another kind's words. */
+const noText = (kind: string) => new AdsError(`There is no approval text for a "${kind}" change, so it cannot be proposed.`, "text_unchecked");
+
+const oneLine = (v: unknown) => String(v).replace(/\s*[\r\n\v\f\u0085\u2028\u2029]+\s*/g, " / ");
+
+/** The backticks that hold this text, one more than it has in a row itself. */
+const ticks = (text: string, least: number) => "`".repeat(Math.max(least, ...(text.match(/`+/g) ?? []).map((run) => run.length + 1)));
+
+/** Free text in an issue: a code span, so nothing in it can be a heading, a link, an image or a mention. */
+export function code(v: unknown): string {
+  const text = oneLine(v);
+  const fence = ticks(text, 1);
+  const pad = /^[`\s]|[`\s]$/.test(text) ? " " : "";
+  return `${fence}${pad}${text}${pad}${fence}`;
+}
+
+/** Text to copy word for word, line breaks and all. */
+export function codeBlock(text: string): string {
+  const fence = ticks(text, 3);
+  return `${fence}text\n${text}\n${fence}`;
+}
+
+const issueLink = (url: string) => (/[<>\s]/.test(url) ? code(url) : `<${url}>`);
+
+/** The number lines an approver reads, one per fact. The Ads page shows them as plain text; an issue is markdown, so there free text is fenced in. */
+export function numberLines(p: ProposalRow, currency: string, where: "page" | "issue" = "page"): string[] {
+  const free = where === "issue" ? code : oneLine;
+  const quoted = where === "issue" ? code : (v: unknown) => `"${oneLine(v)}"`;
+  const link = where === "issue" ? issueLink : (url: string) => url;
   const x = p.payload;
   const lines: string[] = [];
   if (p.kind === "create_campaign") {
@@ -107,8 +136,34 @@ export function numberLines(p: ProposalRow, currency: string): string[] {
       }
       if (keywords.length > 5) lines.push(`- ...and ${keywords.length - 5} more`);
     }
-  } else {
+  } else if (p.kind === "create_campaign_set") {
+    const ads = (Array.isArray(x.ads) ? x.ads : []) as SetAd[];
+    const images = new Map(((p.impact.images as Array<{ hash: string; url: string | null }> | undefined) ?? []).map((i) => [i.hash, i.url]));
+    const categories = Array.isArray(x.specialAdCategories) ? x.specialAdCategories : [];
+    lines.push(`Campaign: ${free(x.name)} (${String(x.objective)}) on ${free(x.accountName)} (${String(x.platform)})`);
+    lines.push(`Goal: ${free(x.goal)}`);
+    lines.push(`Budget: **${money(x.totalBudgetMinor, currency)}** in total, **${money(x.dailyBudgetMinor, currency)}** a day`);
+    lines.push(`Hard cap on the campaign: **${money(x.capMinor, currency)}** (your yes sets it)`);
+    lines.push(`Runs: ${String(x.startDate)} to ${String(x.endDate)} (${String(x.plannedDays)} days)`);
+    lines.push(`Facebook page: ${String(x.pageId)}`);
+    lines.push(`Pixel: ${String(x.pixelId)}, event **${String(x.event)}**`);
+    lines.push(`Landing page: ${link(String(x.landingUrl))}`);
+    lines.push(`Audience: ${((x.countries as string[]) ?? []).join(", ")}, ages ${String(x.ageMin)} to ${String(x.ageMax)}`);
+    lines.push(`Special ad categories: ${categories.length ? categories.join(", ") : "none"}`);
+    ads.forEach((ad, n) => {
+      const url = images.get(ad.imageHash);
+      lines.push(`Ad ${n + 1} (${free(ad.angle)}): headline ${quoted(ad.headline)}; text ${quoted(ad.body)}; button ${ad.cta}`);
+      lines.push(`Ad ${n + 1} image: Studio asset ${free(ad.studioAssetId)}, Meta image ${free(ad.imageHash)}${url ? `, see it at ${link(url)}` : ""}`);
+    });
+    lines.push("Everything is created **paused**. Switching it on is a separate change with its own approval.");
+  } else if (p.kind === "create_ad_set") {
+    lines.push(`Ad set: **${String(x.name)}** in **${String(x.campaignName)}** on ${String(x.accountName)} (${String(x.platform)})`);
+    lines.push(typeof x.lifetimeBudgetMinor === "number" ? `Lifetime budget: **${money(x.lifetimeBudgetMinor, currency)}**` : "Budget: none of its own, it spends from the campaign's budget");
+    if (x.startDate || x.endDate) lines.push(`Runs: ${String(x.startDate ?? "from approval")} to ${String(x.endDate ?? "no end date")}`);
+  } else if (p.kind === "creative_check") {
     lines.push(`Platform: ${String(x.platform)}`);
+  } else {
+    throw noText(p.kind);
   }
   const creative = x.creative as Creative | null | undefined;
   if (creative) {
@@ -118,7 +173,7 @@ export function numberLines(p: ProposalRow, currency: string): string[] {
     if (creative.callToAction) lines.push(`Button: ${creative.callToAction}`);
     if (creative.landingUrl) lines.push(`Landing page: ${creative.landingUrl}`);
   }
-  if (typeof x.reason === "string" && x.reason) lines.push(`Why: ${x.reason}`);
+  if (typeof x.reason === "string" && x.reason) lines.push(`Why: ${free(x.reason)}`);
   return lines;
 }
 
@@ -162,8 +217,22 @@ export function reviewerChecks(kind: ProposalKind): string[] {
   if (kind === "create_responsive_search_ad") return [...common, ...copy, "The final URL lands on the right page and every UTM tag is correct.", "The ad group named exists and its keywords fit these headlines.", "The ad is created paused and a person switches it on in the ad platform."];
   if (kind === "add_keywords") return [...common, "The keywords match the campaign's topic and intent.", "Negative keywords (marked) are sensible and won't block other good searches."];
   if (kind === "change_budget") return [...common, "The reason is real (performance, a plan), not a guess."];
+  if (kind === "create_campaign_set")
+    return [
+      ...common,
+      ...copy,
+      "Every ad: open the image, check it is this client's own and says what the ad says. The plugin checked that it is in their ad account, not what it shows.",
+      "The page, pixel and event are this client's (their record or their own word), never a guess.",
+      "The audience and the special ad categories are right for this offer.",
+      "The brief's checked sources support the claims in the copy (`get-ad-brief`).",
+    ];
+  if (kind === "create_ad_set") return [...common, "The audience, dates and optimisation goal fit the campaign it sits in."];
+  if (kind !== "resume_campaign" && kind !== "pause_campaign") throw noText(kind);
   return [...common, kind === "resume_campaign" ? "The campaign is safe to switch on: its copy and landing page are still right." : "Pausing is right for this reason: look at the numbers on the issue."];
 }
+
+/** Kinds whose title says enough for the client. */
+const CLIENT_TITLE_KINDS: readonly ProposalKind[] = ["create_ad_set", "create_ad_creative", "create_ad", "create_ad_group", "add_keywords", "create_responsive_search_ad"];
 
 /** A plain message the Account Manager can pass to `create-client-action`: what we want to do and what it costs, no jargon. */
 export function clientMessage(p: ProposalRow, clientName: string | null, currency: string): string {
@@ -174,6 +243,12 @@ export function clientMessage(p: ProposalRow, clientName: string | null, currenc
   else if (p.kind === "change_budget") lines.push(`${String(x.campaignName)}: change the daily budget from ${money(x.currentDailyBudgetMinor, currency)} to ${money(x.newDailyBudgetMinor, currency)}.`);
   else if (p.kind === "resume_campaign") lines.push(`Switch your ads back on: ${((x.targets as CampaignTarget[]) ?? []).map((t) => t.campaignName).join(", ")}.`);
   else if (p.kind === "creative_check") lines.push(`The wording of a new ad: ${(x.creative as Creative | null)?.headline ?? ""} ${(x.creative as Creative | null)?.primaryText ?? ""}`.trim());
+  else if (p.kind === "create_campaign_set") {
+    const ads = (x.ads as SetAd[]) ?? [];
+    lines.push(`New campaign: ${oneLine(x.name)}. ${money(x.totalBudgetMinor, currency)} in total (${money(x.dailyBudgetMinor, currency)} a day), from ${String(x.startDate)} to ${String(x.endDate)}, leading to ${String(x.landingUrl)}.`);
+    ads.forEach((ad, n) => lines.push(`Ad ${n + 1}: "${oneLine(ad.headline)}" - ${oneLine(ad.body)}`));
+  } else if (CLIENT_TITLE_KINDS.includes(p.kind)) lines.push(`${p.title}.`);
+  else if (p.kind !== "pause_campaign") throw noText(p.kind);
   else lines.push(`Pause your ads: ${((x.targets as CampaignTarget[]) ?? []).map((t) => t.campaignName).join(", ")}.`);
   if (i && i.capMinor !== null) lines.push(`Your agreed ad budget this month is ${money(i.capMinor, currency)}; so far ${money(i.spentMinor, currency)} has been spent.`);
   lines.push("", "Please reply to say yes or no, or tell us what you would change.");
@@ -188,7 +263,7 @@ export function approvalIssueText(p: ProposalRow, input: { scopeLabel: string; c
     p.summary,
     "",
     "## The numbers",
-    ...numberLines(p, input.currency).map((l) => `- ${l}`),
+    ...numberLines(p, input.currency, "issue").map((l) => `- ${l}`),
     "",
     "## Budget",
     ...impactLines(p).map((l) => `- ${l}`),

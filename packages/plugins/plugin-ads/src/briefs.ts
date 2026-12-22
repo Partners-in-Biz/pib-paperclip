@@ -115,6 +115,9 @@ const INPUTS: { [K in keyof Required<BriefInputs>]: (p: Params) => Required<Brie
   },
 };
 
+/** Every field `contentFrom` reads. */
+export const BRIEF_FIELDS: readonly string[] = ["title", "goal", "accountId", "angles", "draftAds", ...Object.keys(INPUTS)];
+
 /** The saved inputs with this call's changes: a key left out stays, `null` clears it. */
 function mergeInputs(saved: BriefInputs, p: Params): BriefInputs {
   const next: Record<string, unknown> = { ...saved };
@@ -160,7 +163,7 @@ async function accountFor(rt: AdsRuntime, scopeKey: ScopeKey, accountId: string)
   return account.id;
 }
 
-async function contentFrom(rt: AdsRuntime, scopeKey: ScopeKey, saved: BriefContent, p: Params): Promise<BriefContent> {
+export async function contentFrom(rt: AdsRuntime, scopeKey: ScopeKey, saved: BriefContent, p: Params): Promise<BriefContent> {
   return {
     title: p.title === undefined ? saved.title : requiredString(p, "title", 200),
     goal: p.goal === undefined ? saved.goal : requiredString(p, "goal", 2000),
@@ -187,7 +190,7 @@ async function addSources(rt: AdsRuntime, briefId: string, sources: NewSource[],
 // ── reads ───────────────────────────────────────────────────────────────────
 
 /** What a proposal will still ask for. */
-function missingOf(brief: BriefRow, sources: SourceRow[]): string[] {
+export function missingOf(brief: BriefRow, sources: SourceRow[]): string[] {
   const missing: string[] = (Object.keys(INPUTS) as Array<keyof BriefInputs>).filter((k) => k !== "campaignCapMinor" && brief.inputs[k] === undefined);
   if (!brief.account_id) missing.unshift("accountId");
   if (!sources.some((s) => s.state === "checked")) missing.push("a checked source");

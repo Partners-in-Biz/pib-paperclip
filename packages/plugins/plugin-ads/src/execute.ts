@@ -13,12 +13,13 @@
  * A created campaign is always paused. Nothing here is retried by itself.
  */
 import { capImpact, type SpendAddition } from "./budgets.js";
+import { assertApproverMaySetCap, assertCampaignSetStillHolds } from "./campaign-set.js";
 import { audit, consumeApproval, getAccount, getApproval, getCampaign, getConnection, getProposal, getScope, listApprovals, table, transitionProposal, updateProposal, type AccountRow, type ProposalRow } from "./db.js";
 import { AdsError, actorText, errorMessage } from "./domain.js";
 import { markNeedsReconnect, tokenFor } from "./connections.js";
 import { closeRunIssue, note } from "./issues.js";
 import { scopePace } from "./pacing.js";
-import { SPEND_KINDS } from "./platforms.js";
+import { SPEND_KINDS, type ProposalKind } from "./platforms.js";
 import { ProviderError } from "./providers/http.js";
 import type { GoogleAppSettings } from "./providers/google-app.js";
 import type { GoogleVideoSettings } from "./providers/google-video.js";
@@ -48,10 +49,15 @@ export interface ExecuteResult {
   message: string;
 }
 
+/** Kinds that add nothing to the month themselves. */
+const NO_ADDITION_KINDS: readonly ProposalKind[] = ["pause_campaign", "creative_check", "create_ad_creative", "create_ad", "create_ad_group", "add_keywords", "create_responsive_search_ad"];
+
 /** What a proposal adds to a month's spend, rebuilt from its checked payload. */
 export function additionFromPayload(p: Pick<ProposalRow, "kind" | "payload">): SpendAddition | null {
   const x = p.payload;
   if (p.kind === "create_campaign") return { dailyMinor: Number(x.dailyBudgetMinor) || 0, fromDay: (x.startDate as string | null) ?? null, toDay: (x.endDate as string | null) ?? null };
+  // The daily budget sits on the campaign, between the brief's dates.
+  if (p.kind === "create_campaign_set") return { dailyMinor: Number(x.dailyBudgetMinor) || 0, fromDay: (x.startDate as string | null) ?? null, toDay: (x.endDate as string | null) ?? null };
   if (p.kind === "change_budget") return x.campaignStatus === "active" ? { dailyMinor: Math.max(0, Number(x.newDailyBudgetMinor) - Number(x.currentDailyBudgetMinor)) } : null;
   if (p.kind === "resume_campaign") return { dailyMinor: ((x.targets as CampaignTarget[]) ?? []).reduce((sum, t) => sum + (t.dailyBudgetMinor ?? 0), 0) };
   if (p.kind === "create_ad_set") {
@@ -60,7 +66,8 @@ export function additionFromPayload(p: Pick<ProposalRow, "kind" | "payload">): S
     const days = Number(x.plannedDays) || 1;
     return { dailyMinor: Math.ceil(Number(x.lifetimeBudgetMinor) / days), fromDay: (x.startDate as string | null) ?? null, toDay: (x.endDate as string | null) ?? null };
   }
-  return null;
+  if (NO_ADDITION_KINDS.includes(p.kind)) return null;
+  throw new AdsError(`What a "${p.kind}" change adds to the month is not known, so it will not run.`, "addition_unchecked");
 }
 
 async function refuse(rt: AdsRuntime, actor: ExecuteActor, p: ProposalRow | null, code: string, message: string): Promise<never> {
@@ -111,6 +118,16 @@ export async function executeProposal(rt: AdsRuntime, actor: ExecuteActor, input
   if (!rt.config.writesEnabled) return refuse(rt, actor, p, "writes_off", "Changes to ads are switched off for this company in the plugin settings (Changing ads). A person switches them on there.");
   if (!scope.allow_writes) return refuse(rt, actor, p, "writes_off", "Changes to ads are switched off for this scope. A person switches them on for the scope on the Ads page (Budgets).");
 
+  // 3b. a whole campaign: the approver may set its cap, before anything is asked of the platform
+  if (p.kind === "create_campaign_set") {
+    try {
+      await assertApproverMaySetCap(rt, approval.decided_by);
+    } catch (error) {
+      if (error instanceof AdsError) return refuse(rt, actor, p, error.code, error.message);
+      throw error;
+    }
+  }
+
   // 4. the accounts, connections, platforms
   const targets = await resolveTargets(rt, actor, p);
 
@@ -160,6 +177,16 @@ export async function executeProposal(rt: AdsRuntime, actor: ExecuteActor, input
   if (p.kind === "create_campaign") {
     const dup = (await rt.ctx.db.query<{ n: string }>(`SELECT count(*)::text AS n FROM ${table(rt.ctx, "campaigns")} WHERE company_id = $1 AND account_id = $2 AND lower(name) = lower($3)`, [rt.companyId, String(p.payload.accountId), String(p.payload.name)]))[0];
     if (Number(dup?.n ?? 0) > 0) return refuse(rt, actor, p, "duplicate", "A campaign with that name already exists on the account. If an earlier run partly worked, check the ad platform before asking again.");
+  }
+
+  if (p.kind === "create_campaign_set") {
+    try {
+      await assertCampaignSetStillHolds(rt, scope, p);
+    } catch (error) {
+      if (error instanceof AdsError) return refuse(rt, actor, p, error.code, error.message);
+      throw error;
+    }
+    return refuse(rt, actor, p, "not_available_yet", "This version can propose and approve a whole campaign, but not run one yet. Nothing was sent to Meta and the approval is not used up.");
   }
 
   // The approval is used up, and the proposal is claimed, before the platform is asked for anything.

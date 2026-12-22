@@ -69,6 +69,8 @@ export class MockAdsProvider implements AdsProvider {
   /** Ad-level rows per account (tests). None are generated. */
   adInsightRows: Record<string, AdInsightRow[]> = {};
   ads: AdPolicyRow[] = [];
+  /** Image hashes per ad account. */
+  images: Record<string, string[]> = {};
   /** Per campaign: the paused ad sets and ads a resume switches on (tests). */
   children: Record<string, ChildActivation> = {};
   accountCapsData: Record<string, AccountCaps> = {};
@@ -78,7 +80,7 @@ export class MockAdsProvider implements AdsProvider {
   createStatuses: Array<{ op: string; status: string | undefined }> = [];
   reads: string[] = [];
   /** Set to make the next call of that kind throw. */
-  failNext: Partial<Record<"insights" | "adInsights" | "listAccounts" | "listCampaigns" | "listAds" | "create" | "status" | "budget" | "refresh" | "caps" | "health" | "adGroup" | "keywords" | "responsiveSearchAd" | "children", ProviderError | AdsError>> = {};
+  failNext: Partial<Record<"insights" | "adInsights" | "listAccounts" | "listCampaigns" | "listAds" | "create" | "status" | "budget" | "refresh" | "caps" | "health" | "adGroup" | "keywords" | "responsiveSearchAd" | "children" | "adImages", ProviderError | AdsError>> = {};
   refreshed = 0;
   /** The clock the demo token expiry follows (tests move it). */
   clock: () => Date = () => new Date();
@@ -199,8 +201,19 @@ export class MockAdsProvider implements AdsProvider {
     if (campaign) campaign.dailyBudgetMinor = dailyBudgetMinor;
   }
 
+  async adImages(_env: unknown, _token: TokenBundle, account: AccountRef, hashes: string[]) {
+    this.reads.push(`adImages:${account.externalId}`);
+    if (this.failNext.adImages) {
+      const error = this.failNext.adImages;
+      delete this.failNext.adImages;
+      throw error;
+    }
+    return (this.images[account.externalId] ?? []).filter((hash) => hashes.includes(hash)).map((hash) => ({ hash, url: `https://images.example/${hash}` }));
+  }
+
   async uploadAdImage(_env: unknown, _token: TokenBundle, account: AccountRef, { filename }: { filename: string; imageBase64: string }) {
     const hash = `img-${(this.seq += 1)}`;
+    (this.images[account.externalId] ??= []).push(hash);
     this.writes.push({ op: "upload_image", accountExternalId: account.externalId, filename, imageHash: hash });
     return { imageHash: hash };
   }
