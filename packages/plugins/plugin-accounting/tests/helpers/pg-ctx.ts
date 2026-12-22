@@ -15,7 +15,8 @@ import { freePort } from "./free-port.js";
 const here = path.dirname(fileURLToPath(import.meta.url));
 const DB_PKG = path.resolve(here, "../../../../db/node_modules");
 
-export const pgAvailable = existsSync(`${DB_PKG}/embedded-postgres/dist/index.js`) && existsSync(`${DB_PKG}/drizzle-orm/postgres-js/index.js`);
+// Postgres refuses to start as root (the VPS deploy gate).
+export const pgAvailable = process.getuid?.() !== 0 && existsSync(`${DB_PKG}/embedded-postgres/dist/index.js`) && existsSync(`${DB_PKG}/drizzle-orm/postgres-js/index.js`);
 
 export interface TestIssue {
   id: string;

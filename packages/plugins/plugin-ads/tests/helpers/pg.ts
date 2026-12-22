@@ -17,6 +17,7 @@ const EMBEDDED = join(PLUGIN_ROOT, "../../db/node_modules/embedded-postgres/dist
 type PgClient = { query: (sql: string, values?: unknown[]) => Promise<{ rows: unknown[]; rowCount: number | null }>; connect: () => Promise<void>; end: () => Promise<void> };
 
 export async function embeddedAvailable(): Promise<boolean> {
+  if (process.getuid?.() === 0) return false; // Postgres refuses to start as root
   try {
     await import(EMBEDDED);
     return true;

@@ -58,7 +58,8 @@ describe("as at today: pure rules", () => {
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const DB_PKG = path.resolve(here, "../../../db/node_modules");
-const available = existsSync(`${DB_PKG}/embedded-postgres/dist/index.js`) && existsSync(`${DB_PKG}/drizzle-orm/postgres-js/index.js`);
+// Postgres refuses to start as root (the VPS deploy gate).
+const available = process.getuid?.() !== 0 && existsSync(`${DB_PKG}/embedded-postgres/dist/index.js`) && existsSync(`${DB_PKG}/drizzle-orm/postgres-js/index.js`);
 const CO = "co-asat";
 const BILLING = "partnersinbiz.billing";
 
