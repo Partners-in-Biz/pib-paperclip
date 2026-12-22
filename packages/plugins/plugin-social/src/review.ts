@@ -15,8 +15,9 @@
  *   Closing the issue never approves anything.
  */
 import type { PluginContext } from "@paperclipai/plugin-sdk";
-import { reviewerAgentId, wakeIssue, type WakeActor } from "@partnersinbiz/pib-plugin-kit";
+import { wakeIssue, type WakeActor } from "@partnersinbiz/pib-plugin-kit";
 import { wakeCauseOf } from "./wake-cause.js";
+import { lookupReviewer } from "./reviewer.js";
 import { activeDelegateEntry, approverOf, delegateBlockers, delegateFacts, getDelegate, type DelegateEntry } from "./approval-delegate.js";
 import { defaultPolicy, getPolicy, policySummary, type ApprovalPolicy } from "./approval-policy.js";
 import { clientPrefix, scopeOfRow } from "./clients.js";
@@ -314,7 +315,10 @@ export async function handToSocialAgent(
 ): Promise<string | null> {
   try {
     const targets = await handoffTargets(ctx, companyId, post);
-    if (!targets.social) return null;
+    if (!targets.social) {
+      ctx.logger.warn("Social agent hand-off failed", { postId: post.id, task: input.task, error: "nobody to hand the post to" });
+      return null;
+    }
     const existing = await reviewIssueOf(ctx, companyId, post.id);
     if (existing && (await issueOpen(ctx, companyId, existing))) {
       return (await handReviewIssue(ctx, companyId, post, targets.social, input.note, input.wakeReason, input.cause)) ? existing : null;
@@ -341,7 +345,7 @@ export async function handToSocialAgent(
     await ctx.db.execute(`UPDATE ${table(ctx, "posts")} SET review_issue_id = $3 WHERE id = $1 AND company_id = $2`, [post.id, companyId, issue.id]);
     return issue.id;
   } catch (error) {
-    ctx.logger.info("Social agent hand-off skipped", { postId: post.id, task: input.task, error: errorMessage(error) });
+    ctx.logger.warn("Social agent hand-off failed", { postId: post.id, task: input.task, error: errorMessage(error) });
     return null;
   }
 }
@@ -374,7 +378,7 @@ export async function handToDelegate(ctx: PluginContext, companyId: string, post
     await ctx.db.execute(`UPDATE ${table(ctx, "posts")} SET review_issue_id = $3 WHERE id = $1 AND company_id = $2`, [post.id, companyId, issue.id]);
     return issue.id;
   } catch (error) {
-    ctx.logger.info("Social delegate hand-off skipped", { postId: post.id, error: errorMessage(error) });
+    ctx.logger.warn("Social delegate hand-off failed", { postId: post.id, error: errorMessage(error) });
     return null;
   }
 }
@@ -387,17 +391,35 @@ export async function handoffTargets(ctx: PluginContext, companyId: string, post
   return { social, person: userId ? { userId } : null };
 }
 
+export interface ReviewRouting {
+  /** The post's review issue, or null when none was opened. */
+  issueId: string | null;
+  /** Set only when a review issue should be there and is not (or is not linked to the post): why, for the caller. */
+  warning?: string;
+}
+
 /** A post moved to review: route it by the scope's policy. Never throws. */
-export async function routePostReview(ctx: PluginContext, actor: ReviewActor, post: PostRow): Promise<string | null> {
+export async function routePostReview(ctx: PluginContext, actor: ReviewActor, post: PostRow): Promise<ReviewRouting> {
   // My Social has no review stage: only the owner approves, and the Reviewer cannot open the post.
-  if (post.scope === "personal") return null;
+  if (post.scope === "personal") return { issueId: null };
   const companyId = actor.companyId;
+  let createdId: string | null = null;
   try {
     const policy = await getPolicy(ctx, companyId, scopeOfRow(post));
-    const reviewer = await reviewerAgentId(ctx, companyId);
+    const { agentId: reviewer, problem } = await lookupReviewer(ctx, companyId);
+    if (problem) ctx.logger.warn("Social review has no usable Reviewer", { postId: post.id, reason: problem });
     // No Reviewer: nothing opens (a person, or the scope's delegated approver, approves from the Social page and the Cockpit lists the post), unless the client
     // has to approve: then the Social agent gets the issue, to send the client their link.
-    if (!reviewer && !policy.requireClient) return null;
+    if (!reviewer && !policy.requireClient) {
+      // A policy that asks for the Reviewer while the plugin knows of none (no roles copy, outward review off) is not by design.
+      const reason = problem ?? (policy.requireReviewer ? "the approval policy requires the Reviewer, but Social has no Reviewer on record (Setup → Team)" : null);
+      if (reason) {
+        if (!problem) ctx.logger.warn("Social review has no usable Reviewer", { postId: post.id, reason });
+        return { issueId: null, warning: `No review issue was opened: ${reason}.` };
+      }
+      ctx.logger.info("Social review opens no issue: no Reviewer is set and the client does not approve", { postId: post.id });
+      return { issueId: null };
+    }
     const social = reviewer ? null : (await handoffTargets(ctx, companyId, post)).social;
     const person = (await personAssignee(ctx, companyId, post.owner_user_id)) ?? null;
     const personLabel = person ? `user \`${person}\` (who approves this post)` : "a board user who approves posts";
@@ -417,7 +439,7 @@ export async function routePostReview(ctx: PluginContext, actor: ReviewActor, po
         await ctx.issues.createComment(existing, "The post was sent for review again. Earlier client links no longer match it: make a new one with `request-client-approval`.", companyId);
         if ("agentId" in social) await wakeIssue(ctx, existing, companyId, "Social post sent for review again", wakeCauseOf(actor));
       }
-      return existing;
+      return { issueId: existing };
     }
     const names = await destinationNames(ctx, companyId, post);
     const pagePath = await socialPath(ctx, companyId, { tab: "posts" }, scopeOfRow(post));
@@ -439,11 +461,15 @@ export async function routePostReview(ctx: PluginContext, actor: ReviewActor, po
       wakeReason: reviewer ? "Social post needs a review" : "Social post needs the client's approval",
       wakeActor: wakeCauseOf(actor),
     });
+    createdId = issue.id;
     await ctx.db.execute(`UPDATE ${table(ctx, "posts")} SET review_issue_id = $3 WHERE id = $1 AND company_id = $2`, [post.id, companyId, issue.id]);
-    return issue.id;
+    return { issueId: issue.id };
   } catch (error) {
-    ctx.logger.info("Social review routing skipped", { postId: post.id, error: errorMessage(error) });
-    return null;
+    const message = errorMessage(error);
+    ctx.logger.warn("Social review routing failed", { postId: post.id, issueId: createdId, error: message });
+    return createdId
+      ? { issueId: createdId, warning: `The review issue was opened, but routing did not finish: ${message}.` }
+      : { issueId: null, warning: `No review issue was opened: ${message}.` };
   }
 }
 

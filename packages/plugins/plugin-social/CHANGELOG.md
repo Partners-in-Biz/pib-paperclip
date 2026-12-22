@@ -1,5 +1,13 @@
 # Social changelog
 
+## 0.39.1
+
+- `request-review` now says what happened: it returns `reviewIssueId`, and a `warning` with the reason when a review issue should have opened and did not (PAR-23020). The post stays in review. No warning for a personal post, or when no Reviewer is set and the client does not approve.
+- A scope that requires the Reviewer while Social has none on record now warns too. The cause of the two missed reviews on 22 Dec is not confirmed: the server log had no line for them.
+- A Reviewer the hourly roles copy shows as paused or failing is checked live before it is dropped.
+- A failed hand-off and an unusable Reviewer are logged at warn; the by-design "nothing opens" exit is logged at info.
+- No migration, no new capability. Rollback: deploy 0.39.0.
+
 ## 0.39.0
 
 - A post with a copy that waits for a person says "Waiting for hand post: <platform>" on the calendar, the Posts list and the post page, in place of "publishing" (PAR-22482).

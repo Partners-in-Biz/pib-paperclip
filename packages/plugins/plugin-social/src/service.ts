@@ -803,11 +803,16 @@ export async function transitionPost(ctx: PluginContext, viewer: Viewer, postId:
   }
   // Company Cockpit: the Reviewer checks posts first when one is set (best effort, never blocks the move).
   if (to === "review") {
-    await routePostReview(ctx, viewer, post);
+    const routing = await routePostReview(ctx, viewer, post);
     // No Reviewer asked for: a low-risk post with a clean owner streak needs no click (autonomy ladder).
     const inReview = await getPost(ctx, viewer.companyId, post.id);
     const auto = inReview ? await tryAutoApprove(ctx, viewer, inReview) : null;
-    return { ...(await getPostDetail(ctx, viewer, post.id)), ...(auto ? { signoff: { completed: true, pending: [], message: auto.message } } : {}) };
+    return {
+      ...(await getPostDetail(ctx, viewer, post.id)),
+      reviewIssueId: routing.issueId,
+      // An auto-approved post waits for nobody, so a missing review issue no longer matters.
+      ...(auto ? { signoff: { completed: true, pending: [], message: auto.message } } : routing.warning ? { warning: routing.warning } : {}),
+    };
   }
   // Back to draft: a link the client holds would only let them answer for a post that is no longer waiting.
   if (to === "draft" && post.status === "review") await supersedePendingLinks(ctx, viewer.companyId, post.id);
