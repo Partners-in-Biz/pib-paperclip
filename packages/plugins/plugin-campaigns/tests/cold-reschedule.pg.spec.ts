@@ -5,7 +5,7 @@
  */
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { createTestHarness } from "@paperclipai/plugin-sdk/testing";
-import { campaignSenderKey } from "../src/domain.js";
+import { campaignMessageKey, campaignSenderKey } from "../src/domain.js";
 import { laneDayEnd } from "../src/cold-lane.js";
 import { addSuppression } from "../src/db.js";
 import manifest from "../src/manifest.js";
@@ -42,6 +42,8 @@ describe.skipIf(!available)("cold steps (postgres)", () => {
   let issues: ReturnType<typeof vi.spyOn>;
   /** Fails the first statement that matches, before or after it ran, like a crash there. */
   let crash: { on: RegExp; when: "before" | "after" } | null;
+  /** Something else that happens just before the first statement that matches. */
+  let meanwhile: { on: RegExp; run: () => Promise<unknown> } | null;
 
   beforeAll(async () => {
     h = await startPg();
@@ -95,12 +97,25 @@ describe.skipIf(!available)("cold steps (postgres)", () => {
     requests = [];
     mailbox = () => null;
     crash = null;
+    meanwhile = null;
     host = createTestHarness({ manifest, config: { timezone: "Africa/Johannesburg", publicBaseUrl: "https://paperclip.test" } });
     host.seed({ companies: [{ id: CO, issuePrefix: "PIB", name: "PiB" } as never], agents: [{ id: "agent-camp", companyId: CO, name: "Campaigner", status: "idle" } as never] });
     const ctx = host.ctx as unknown as { db: unknown; events: { emit: (name: string, companyId: string, payload: Request) => Promise<void> } };
     ctx.db = {
       ...h.ctx.db,
+      query: async (sql: string, params?: unknown[]) => {
+        if (crash?.on.test(sql)) {
+          crash = null;
+          throw new Error("crash");
+        }
+        return h.ctx.db.query(sql, params);
+      },
       execute: async (sql: string, params?: unknown[]) => {
+        const race = meanwhile?.on.test(sql) ? meanwhile : null;
+        if (race) {
+          meanwhile = null;
+          await race.run();
+        }
         const hit = crash?.on.test(sql) ? crash : null;
         if (hit) crash = null;
         if (hit?.when === "before") throw new Error("crash");
@@ -276,16 +291,72 @@ describe.skipIf(!available)("cold steps (postgres)", () => {
     await q(`UPDATE ${N}.campaign_enrollments SET sending_key = $1`, [KEY]);
     await sweep();
     expect((await row()).sending_key).toBe(KEY);
-    await q(`UPDATE ${N}.campaign_enrollments SET sending_key = 'campaigns:sms:e1:1'`);
+    const messageKey = campaignMessageKey("e1", 1);
+    await q(`UPDATE ${N}.campaign_enrollments SET sending_key = $1`, [messageKey]);
     await pass();
     await sweep();
-    expect((await row()).sending_key).toBe("campaigns:sms:e1:1");
+    expect((await row()).sending_key).toBe(messageKey);
     await q(`UPDATE ${N}.campaign_enrollments SET sending_key = NULL`);
     await due();
     await pass();
     await sweep();
     expect((await row()).sending_key).toBe(KEY);
   });
+
+  it("the sweep goes on after a step that fails", async () => {
+    await addContact("second");
+    await enroll("e2", "cold", "second");
+    for (const id of ["e1", "e2"]) {
+      const key = `campaigns:step:${id}:1`;
+      await q(`UPDATE ${N}.campaign_enrollments SET sending_key = $2 WHERE id = $1`, [id, key]);
+      await q(
+        `INSERT INTO ${N}.outbox (key, company_id, event, payload, status, attempts, next_attempt_at, settled_at, result)
+         VALUES ($1, $2, 'mail.send.requested', '{"cold": true}', 'done', 1, now(), now() - interval '11 minutes', $3::jsonb)`,
+        [key, CO, JSON.stringify(sent(key))],
+      );
+    }
+    crash = { on: /INSERT INTO \S+\.campaign_step_events/, when: "before" };
+    await sweep();
+    expect(crash).toBeNull();
+    expect([(await row("e1")).step_position, (await row("e2")).step_position]).toEqual([1, 2]);
+    await sweep();
+    expect((await row("e1")).step_position).toBe(2);
+  });
+
+  const READS: Array<[string, RegExp]> = [
+    ["follow-ups due", /SELECT e\.id, e\.step_position\s+FROM/],
+    ["country", /SELECT country FROM/],
+    ["earlier sends", /SELECT id FROM \S+\.campaign_step_events WHERE enrollment_id = \$1 AND event_type = 'sent'/],
+  ];
+  for (const [name, on] of READS) {
+    it(`a failed read of the ${name}: nothing is requested, and the step goes out on the next run`, async () => {
+      crash = { on, when: "before" };
+      await due();
+      expect(crash).toBeNull();
+      expect(requests).toHaveLength(0);
+      expect(await outbox()).toHaveLength(0);
+      expect(await row()).toMatchObject({ status: "running", step_position: 1, sending_key: null, open_issue_id: null });
+      await due();
+      expect(requests).toHaveLength(1);
+    });
+  }
+
+  const RACES: Array<[string, string, Partial<Row>]> = [
+    ["stopped", "status = 'stopped', next_due_at = NULL", { status: "stopped", sending_key: null }],
+    ["claimed by another run", "sending_key = 'campaigns:step:e1:1'", { sending_key: KEY }],
+    ["given an issue", "open_issue_id = 'issue-9'", { open_issue_id: "issue-9", sending_key: null }],
+    ["moved to the next step", "step_position = 2", { step_position: 2, sending_key: null }],
+  ];
+  for (const [name, set, after] of RACES) {
+    it(`${name} between the read and the claim: nothing is requested`, async () => {
+      meanwhile = { on: /SET sending_key = \$2/, run: () => q(`UPDATE ${N}.campaign_enrollments SET ${set} WHERE id = 'e1'`) };
+      await due();
+      expect(meanwhile).toBeNull();
+      expect(requests).toHaveLength(0);
+      expect(await outbox()).toHaveLength(0);
+      expect(await row()).toMatchObject(after);
+    });
+  }
 
   it("a late sent, after the request was removed: moves on, no second email", async () => {
     mailbox = (p) => wait(p.key);
@@ -385,6 +456,73 @@ describe.skipIf(!available)("cold steps (postgres)", () => {
       await answer(result(KEY, { status: "failed", permanent: true, error: "Refused" }));
       await stopped(/Refused/);
     });
+  });
+
+  describe("the contact has left the CRM", () => {
+    const outbound = async () => {
+      await q(`UPDATE ${N}.campaigns SET icp_id = NULL`);
+      await q(`UPDATE ${N}.crm_contacts SET tags = ARRAY['outbound:x']`);
+    };
+    const leave = () => q(`UPDATE ${N}.crm_contacts SET deleted = true`);
+    const stopped = async (why: RegExp) => {
+      expect(issues).not.toHaveBeenCalled();
+      expect(await row()).toMatchObject({ status: "stopped", next_due_at: null, sending_key: null, open_issue_id: null });
+      expect((await events("failed")).map((event) => event.meta.why)).toEqual([expect.stringMatching(why)]);
+    };
+
+    it("after a step was put off: it stops, no issue", async () => {
+      await outbound();
+      mailbox = (p) => wait(p.key);
+      await due();
+      expect(requests).toHaveLength(1);
+      await leave();
+      await makeDue();
+      await due();
+      expect(requests).toHaveLength(1);
+      await stopped(/no longer in the CRM/);
+    });
+    it("on issue delivery: it stops, no issue", async () => {
+      await outbound();
+      await q(`UPDATE ${N}.campaigns SET delivery = 'issue'`);
+      await leave();
+      await due();
+      await stopped(/no longer in the CRM/);
+    });
+    it("attempts used up on a cold request: it stops, no issue", async () => {
+      await outbound();
+      await due();
+      await leave();
+      await q(`UPDATE ${N}.outbox SET attempts = 20, next_attempt_at = now()`);
+      await sweep();
+      await stopped(/No answer/);
+    });
+    it("a late sent for the step that was put off still moves it on", async () => {
+      await outbound();
+      mailbox = (p) => wait(p.key);
+      await due();
+      await leave();
+      await answer(sent(KEY));
+      expect(await row()).toMatchObject({ status: "running", step_position: 2 });
+      expect(await events("sent")).toHaveLength(1);
+    });
+    it("attempts used up on an ordinary request: still handed to a person", async () => {
+      await q(`UPDATE ${N}.campaigns SET icp_id = NULL`);
+      await due();
+      await leave();
+      await q(`UPDATE ${N}.outbox SET attempts = 20, next_attempt_at = now()`);
+      await sweep();
+      expect(issues).toHaveBeenCalledTimes(1);
+      expect((await row()).status).toBe("running");
+    });
+    for (const delivery of ["email", "issue"]) {
+      it(`a list member who is gone, ${delivery} delivery: still handed to a person`, async () => {
+        await q(`UPDATE ${N}.campaigns SET icp_id = NULL, delivery = $1`, [delivery]);
+        await q(`UPDATE ${N}.campaign_enrollments SET contact_id = 'member:m1'`);
+        await due();
+        expect(issues).toHaveBeenCalledTimes(1);
+        expect((await row()).status).toBe("running");
+      });
+    }
   });
 
   it("an ordinary send ignores retryAt, as before", async () => {

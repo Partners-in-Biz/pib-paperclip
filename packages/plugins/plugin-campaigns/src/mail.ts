@@ -108,7 +108,7 @@ import { PLUGIN_ID } from "./namespace.js";
 import { replyOrigin, sendFailedOrigin } from "./origins.js";
 import { assigneeFields, workOwner } from "./owner.js";
 import { projectForCampaign } from "./projects.js";
-import { recipientRef, recipientsByEmail, resolveRecipient } from "./recipient.js";
+import { recipientKind, recipientRef, recipientsByEmail, resolveRecipient } from "./recipient.js";
 import { resolveEmailSender, senderDisplayName, type EmailSender } from "./sender.js";
 import { announceSuppression, suppressAddress, suppressionPayload } from "./suppress.js";
 import { afterNegativeEvent } from "./auto-pause.js";
@@ -325,6 +325,18 @@ export function isColdStep(campaign: Pick<CampaignDraft, "icpId"> | null, tags: 
 }
 
 /**
+ * Whether a step must be treated as cold before it is handed to a person. A contact who has left the CRM took the
+ * `outbound:*` tag along, and a step that was put off has no request left that says it was cold: unknown counts as cold.
+ * A list member never carries the tag.
+ */
+export function mayBeColdStep(campaign: Pick<CampaignDraft, "icpId"> | null, contactId: string, contact: { tags?: readonly string[] | null } | null): boolean {
+  return isColdStep(campaign, contact?.tags) || (!contact && recipientKind(contactId) === "contact");
+}
+
+/** Why a step to a contact who is not in the CRM stops. */
+export const CONTACT_GONE = "This contact is no longer in the CRM";
+
+/**
  * A cold step that cannot go out stops the enrollment, with the reason on its history. Never an issue: whoever picked it
  * up would send cold mail from their own mailbox, outside the lane and its limits (S5-06).
  */
@@ -365,7 +377,7 @@ async function coldSendFacts(ctx: PluginContext, campaign: CampaignDraft, enroll
 
 /**
  * Sends one due step of an active email campaign. A suppressed address stops
- * the enrollment, as does a contact the send-time gate now leaves out (`stepGate`); a contact without an address gets the usual step issue; a
+ * the enrollment, as does a contact the send-time gate now leaves out (`stepGate`); a contact without an address gets the usual step issue, or stops when the step is or may be cold; a
  * campaign with no sender (a client without a connected mailbox) sends nothing
  * and says so (`held`): its email must never go out as PiB.
  */
@@ -378,8 +390,8 @@ export async function sendCampaignStep(
   const to = campaignAddress(contact?.emails);
   const cold = isColdStep(campaign, contact?.tags);
   if (!contact || !to) {
-    if (cold) {
-      await stopColdStep(ctx, enrollment, "This contact has no email address in the CRM");
+    if (mayBeColdStep(campaign, enrollment.contactId, contact)) {
+      await stopColdStep(ctx, enrollment, contact ? "This contact has no email address in the CRM" : CONTACT_GONE);
       return "stopped";
     }
     await input.issueFallback("This contact has no email address in the CRM, so the step was not emailed. Reach them another way, then mark this issue done.");
@@ -550,7 +562,7 @@ async function isPutOffColdStep(ctx: PluginContext, enrollment: EnrollmentDraft,
   if (record(row.payload).cold === true) return true;
   const campaign = await getCampaign(ctx, enrollment.campaignId);
   if (campaign && isColdCampaign(campaign)) return true;
-  return isColdStep(campaign, (await resolveRecipient(ctx, enrollment.companyId, enrollment.contactId))?.tags);
+  return mayBeColdStep(campaign, enrollment.contactId, await resolveRecipient(ctx, enrollment.companyId, enrollment.contactId));
 }
 
 async function applySendResult(ctx: PluginContext, row: OutboxRow, result: MailSendResult): Promise<"advanced" | "failed" | "ignored"> {
@@ -691,17 +703,25 @@ export async function failStep(ctx: PluginContext, enrollment: EnrollmentDraft, 
   return "issue";
 }
 
-/** Recovers steps a crash left between two writes. Never throws: redelivery goes on without it. */
+/** Recovers steps a crash left between two writes. Never throws, and one step that fails does not hold up the others. */
 async function sweepColdSteps(ctx: PluginContext): Promise<void> {
   try {
     const released = await releaseStrandedSteps(ctx);
     if (released) ctx.logger.warn("Campaign steps with no send request are due again", { released });
-    for (const key of await unappliedColdKeys(ctx)) {
-      const row = await outboxStatus(ctx, key);
-      if (row?.result) await applySendResult(ctx, row, row.result as unknown as MailSendResult);
-    }
   } catch (error) {
     ctx.logger.error("Campaign step sweep failed", { error: message(error) });
+  }
+  const keys = await unappliedColdKeys(ctx).catch((error) => {
+    ctx.logger.error("Campaign step sweep failed", { error: message(error) });
+    return [];
+  });
+  for (const key of keys) {
+    try {
+      const row = await outboxStatus(ctx, key);
+      if (row?.result) await applySendResult(ctx, row, row.result as unknown as MailSendResult);
+    } catch (error) {
+      ctx.logger.error("Campaign step sweep failed", { key, error: message(error) });
+    }
   }
 }
 

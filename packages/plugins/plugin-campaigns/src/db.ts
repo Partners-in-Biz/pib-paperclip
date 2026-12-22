@@ -961,6 +961,7 @@ export async function unappliedColdKeys(ctx: PluginContext): Promise<string[]> {
        FROM ${table(ctx, "campaign_enrollments")} e
        JOIN ${table(ctx, "outbox")} o ON o.key = e.sending_key
       WHERE o.status = 'done' AND o.payload->>'cold' = 'true' AND o.settled_at < now() - interval '10 minutes'
+      ORDER BY o.settled_at, o.key
       LIMIT 200`,
   );
   return rows.map((row) => row.key);

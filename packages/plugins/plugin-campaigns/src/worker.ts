@@ -198,7 +198,7 @@ import {
 } from "@partnersinbiz/pib-plugin-kit";
 import type { PluginEvent } from "@paperclipai/plugin-sdk";
 import { onMailDelivery } from "./delivery.js";
-import { abSuggestionFor, campaignAssignee, handSentEmail, isColdStep, onMailReceived, onSendResult, openIssueOnce, personalVars, redeliverMail, sendCampaignStep, stepGate, stopColdStep } from "./mail.js";
+import { abSuggestionFor, CONTACT_GONE, campaignAssignee, handSentEmail, mayBeColdStep, onMailReceived, onSendResult, openIssueOnce, personalVars, redeliverMail, sendCampaignStep, stepGate, stopColdStep } from "./mail.js";
 import { customKeysOf, gapSentences, hasBlockingGap, mergeGaps } from "./merge.js";
 import { listMergeValuesTool, setMergeValuesTool } from "./merge-values.js";
 import { PLUGIN_ID } from "./namespace.js";
@@ -1776,8 +1776,8 @@ async function openDueSteps(ctx: PluginContext) {
       // Issue delivery: never ask anyone to email an address that unsubscribed or bounced.
       const contact = await projectedContact(ctx, ctx.db.namespace, enrollment.companyId, enrollment.contactId);
       // A cold step is never sent by hand (S5-06): it stops here, with the reason.
-      if (isColdStep(campaign, contact?.tags)) {
-        await stopColdStep(ctx, enrollment, "This campaign hands its emails to a person, and a cold email is never sent by hand");
+      if (mayBeColdStep(campaign, enrollment.contactId, contact)) {
+        await stopColdStep(ctx, enrollment, !contact ? CONTACT_GONE : "This campaign hands its emails to a person, and a cold email is never sent by hand");
         continue;
       }
       const address = campaignAddress(contact?.emails);
