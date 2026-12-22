@@ -42,7 +42,7 @@ describe("plugin Postgres tests as root", () => {
       file.text
         .split("\n")
         .map((line, i, lines) => ({ at: `${file.name}:${i + 1}`, line, next: lines.slice(i, i + 3).join("\n") }))
-        .filter(({ line, next }) => /process\.env\.CI\b/.test(line) && /expect\(\w*available\b/i.test(next))
+        .filter(({ line, next }) => /process\.env\.CI\b(?!\s*=[^=])/.test(line) && /expect\(\w*available\b/i.test(next))
         .filter(({ line }) => !line.includes("getuid"))
         .map(({ at }) => at),
     );
