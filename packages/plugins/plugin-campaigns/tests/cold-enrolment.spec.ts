@@ -149,7 +149,7 @@ describe("a failed gate read holds the step (S6)", () => {
       await harness.runJob("open-due-steps");
       expect(s.campaign_enrollments![0]).toMatchObject({ status: "stopped", next_due_at: null, open_issue_id: null });
     });
-    it("an outbound: contact whose gate read throws gets no issue and the enrollment is held as it was", async () => {
+    it("an outbound: contact is never sent to by hand (S5-06): no issue, stopped, even when the gate read throws", async () => {
       const s = handSent("olly");
       const { harness, db } = await boot({ store: s });
       const query = db.query.bind(db);
@@ -158,7 +158,7 @@ describe("a failed gate read holds the step (S6)", () => {
         return query(sql, params as never);
       }) as typeof db.query;
       await harness.runJob("open-due-steps");
-      expect(s.campaign_enrollments![0]).toMatchObject({ status: "running", step_position: 1, next_due_at: PAST, open_issue_id: null });
+      expect(s.campaign_enrollments![0]).toMatchObject({ status: "stopped", step_position: 1, next_due_at: null, open_issue_id: null });
     });
   });
 });

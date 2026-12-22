@@ -29,6 +29,8 @@ import {
   outboxStatus,
   getCrmCompany,
   mailSenderFields,
+  coldTimeZones,
+  type ColdSend,
   MAIL_EVENTS,
   receiveOnce,
   redeliver,
@@ -59,7 +61,16 @@ import {
   stopEnrollment,
   stopEnrollmentsForSender,
   type SentEvent,
+  claimColdStep,
+  coldFollowUpsDue,
   contactBasisSource,
+  contactCountry,
+  deferColdStep,
+  dropUnsentRequest,
+  hasSentStep,
+  releaseStrandedSteps,
+  stopColdEnrollment,
+  unappliedColdKeys,
 } from "./db.js";
 import {
   abSuggestion,
@@ -86,6 +97,7 @@ import {
 } from "./domain.js";
 import { CHANNEL_LABELS } from "./channels.js";
 import { isColdCampaign, isOutboundContact } from "./client-exclusion.js";
+import { laneDayEnd } from "./cold-lane.js";
 import { jevConfigFor, REPLY_QUESTIONS, replyState } from "./jev.js";
 import { appendHtmlFooter, emailFooter, unsubscribeLinks } from "./links.js";
 import { readCampaignPreferences, readEmailBasisGate } from "./preferences.js";
@@ -307,6 +319,50 @@ export async function stepGate(
   return audience.eligible.some((contact) => contact.id === input.contactId) ? "send" : "stop";
 }
 
+/** A cold step (S5): every step of an icp campaign, and any step to a contact tagged `outbound:*`. */
+export function isColdStep(campaign: Pick<CampaignDraft, "icpId"> | null, tags: readonly string[] | null | undefined): boolean {
+  return Boolean(campaign && isColdCampaign(campaign)) || isOutboundContact(tags ?? []);
+}
+
+/**
+ * A cold step that cannot go out stops the enrollment, with the reason on its history. Never an issue: whoever picked it
+ * up would send cold mail from their own mailbox, outside the lane and its limits (S5-06).
+ */
+export async function stopColdStep(ctx: PluginContext, enrollment: EnrollmentDraft, reason: string): Promise<void> {
+  // The reason first: after a crash here the step is still open, and stopping it again adds nothing twice.
+  await insertStepEventOnce(ctx, {
+    companyId: enrollment.companyId,
+    campaignId: enrollment.campaignId,
+    enrollmentId: enrollment.id,
+    stepPosition: enrollment.stepPosition,
+    eventType: "failed",
+    variant: enrollment.variant,
+    sourceKey: `cold-stopped:${campaignMailKey(enrollment.id, enrollment.stepPosition)}`,
+    meta: { channel: "email", cold: true, why: reason.slice(0, 500) },
+  });
+  await stopColdEnrollment(ctx, enrollment);
+  ctx.logger.warn("Cold campaign step stopped", { campaignId: enrollment.campaignId, enrollmentId: enrollment.id, step: enrollment.stepPosition, reason });
+}
+
+/** What the Mailbox needs to apply the cold window and caps, read fresh at each attempt. Throws when a read fails: nothing is requested then. */
+async function coldSendFacts(ctx: PluginContext, campaign: CampaignDraft, enrollment: EnrollmentDraft, checkedAt: Date): Promise<ColdSend> {
+  const facts = {
+    timeZones: coldTimeZones(await contactCountry(ctx, enrollment.companyId, enrollment.contactId)),
+    checkedAt: checkedAt.toISOString(),
+    campaignId: campaign.id,
+    enrollmentId: enrollment.id,
+  };
+  if (await hasSentStep(ctx, enrollment.id)) return { ...facts, step: "follow_up" };
+  const cap = campaign.poolPolicy?.dailyCap;
+  const due = await coldFollowUpsDue(ctx, enrollment.companyId, laneDayEnd(checkedAt).toISOString());
+  return {
+    ...facts,
+    step: "first",
+    poolDailyCap: typeof cap === "number" ? cap : null,
+    followUpsDue: due.map((item) => ({ key: campaignMailKey(item.enrollmentId, item.stepPosition), enrollmentId: item.enrollmentId })),
+  };
+}
+
 /**
  * Sends one due step of an active email campaign. A suppressed address stops
  * the enrollment, as does a contact the send-time gate now leaves out (`stepGate`); a contact without an address gets the usual step issue; a
@@ -320,7 +376,12 @@ export async function sendCampaignStep(
   const { campaign, enrollment, step } = input;
   const contact = await resolveRecipient(ctx, enrollment.companyId, enrollment.contactId);
   const to = campaignAddress(contact?.emails);
+  const cold = isColdStep(campaign, contact?.tags);
   if (!contact || !to) {
+    if (cold) {
+      await stopColdStep(ctx, enrollment, "This contact has no email address in the CRM");
+      return "stopped";
+    }
     await input.issueFallback("This contact has no email address in the CRM, so the step was not emailed. Reach them another way, then mark this issue done.");
     return "issue";
   }
@@ -334,6 +395,8 @@ export async function sendCampaignStep(
     await saveEnrollment(ctx, { ...enrollment, status: "stopped", nextDueAt: null });
     return "stopped";
   }
+  // Before the checks are read, so the Mailbox never takes them for newer than they are.
+  const checkedAt = new Date();
   const gate = await stepGate(ctx, { companyId: enrollment.companyId, campaign, step, contactId: contact.id, tags: contact.tags ?? [] });
   if (gate === "hold") {
     if (firstHeldLog(`${campaign.id}:email:gate-unreadable`)) ctx.logger.warn("Campaign email held: the gate could not be read", { campaignId: campaign.id });
@@ -372,8 +435,9 @@ export async function sendCampaignStep(
     marketing: true,
     // Cold (W1-25, kit 0.44.0): an icp campaign's every step, and any contact tagged `outbound:*`. The Mailbox never
     // sends it through Resend/SES or the default account; in wave 1 it fails unless the company is in dry run.
-    ...(isColdCampaign(campaign) || isOutboundContact(contact.tags ?? []) ? { cold: true } : {}),
+    ...(cold ? { cold: true, coldSend: await coldSendFacts(ctx, campaign, enrollment, checkedAt) } : {}),
   };
+  if (cold) return requestColdStep(ctx, enrollment, payload);
   const { created } = await enqueue(ctx, enrollment.companyId, MAIL_EVENTS.sendRequested, payload as unknown as { key: string } & Record<string, unknown>);
   await saveEnrollment(ctx, { ...enrollment, sendingKey: key });
   if (!created) {
@@ -384,6 +448,28 @@ export async function sendCampaignStep(
       await applySendResult(ctx, existing, stored ?? { key, status: "failed", permanent: true, error: existing.last_error ?? "Send failed", context: payload.context });
     }
   }
+  return "sent";
+}
+
+/**
+ * Requests a cold step: `sending_key` first, then the request, and no write to the enrollment after it, because the answer
+ * can arrive before `enqueue` returns. A crash between the two is undone by `releaseStrandedSteps`.
+ */
+async function requestColdStep(ctx: PluginContext, enrollment: EnrollmentDraft, payload: MailSendRequested): Promise<"sent" | "held"> {
+  const { key } = payload;
+  if (!(await claimColdStep(ctx, enrollment, key))) return "held";
+  const request = () => enqueue(ctx, enrollment.companyId, MAIL_EVENTS.sendRequested, payload as unknown as { key: string } & Record<string, unknown>);
+  if ((await request()).created) return "sent";
+  const existing = await outboxStatus(ctx, key);
+  if (existing && existing.status !== "pending") {
+    const stored = (existing.result ?? null) as MailSendResult | null;
+    await applySendResult(ctx, existing, stored ?? { key, status: "failed", permanent: true, error: existing.last_error ?? "Send failed", context: payload.context });
+    return "sent";
+  }
+  // Left from an attempt that was put off just before a crash: its checks are old, so ask again with today's.
+  // The Mailbox knows the key, so this cannot send twice.
+  await dropUnsentRequest(ctx, key);
+  await request();
   return "sent";
 }
 
@@ -414,27 +500,64 @@ export async function onSendResult(ctx: PluginContext, event: PluginEvent): Prom
   const result = asSendResult(event.payload);
   if (!result) return;
   try {
-    await handleSendResult(ctx, result);
+    await handleSendResult(ctx, result, event.companyId);
   } catch (error) {
     ctx.logger.error("Campaign send result failed", { key: result.key, error: message(error) });
   }
 }
 
-export async function handleSendResult(ctx: PluginContext, result: MailSendResult): Promise<"advanced" | "failed" | "retrying" | "ignored"> {
+/** When the Mailbox asks for a cold send again (`retryAt`), as ISO; null when it does not say, or not readably. */
+function retryTime(result: MailSendResult): string | null {
+  const at = typeof result.retryAt === "string" ? Date.parse(result.retryAt) : Number.NaN;
+  return Number.isNaN(at) ? null : new Date(at).toISOString();
+}
+
+export async function handleSendResult(ctx: PluginContext, result: MailSendResult, companyId?: string): Promise<"advanced" | "failed" | "retrying" | "deferred" | "ignored"> {
   if (result.status === "failed" && !result.permanent) {
+    const retryAt = retryTime(result);
+    if (retryAt) {
+      const asked = await outboxStatus(ctx, result.key);
+      if (asked && record(asked.payload).cold === true) {
+        // Waiting is not a failed attempt. The enrollment first, then the request: a crash between leaves a request the next attempt replaces.
+        const enrollmentId = enrollmentIdOf(result);
+        const deferred = enrollmentId ? await deferColdStep(ctx, enrollmentId, result.key, retryAt) : false;
+        await dropUnsentRequest(ctx, result.key);
+        return deferred ? "deferred" : "ignored";
+      }
+    }
     await noteOutboxError(ctx, result.key, result.error ?? "Send failed; will retry");
     return "retrying";
   }
   const row = await settleOutbox(ctx, result.key, result as unknown as Record<string, unknown>, result.status === "sent" ? "done" : "failed");
-  if (!row) return "ignored";
-  return applySendResult(ctx, row, result);
+  if (row) return applySendResult(ctx, row, result);
+  // Sent after all, once the request was removed (it had been put off): a cold step still moves on, so it is not asked for again.
+  if (result.status !== "sent" || !companyId || (await outboxStatus(ctx, result.key))) return "ignored";
+  // The address went with the request: read again, because a reply is matched to the send by it.
+  const enrollmentId = enrollmentIdOf(result);
+  const enrollment = enrollmentId ? await enrollmentById(ctx, enrollmentId) : null;
+  const email = enrollment && campaignAddress((await resolveRecipient(ctx, companyId, enrollment.contactId))?.emails);
+  const payload = email ? { to: [{ email }] } : {};
+  return applySendResult(ctx, { key: result.key, company_id: companyId, event: MAIL_EVENTS.sendRequested, payload, status: "done", attempts: 0, last_error: null, result: null }, result);
+}
+
+function enrollmentIdOf(result: MailSendResult): string | null {
+  return (typeof result.context?.id === "string" && result.context.id) || /^campaigns:step:(.+):(\d+)$/.exec(result.key)?.[1] || null;
+}
+
+/** A cold step that was put off waits without a `sending_key`; a late `sent` for that same step still counts. */
+async function isPutOffColdStep(ctx: PluginContext, enrollment: EnrollmentDraft, row: OutboxRow): Promise<boolean> {
+  if (enrollment.sendingKey || enrollment.openIssueId || campaignMailKey(enrollment.id, enrollment.stepPosition) !== row.key) return false;
+  if (record(row.payload).cold === true) return true;
+  const campaign = await getCampaign(ctx, enrollment.campaignId);
+  if (campaign && isColdCampaign(campaign)) return true;
+  return isColdStep(campaign, (await resolveRecipient(ctx, enrollment.companyId, enrollment.contactId))?.tags);
 }
 
 async function applySendResult(ctx: PluginContext, row: OutboxRow, result: MailSendResult): Promise<"advanced" | "failed" | "ignored"> {
-  const match = /^campaigns:step:(.+):(\d+)$/.exec(result.key);
-  const enrollmentId = (typeof result.context?.id === "string" && result.context.id) || match?.[1] || null;
+  const enrollmentId = enrollmentIdOf(result);
   const enrollment = enrollmentId ? await enrollmentById(ctx, enrollmentId) : null;
-  if (!enrollment || enrollment.companyId !== row.company_id || enrollment.sendingKey !== result.key) return "ignored";
+  if (!enrollment || enrollment.companyId !== row.company_id) return "ignored";
+  if (enrollment.sendingKey !== result.key && !(result.status === "sent" && (await isPutOffColdStep(ctx, enrollment, row)))) return "ignored";
   const steps = await listSteps(ctx, enrollment.campaignId);
 
   if (result.status === "failed") {
@@ -454,7 +577,7 @@ async function applySendResult(ctx: PluginContext, row: OutboxRow, result: MailS
       await saveEnrollment(ctx, { ...enrollment, sendingKey: null, status: "stopped", nextDueAt: null });
       return "failed";
     }
-    await failStep(ctx, enrollment, steps, result.error ?? "The Mailbox could not send it");
+    await failStep(ctx, enrollment, steps, result.error ?? "The Mailbox could not send it", record(row.payload).cold === true);
     return "failed";
   }
 
@@ -511,14 +634,20 @@ async function applySendResult(ctx: PluginContext, row: OutboxRow, result: MailS
 /**
  * The step could not be sent: a person sends it (email) or looks into it (SMS and
  * WhatsApp, which nobody can send by hand); marking the issue done moves the
- * contact on, cancelling it stops the campaign for them.
+ * contact on, cancelling it stops the campaign for them. A cold email step gets no
+ * issue: it stops with the reason (`stopColdStep`). `askedCold` is what the request
+ * itself said, for when the contact's tags cannot be read any more.
  */
-export async function failStep(ctx: PluginContext, enrollment: EnrollmentDraft, steps: CampaignStepDraft[], error: string): Promise<void> {
+export async function failStep(ctx: PluginContext, enrollment: EnrollmentDraft, steps: CampaignStepDraft[], error: string, askedCold = false): Promise<"issue" | "stopped"> {
   const [campaign, contact] = await Promise.all([
     getCampaign(ctx, enrollment.campaignId),
     resolveRecipient(ctx, enrollment.companyId, enrollment.contactId).catch(() => null),
   ]);
   const raw = stepFor(steps, enrollment.stepPosition, enrollment.variant, enrollment.enrolledAt);
+  if (askedCold || ((!raw || stepChannel(raw) === "email") && isColdStep(campaign, contact?.tags))) {
+    await stopColdStep(ctx, enrollment, error);
+    return "stopped";
+  }
   const vars = raw ? await personalVars(ctx, enrollment.companyId, campaign, contact) : null;
   const filled = raw && vars ? personalStep(raw, vars) : null;
   const name = contact?.name ?? enrollment.contactId;
@@ -559,18 +688,34 @@ export async function failStep(ctx: PluginContext, enrollment: EnrollmentDraft, 
     projectId: await projectForCampaign(ctx, enrollment.companyId, campaign),
   });
   await saveEnrollment(ctx, { ...enrollment, sendingKey: null, openIssueId: issueId });
+  return "issue";
 }
 
-/** Job: re-emit unanswered requests, then hand exhausted ones to a person. */
+/** Recovers steps a crash left between two writes. Never throws: redelivery goes on without it. */
+async function sweepColdSteps(ctx: PluginContext): Promise<void> {
+  try {
+    const released = await releaseStrandedSteps(ctx);
+    if (released) ctx.logger.warn("Campaign steps with no send request are due again", { released });
+    for (const key of await unappliedColdKeys(ctx)) {
+      const row = await outboxStatus(ctx, key);
+      if (row?.result) await applySendResult(ctx, row, row.result as unknown as MailSendResult);
+    }
+  } catch (error) {
+    ctx.logger.error("Campaign step sweep failed", { error: message(error) });
+  }
+}
+
+/** Job: recover what a crash left, re-emit unanswered requests, then hand exhausted ones to a person (a cold one stops). */
 export async function redeliverMail(ctx: PluginContext): Promise<{ emitted: number; failed: number; handedOver: number }> {
+  await sweepColdSteps(ctx);
   const counts = await redeliver(ctx);
   let handedOver = 0;
   for (const enrollment of await enrollmentsWithFailedSend(ctx)) {
     try {
       if (!(await configSaved(ctx, enrollment.companyId))) continue;
       if (!(await isModuleEnabled(ctx, enrollment.companyId, PLUGIN_ID))) continue;
-      await failStep(ctx, enrollment, await listSteps(ctx, enrollment.campaignId), enrollment.lastError ?? "No answer from the Mailbox");
-      handedOver += 1;
+      const outcome = await failStep(ctx, enrollment, await listSteps(ctx, enrollment.campaignId), enrollment.lastError ?? "No answer from the Mailbox", enrollment.cold);
+      if (outcome === "issue") handedOver += 1;
     } catch (error) {
       ctx.logger.error("Campaign failed-send handover failed", { enrollmentId: enrollment.id, error: message(error) });
     }
