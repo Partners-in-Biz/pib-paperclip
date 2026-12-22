@@ -2,6 +2,7 @@
  * Turns what an agent or a person asks for into a checked proposal payload: which account, which campaign, the numbers in minor units,
  * what it adds to the month. Reads the registry (accounts, synced campaigns) so a proposal can only name things that exist in its scope.
  */
+import { placementLabels, placementTargeting, placementsFrom } from "./placements.js";
 import { assertSetsMayResume } from "./campaign-set-state.js";
 import { AdsError, minorField, objectParams, optionalString, requiredString, stringList } from "./domain.js";
 import { addDays, isDay, todayIn } from "./dates.js";
@@ -287,7 +288,10 @@ export async function normalizeProposal(rt: AdsRuntime, scope: ScopeRow, input: 
     if (ageMax < 18 || ageMax > 65) throw new AdsError("targeting.ageMax must be 18-65");
     if (ageMax < ageMin) throw new AdsError("targeting.ageMax is less than ageMin");
     const interests = Array.isArray(targeting.interests) ? targeting.interests.filter((i) => typeof i === "object" && i !== null && typeof (i as any).id === "string") : [];
-    const publisherPlatforms = stringList(input.publisherPlatforms, 10, 40);
+    const askedPlatforms = stringList(input.publisherPlatforms, 10, 40);
+    const placements = placementsFrom(input.placements, askedPlatforms);
+    const publisherPlatforms = placements.length ? placementTargeting(placements).publisher_platforms : askedPlatforms;
+    const onPlacements = placements.length ? ` on ${placementLabels(placements)}` : "";
     const days = startDate && endDate ? Math.round((Date.parse(`${endDate}T00:00:00Z`) - Date.parse(`${startDate}T00:00:00Z`)) / 86_400_000) + 1 : null;
     const goal = promotedObject ? ` optimising for the ${promotedObject.customEventType} event of pixel ${promotedObject.pixelId}` : "";
     const when = startDate ? ` from ${startDate}${endDate ? ` to ${endDate}` : ""}` : "";
@@ -314,6 +318,8 @@ export async function normalizeProposal(rt: AdsRuntime, scope: ScopeRow, input: 
         promotedObject,
         targeting: { countries, ageMin, ageMax, interests },
         publisherPlatforms: publisherPlatforms.length ? publisherPlatforms : null,
+        // Only when named, so a proposal without them hashes as it did before.
+        ...(placements.length ? { placements } : {}),
         notes: optionalString(input, "notes", 2000) ?? null,
         reason,
         status: "PAUSED",
@@ -322,8 +328,8 @@ export async function normalizeProposal(rt: AdsRuntime, scope: ScopeRow, input: 
       title: `New ad set "${name}"`,
       summary:
         lifetimeBudgetMinor === null
-          ? `Create "${name}" on "${campaign.name}"${goal}${when}. It spends from the campaign's own budget (no ad-set budget). It is created paused; it switches on with the campaign's approved resume.`
-          : `Create "${name}" on "${campaign.name}"${goal} with a lifetime budget of ${lifetimeBudgetMinor} minor units${when}. It is created paused; switching it on is a separate approved change.`,
+          ? `Create "${name}" on "${campaign.name}"${goal}${when}${onPlacements}. It spends from the campaign's own budget (no ad-set budget). It is created paused; it switches on with the campaign's approved resume.`
+          : `Create "${name}" on "${campaign.name}"${goal} with a lifetime budget of ${lifetimeBudgetMinor} minor units${when}${onPlacements}. It is created paused; switching it on is a separate approved change.`,
       // Under CBO the ad set adds nothing to the month: the campaign's daily budget is what spends, counted when the campaign is resumed.
       addition: lifetimeBudgetMinor === null ? { dailyMinor: 0 } : { dailyMinor: Math.ceil(lifetimeBudgetMinor / days!), fromDay: startDate! > addDays(today, 1) ? startDate : null, toDay: endDate },
       creative: null,
@@ -342,6 +348,12 @@ export async function normalizeProposal(rt: AdsRuntime, scope: ScopeRow, input: 
     const videoId = optionalString(input, "videoId", 100);
     // Meta: `video_data` needs a thumbnail, so a video creative carries an imageHash too (PAR-22505).
     if (!imageHash) throw new AdsError(videoId ? "A video creative needs a thumbnail: upload a still image with upload-ad-media and send its imageHash together with videoId." : "Supply imageHash (an image creative), or videoId with the imageHash of its thumbnail (a video creative).");
+    const verticalImageHash = optionalString(input, "verticalImageHash", 100);
+    if (verticalImageHash && videoId) throw new AdsError("verticalImageHash is for image creatives only: leave it out with videoId.");
+    // Meta: a creative that runs on Instagram as well as Facebook names the Instagram account. Only the two-image request sends it.
+    const instagramUserId = verticalImageHash ? optionalString(input, "instagramUserId", 40) : undefined;
+    if (verticalImageHash && !instagramUserId) throw new AdsError("A creative with verticalImageHash runs on Instagram too, so it needs instagramUserId: the Instagram account id connected to the Page.");
+    if (instagramUserId && !/^\d+$/.test(instagramUserId)) throw new AdsError("instagramUserId must be digits only");
     const link = requiredString(input, "link", 2000);
     if (!link.startsWith("https://")) throw new AdsError("link must start with https://");
     const headline = requiredString(input, "headline", 40);
@@ -365,6 +377,7 @@ export async function normalizeProposal(rt: AdsRuntime, scope: ScopeRow, input: 
         pageId,
         imageHash: imageHash ?? null,
         videoId: videoId ?? null,
+        ...(verticalImageHash ? { verticalImageHash, instagramUserId } : {}),
         link,
         headline,
         body,

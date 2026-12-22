@@ -1,4 +1,5 @@
 import type { JsonSchema, PluginToolDeclaration } from "@paperclipai/plugin-sdk";
+import { PLACEMENT_NAMES } from "./placements.js";
 
 function schema(required: string[], properties: Record<string, JsonSchema>): JsonSchema {
   return { type: "object", required, properties, additionalProperties: false };
@@ -125,9 +126,12 @@ const proposalFields: Record<string, JsonSchema> = {
       },
     },
   },
-  publisherPlatforms: list("create_ad_set: optional array of facebook, instagram, audience_network, messenger (automatic if not specified)."),
+  publisherPlatforms: list("create_ad_set: optional array of facebook, instagram, audience_network, messenger (automatic if not specified). With placements, leave it out."),
+  placements: list(`create_ad_set: optional, deliver only on these placements: ${PLACEMENT_NAMES.join(", ")}. facebook_stories needs facebook_feed or instagram_stories with it.`),
   pageId: str("create_ad_creative: the Page's id (digits only)."),
   imageHash: str("create_ad_creative: the image hash from upload-ad-media. Required: the image of an image creative, or the thumbnail of a video creative (with videoId)."),
+  verticalImageHash: str("create_ad_creative: optional second image (9:16) for Stories and Reels on Facebook and Instagram; imageHash (1:1) then serves Feed and everything else. Needs instagramUserId. Not with videoId."),
+  instagramUserId: str("create_ad_creative: the Instagram account id (digits) connected to the Page. Required with verticalImageHash, not used otherwise."),
   videoId: str("create_ad_creative: video creatives only, the video id from upload-ad-media. Send the thumbnail's imageHash with it."),
   link: str("create_ad_creative: the https URL this creative links to."),
   headline: str("create_ad_creative: 1-40 characters; the bold line under the image or video."),

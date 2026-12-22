@@ -237,7 +237,7 @@ export class MockAdsProvider implements AdsProvider {
   async createAdSet(_env: unknown, _token: TokenBundle, account: AccountRef, request: any) {
     this.createStatuses.push({ op: "create_adset", status: request.status });
     const externalId = `mock-adset-${(this.seq += 1)}`;
-    this.writes.push({ op: "create_adset", accountExternalId: account.externalId, campaignExternalId: request.campaignExternalId, name: request.name, lifetimeBudgetMinor: request.lifetimeBudgetMinor, ...(request.promotedObject ? { promotedObject: request.promotedObject } : {}), status: "paused" });
+    this.writes.push({ op: "create_adset", accountExternalId: account.externalId, campaignExternalId: request.campaignExternalId, name: request.name, lifetimeBudgetMinor: request.lifetimeBudgetMinor, ...(request.promotedObject ? { promotedObject: request.promotedObject } : {}), ...(request.publisherPlatforms ? { publisherPlatforms: request.publisherPlatforms } : {}), ...(request.placements ? { placements: request.placements } : {}), status: "paused" });
     (this.parts[request.campaignExternalId] ??= { adSets: [], ads: [] }).adSets.push({
       externalId,
       status: request.status ?? "ACTIVE",
@@ -252,7 +252,7 @@ export class MockAdsProvider implements AdsProvider {
 
   async createAdCreative(_env: unknown, _token: TokenBundle, account: AccountRef, request: CreateAdCreativeRequest) {
     const externalId = `mock-creative-${(this.seq += 1)}`;
-    this.writes.push({ op: "create_ad_creative", accountExternalId: account.externalId, name: request.name, pageId: request.pageId, imageHash: request.imageHash ?? null, videoId: request.videoId ?? null, link: request.link, headline: request.headline, body: request.body, cta: request.cta });
+    this.writes.push({ op: "create_ad_creative", accountExternalId: account.externalId, name: request.name, pageId: request.pageId, imageHash: request.imageHash ?? null, videoId: request.videoId ?? null, ...(request.verticalImageHash ? { verticalImageHash: request.verticalImageHash, instagramUserId: request.instagramUserId } : {}), link: request.link, headline: request.headline, body: request.body, cta: request.cta });
     this.creatives[externalId] = { body: request.body, headline: request.headline };
     return { externalId, name: request.name };
   }

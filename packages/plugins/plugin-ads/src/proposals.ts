@@ -531,7 +531,13 @@ export function inputFromPayload(p: ProposalRow): Record<string, unknown> {
   if (p.kind === "create_responsive_search_ad") return { kind: p.kind, accountId: x.accountId, adGroupExternalId: x.adGroupExternalId, headlines: x.headlines, descriptions: x.descriptions, finalUrl: x.finalUrl, path1: x.path1, path2: x.path2, notes: x.notes, reason: x.reason };
   if (p.kind === "add_keywords") return { kind: p.kind, accountId: x.accountId, adGroupExternalId: x.adGroupExternalId, keywords: x.keywords, reason: x.reason };
   if (p.kind === "creative_check") return { kind: p.kind, platform: x.platform, name: x.name, creative: x.creative, specialAdCategories: x.specialAdCategories, notes: x.notes, reason: x.reason };
-  if (p.kind === "create_ad_creative") return { kind: p.kind, accountId: x.accountId, name: x.name, pageId: x.pageId, imageHash: x.imageHash, videoId: x.videoId, link: x.link, headline: x.headline, body: x.body, cta: x.cta, notes: x.notes, reason: x.reason };
+  if (p.kind === "create_ad_creative") return { kind: p.kind, accountId: x.accountId, name: x.name, pageId: x.pageId, imageHash: x.imageHash, videoId: x.videoId, verticalImageHash: x.verticalImageHash, instagramUserId: x.instagramUserId, link: x.link, headline: x.headline, body: x.body, caption: x.caption, cta: x.cta, notes: x.notes, reason: x.reason };
+  if (p.kind === "create_ad_set") {
+    // With named placements the platforms follow from them, so only the placements go back in: a revision of them must not trip on the old platforms.
+    const input = { kind: p.kind, accountId: x.accountId, campaignExternalId: x.campaignExternalId, name: x.name, lifetimeBudgetMinor: x.lifetimeBudgetMinor, startDate: x.startDate, endDate: x.endDate, optimizationGoal: x.optimizationGoal, billingEvent: x.billingEvent, promotedObject: x.promotedObject, targeting: x.targeting, placements: x.placements, publisherPlatforms: x.placements ? null : x.publisherPlatforms, notes: x.notes, reason: x.reason };
+    // The payload holds null for what was left out; the input leaves it out.
+    return Object.fromEntries(Object.entries(input).filter(([, value]) => value !== null && value !== undefined));
+  }
   if (p.kind === "create_ad") return { kind: p.kind, accountId: x.accountId, name: x.name, adSetExternalId: x.adSetExternalId, creativeExternalId: x.creativeExternalId, ...videoAdInput(x.videoAd), notes: x.notes, reason: x.reason };
   return { kind: p.kind, targets: ((x.targets as Array<{ accountId: string; campaignExternalId: string }>) ?? []).map((t) => ({ accountId: t.accountId, campaignExternalId: t.campaignExternalId })), reason: x.reason, trigger: x.trigger };
 }
@@ -549,6 +555,8 @@ export async function reviseProposal(rt: AdsRuntime, actor: ProposalActor, propo
     if (["proposalId", "scopeKey", "kind"].includes(key) || value === undefined) continue;
     merged[key] = key === "creative" && value && typeof value === "object" && base.creative && typeof base.creative === "object" ? { ...(base.creative as object), ...(value as object) } : value;
   }
+  // New placements decide the platforms: the old list must not refuse them.
+  if (p.kind === "create_ad_set" && changes.placements !== undefined && changes.publisherPlatforms === undefined) delete merged.publisherPlatforms;
   merged.kind = p.kind;
   const brief = p.kind === "create_campaign_set" ? await revisedBrief(rt, p, changes) : null;
   const n = brief ? await normalizeCampaignSet(rt, scope, merged, { proposalId: p.id, brief: brief.next }) : await normalizeProposal(rt, scope, merged);

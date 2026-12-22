@@ -14,8 +14,32 @@
  */
 import { decimalToMinor } from "../money.js";
 import { AdsError } from "../domain.js";
+import { VERTICAL_PLACEMENTS, placementTargeting } from "../placements.js";
 import { FORM_HEADERS, ProviderError, expiresAtFrom, formBody, int, readJson, request, str } from "./http.js";
 import type { AccountRef, AccountCaps, AdInsightRow, AdPolicyRow, AdPolicyStatus, AdsProvider, CampaignHealth, CampaignInfo, CampaignStatus, CreateAdSetRequest, CreateAdCreativeRequest, CreateAdRequest, ExchangeResult, InsightRow, ProviderAdAccount, ProviderEnv, TokenBundle } from "./types.js";
+
+/**
+ * Placement asset customization: one image per label, a rule for the vertical placements and a catch-all (empty spec) for the rest.
+ * https://developers.facebook.com/documentation/ads-commerce/marketing-api/dynamic-creative/placement-asset-customization
+ */
+function placementAssetFeed(request: CreateAdCreativeRequest) {
+  return {
+    ad_formats: ["SINGLE_IMAGE"],
+    optimization_type: "PLACEMENT",
+    images: [
+      { hash: request.imageHash, adlabels: [{ name: "square" }] },
+      { hash: request.verticalImageHash, adlabels: [{ name: "vertical" }] },
+    ],
+    bodies: [{ text: request.body }],
+    titles: [{ text: request.headline }],
+    link_urls: [{ website_url: request.link, ...(request.caption ? { display_url: request.caption } : {}) }],
+    call_to_action_types: [request.cta],
+    asset_customization_rules: [
+      { customization_spec: placementTargeting(VERTICAL_PLACEMENTS), image_label: { name: "vertical" } },
+      { customization_spec: {}, image_label: { name: "square" } },
+    ],
+  };
+}
 
 export const DEFAULT_META_VERSION = "v25.0";
 const DAY_MS = 86_400_000;
@@ -452,6 +476,7 @@ export const metaProvider: AdsProvider = {
       age_max: request.targeting.ageMax,
       ...(request.targeting.interests?.length ? { interests: request.targeting.interests } : {}),
       ...(request.publisherPlatforms?.length ? { publisher_platforms: request.publisherPlatforms } : {}),
+      ...(request.placements?.length ? placementTargeting(request.placements) : {}),
     };
     // Under a campaign with its own budget (CBO) the ad set carries no budget and no bid strategy: Meta refuses both there. Without CBO the
     // ad set's lifetime budget is the only bound, so it must be there (and an end time with it).
@@ -485,6 +510,9 @@ export const metaProvider: AdsProvider = {
     // sent only from its own field (PAR-20655).
     // A video creative approved before the thumbnail was required (PAR-22505) stops here, before Meta.
     if (request.videoId && !request.imageHash) throw new AdsError("A video creative needs a thumbnail image (imageHash). Propose it again with one.");
+    const vertical = request.verticalImageHash;
+    if (vertical && (request.videoId || !request.imageHash)) throw new AdsError("A vertical image goes with a square image, not with a video.");
+    if (vertical && !request.instagramUserId) throw new AdsError("A creative with a vertical image needs instagramUserId. Propose it again with one.");
     const cta = { type: request.cta, value: { link: request.link } };
     const storySpec = request.videoId
       ? {
@@ -513,7 +541,13 @@ export const metaProvider: AdsProvider = {
       `/${actId(account.externalId)}/adcreatives`,
       // Meta: `name` and `object_story_spec` are top-level fields of /adcreatives, not wrapped in `creative` (that is /ads).
       // https://developers.facebook.com/docs/marketing-api/reference/ad-creative/
-      { name: request.name, object_story_spec: JSON.stringify({ page_id: request.pageId, ...storySpec }) },
+      vertical
+        ? {
+            name: request.name,
+            object_story_spec: JSON.stringify({ page_id: request.pageId, instagram_user_id: request.instagramUserId }),
+            asset_feed_spec: JSON.stringify(placementAssetFeed(request)),
+          }
+        : { name: request.name, object_story_spec: JSON.stringify({ page_id: request.pageId, ...storySpec }) },
       "Meta create ad creative",
     );
     if (!created.id) throw new ProviderError("Meta did not return the new creative's id.");

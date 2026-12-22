@@ -1,4 +1,5 @@
 /** The words around a proposal: the approval issue, the Reviewer's checklist, and the plain message a client can be asked with. */
+import { PLACEMENT_NAMES, VERTICAL_PLACEMENTS, placementLabels } from "./placements.js";
 import type { ProposalRow } from "./db.js";
 import { formatMoney, pct } from "./money.js";
 import { AdsError } from "./domain.js";
@@ -89,7 +90,14 @@ export function numberLines(p: ProposalRow, currency: string, where: "page" | "i
   } else if (p.kind === "create_ad_creative") {
     lines.push(`Creative: **${String(x.name)}** on ${String(x.accountName)} (${String(x.platform)})`);
     lines.push(`Page: ${String(x.pageId)}`);
-    lines.push(`Media: ${x.videoId ? `video ${String(x.videoId)}, thumbnail image ${String(x.imageHash)}` : `image ${String(x.imageHash)}`}`);
+    if (x.verticalImageHash) {
+      const rest = PLACEMENT_NAMES.filter((n) => !VERTICAL_PLACEMENTS.includes(n));
+      lines.push(`Square (1:1) image ${free(x.imageHash)}: ${placementLabels(rest)} and every other placement`);
+      lines.push(`Vertical (9:16) image ${free(x.verticalImageHash)}: ${placementLabels(VERTICAL_PLACEMENTS)}`);
+      lines.push(`Instagram account: ${free(x.instagramUserId)}`);
+    } else {
+      lines.push(`Media: ${x.videoId ? `video ${String(x.videoId)}, thumbnail image ${String(x.imageHash)}` : `image ${String(x.imageHash)}`}`);
+    }
     lines.push(`Headline: "${String(x.headline)}"`);
     lines.push(`Body: "${String(x.body)}"`);
     lines.push(`CTA: ${String(x.cta)}`);
@@ -160,6 +168,10 @@ export function numberLines(p: ProposalRow, currency: string, where: "page" | "i
     lines.push(`Ad set: **${String(x.name)}** in **${String(x.campaignName)}** on ${String(x.accountName)} (${String(x.platform)})`);
     lines.push(typeof x.lifetimeBudgetMinor === "number" ? `Lifetime budget: **${money(x.lifetimeBudgetMinor, currency)}**` : "Budget: none of its own, it spends from the campaign's budget");
     if (x.startDate || x.endDate) lines.push(`Runs: ${String(x.startDate ?? "from approval")} to ${String(x.endDate ?? "no end date")}`);
+    const platforms = Array.isArray(x.publisherPlatforms) ? (x.publisherPlatforms as string[]) : [];
+    if (Array.isArray(x.placements)) lines.push(`Placements: **${placementLabels(x.placements as string[])}** only`);
+    else if (platforms.length) lines.push(`Placements: every placement on ${free(platforms.join(", "))}`);
+    else lines.push("Placements: automatic (Meta chooses the platforms and placements)");
   } else if (p.kind === "creative_check") {
     lines.push(`Platform: ${String(x.platform)}`);
   } else {

@@ -12,6 +12,7 @@
  * Then the approval is used up (a second call with it is refused), the proposal moves to `executing`, and only then does the platform get a request.
  * A created campaign is always paused. Nothing here is retried by itself.
  */
+import type { Placement } from "./placements.js";
 import { capImpact, type SpendAddition } from "./budgets.js";
 import { releaseEndedBriefs } from "./briefs-db.js";
 import { repairSetRecords, runCampaignSet } from "./campaign-set-run.js";
@@ -258,6 +259,7 @@ export async function executeProposal(rt: AdsRuntime, actor: ExecuteActor, input
           billingEvent: String(payload.billingEvent),
           targeting: payload.targeting as any,
           publisherPlatforms: (payload.publisherPlatforms as string[] | null) ?? undefined,
+          ...(payload.placements ? { placements: payload.placements as Placement[] } : {}),
           ...(payload.promotedObject ? { promotedObject: payload.promotedObject as PromotedObject } : {}),
           status: "PAUSED",
         });
@@ -269,6 +271,7 @@ export async function executeProposal(rt: AdsRuntime, actor: ExecuteActor, input
           pageId: String(payload.pageId),
           imageHash: (payload.imageHash as string | null) ?? undefined,
           videoId: (payload.videoId as string | null) ?? undefined,
+          ...(payload.verticalImageHash ? { verticalImageHash: String(payload.verticalImageHash), instagramUserId: String(payload.instagramUserId) } : {}),
           link: String(payload.link),
           headline: String(payload.headline),
           body: String(payload.body),
@@ -281,7 +284,7 @@ export async function executeProposal(rt: AdsRuntime, actor: ExecuteActor, input
           proposalId: p.id,
           name: created.name,
           platform: t.account.platform,
-          fields: { externalId: created.externalId, link: payload.link, headline: payload.headline, body: payload.body, cta: payload.cta, imageHash: payload.imageHash ?? null, videoId: payload.videoId ?? null },
+          fields: { externalId: created.externalId, link: payload.link, headline: payload.headline, body: payload.body, cta: payload.cta, imageHash: payload.imageHash ?? null, videoId: payload.videoId ?? null, ...(payload.verticalImageHash ? { verticalImageHash: payload.verticalImageHash, instagramUserId: payload.instagramUserId } : {}) },
           savedAt: rt.now(),
           client: scope.client_kind && scope.client_ref ? { kind: scope.client_kind, ref: scope.client_ref } : null,
           driveSave: rt.driveSave,
