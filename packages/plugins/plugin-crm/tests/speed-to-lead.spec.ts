@@ -4,6 +4,7 @@ import { getApproval } from "../src/care-store.js";
 import { intakeLead } from "../src/leads.js";
 import { RecipientRefused, sendApproved } from "../src/outbound.js";
 import {
+  assertNoRuleText,
   classifyNotALead,
   composeSpeedToLeadDraft,
   detectSpeedToLeadLang,
@@ -223,11 +224,23 @@ describe("speed-to-lead compose language", () => {
   });
 });
 
+describe("speed-to-lead body has no writing rules (PAR-11172)", () => {
+  it.each(["en", "af"])("%s draft text and html carry no rule text", (langHint) => {
+    const { draft } = composeSpeedToLeadDraft({ name: "Ada", email: "a@x.test", text: "Hello", langHint });
+    for (const body of [draft.text, draft.html]) expect(body).not.toMatch(/no prices?\b|geen pryse|don't (mention|include) price/i);
+  });
+
+  it.each(["No prices here.", "Geen pryse hier.", "No price yet.", "Don't mention prices.", "Don’t include price."])("rejects a body containing %s", (rule) => {
+    expect(() => assertNoRuleText(`Hi,\n\n${rule}`)).toThrow(/writing-rule text/);
+  });
+});
+
 describe("speed-to-lead draft-only", () => {
   it("source never references send paths or autonomous approval", () => {
     expect(SOURCE).not.toMatch(/mail\.send\.requested|MAIL_EVENTS\.sendRequested|sendApproved|schedule/i);
     expect(SOURCE).not.toMatch(/setTimeout|setInterval|autoApprove|cron/i);
     expect(SOURCE).toContain("MAIL_EVENTS.draftRequested");
+    expect(SOURCE).toContain("assertNoRuleText(text);");
     // Jagter reply trigger in mail.ts only calls onLeadStoredForSpeedToLead (draft path).
     expect(MAIL_SOURCE).toContain("onLeadStoredForSpeedToLead");
     expect(MAIL_SOURCE).toContain('source: "sequence_reply"');

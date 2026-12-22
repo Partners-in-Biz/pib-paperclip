@@ -130,6 +130,14 @@ function firstName(name: string | null | undefined): string {
   return part && part.length <= 40 ? part : "";
 }
 
+/** Writing rules belong on the reviewer checklist, never in the email a lead reads (PAR-11172). */
+const RULE_TEXT = [/no prices here/i, /geen pryse hier/i, /no prices?\b/i, /don['’]t (mention|include) price/i];
+
+export function assertNoRuleText(body: string): void {
+  const hit = RULE_TEXT.find((re) => re.test(body));
+  if (hit) throw new Error(`Speed-to-lead draft rejected: writing-rule text in the body (${hit.source})`);
+}
+
 /** Short draft with call CTA and a team sign-off. No prices. */
 export function composeSpeedToLeadDraft(input: {
   name: string | null;
@@ -144,8 +152,9 @@ export function composeSpeedToLeadDraft(input: {
   const hi = who ? (lang === "af" ? `Hallo ${who},` : `Hi ${who},`) : lang === "af" ? "Hallo," : "Hi,";
   const text =
     lang === "af"
-      ? `${hi}\n\nDankie vir jou navraag. Kan ons kort skakel?\n\nAntwoord met 'n dag en tyd wat vir jou pas, en ons bevestig dit. Geen pryse hier.\n\nGroete,\nDie span`
-      : `${hi}\n\nThanks for getting in touch. Quick call?\n\nReply with a day and time that suits you and we'll lock it in. No prices here.\n\nThanks,\nThe team`;
+      ? `${hi}\n\nDankie vir jou navraag. Kan ons kort skakel?\n\nAntwoord met 'n dag en tyd wat vir jou pas, en ons bevestig dit.\n\nGroete,\nDie span`
+      : `${hi}\n\nThanks for getting in touch. Quick call?\n\nReply with a day and time that suits you and we'll lock it in.\n\nThanks,\nThe team`;
+  assertNoRuleText(text);
   const subject = lang === "af" ? "Jou navraag — kort skakel?" : "Your enquiry — quick call?";
   return {
     lang,
