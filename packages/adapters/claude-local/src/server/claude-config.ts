@@ -369,8 +369,10 @@ export async function overrideRemoteClaudeLocalPermissionMode(input: {
     runAdapterExecutionTargetShellCommand(
       input.runId,
       input.target,
-      `if [ -f ${remotePath} ]; then printf '%s' ${shellQuote(contents)} > ${remotePath}; fi`,
-      quietOptions,
+      `if [ -f ${remotePath} ]; then printf '%s' "$PAPERCLIP_CLAUDE_LOCAL_SETTINGS" > ${remotePath}; fi`,
+      // The settings can hold an `env` block with keys. Script text would show
+      // them in the process arguments of an ssh-backed target.
+      { ...quietOptions, env: { ...quietOptions.env, PAPERCLIP_CLAUDE_LOCAL_SETTINGS: contents } },
     );
   const applied = await writeRemote(overridden);
   if (applied.exitCode !== 0 || applied.timedOut) {

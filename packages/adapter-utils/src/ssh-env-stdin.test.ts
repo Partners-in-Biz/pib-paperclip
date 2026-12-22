@@ -109,6 +109,13 @@ describe("remote shells", () => {
   });
 });
 
+it("decodes output whose multi-byte character is split between two chunks", async () => {
+  const result = await runSshCommand(
+    spec, "printf '\\303'; printf '\\303' >&2; sleep 0.3; printf '\\251'; printf '\\251' >&2", { env, timeoutMs: 20_000 },
+  );
+  expect(result).toMatchObject({ stdout: "é", stderr: "é" });
+});
+
 describe("failure errors", () => {
   const everything = (error: Error) =>
     [error.message, error.stack, JSON.stringify(error, Object.getOwnPropertyNames(error))].join("\n");

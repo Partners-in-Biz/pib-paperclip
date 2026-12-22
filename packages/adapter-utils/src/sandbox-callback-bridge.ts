@@ -672,8 +672,8 @@ export function createCommandManagedSandboxCallbackBridgeQueueClient(input: {
 }): SandboxCallbackBridgeQueueClient {
   const timeoutMs = normalizeTimeoutMs(input.timeoutMs, DEFAULT_BRIDGE_RESPONSE_TIMEOUT_MS);
   const shellCommand = preferredShellForSandbox(input.shellCommand);
-  const runChecked = async (action: string, script: string) =>
-    requireSuccessfulResult(action, await runShell(input.runner, input.remoteCwd, script, timeoutMs, shellCommand));
+  const runChecked = async (action: string, script: string, stdin?: string) =>
+    requireSuccessfulResult(action, await runShell(input.runner, input.remoteCwd, script, timeoutMs, shellCommand, stdin));
 
   return {
     makeDir: async (remotePath) => {
@@ -741,9 +741,13 @@ export function createCommandManagedSandboxCallbackBridgeQueueClient(input: {
         );
         const base64Body = toBuffer(Buffer.from(body, "utf8")).toString("base64");
         for (const chunk of base64Chunks(base64Body)) {
+          // The body can hold prompts and bearer tokens. Send it as stdin: a
+          // provider that runs commands over ssh shows script text in its
+          // process arguments, and base64 does not hide it.
           await runChecked(
             `append upload chunk ${remotePath}`,
-            `printf '%s' ${shellQuote(chunk)} >> ${shellQuote(tempPath)}`,
+            `cat >> ${shellQuote(tempPath)}`,
+            chunk,
           );
         }
         await runChecked(

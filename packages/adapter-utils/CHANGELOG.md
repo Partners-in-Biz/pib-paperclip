@@ -6,6 +6,7 @@
 
 - Allow the Paperclip host to route adapter sandbox-sync full-tree Git enumeration through its process-wide bounded scheduler.
 - Send SSH environment values over stdin instead of the command line, and remove the SSH arguments from command errors. `buildSshSpawnTarget` now returns `stdinPrefix`; a caller must write it to stdin before any command input.
+- Send sandbox bridge file bodies over stdin instead of in the shell script, which an SSH-backed provider shows in its process arguments.
 
 ## 0.3.1
 

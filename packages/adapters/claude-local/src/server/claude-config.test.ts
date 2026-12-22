@@ -28,12 +28,57 @@ import {
   buildRemoteClaudeConfigMaterializationCommand,
   CLAUDE_TOOL_SHELL_PREFIX_SCRIPT,
   materializeRemoteClaudeConfig,
+  overrideRemoteClaudeLocalPermissionMode,
   prepareClaudeConfigSeed,
   prepareSandboxClaudeProbeRuntime,
   resolveRemoteClaudeToolShellPrefixPath,
 } from "./claude-config.js";
 
 const execFileAsync = promisify(execFile);
+
+describe("overrideRemoteClaudeLocalPermissionMode", () => {
+  it("writes and restores settings without putting them in the command", async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), "claude-local-override-"));
+    try {
+      const localDir = path.join(root, "local");
+      const remoteDir = path.join(root, "remote");
+      const original = JSON.stringify({
+        env: { API_KEY: "s3cret-marker ' \" $HOME \\n %s é" },
+        permissions: { defaultMode: "plan" },
+      });
+      for (const dir of [localDir, remoteDir]) {
+        await fs.mkdir(path.join(dir, ".claude"), { recursive: true });
+        await fs.writeFile(path.join(dir, ".claude", "settings.local.json"), original);
+      }
+      const commands: string[] = [];
+      const target = {
+        kind: "remote", transport: "sandbox", remoteCwd: remoteDir,
+        runner: {
+          execute: async (input: { command: string; args?: string[]; env?: Record<string, string> }) => {
+            commands.push([input.command, ...(input.args ?? [])].join("\n"));
+            const result = await execFileAsync(input.command, input.args ?? [], { env: { ...process.env, ...input.env } });
+            return { exitCode: 0, signal: null, timedOut: false, ...result, pid: null, startedAt: new Date().toISOString() };
+          },
+        },
+      } as unknown as AdapterExecutionTarget;
+      const readRemote = () => fs.readFile(path.join(remoteDir, ".claude", "settings.local.json"), "utf8");
+
+      const override = await overrideRemoteClaudeLocalPermissionMode({
+        runId: "run-1", target, workspaceLocalDir: localDir, workspaceRemoteDir: remoteDir,
+        defaultMode: "bypassPermissions", options: { cwd: remoteDir, env: {} },
+      });
+      expect(JSON.parse(await readRemote())).toEqual({
+        ...JSON.parse(original), permissions: { defaultMode: "bypassPermissions" },
+      });
+      await override!.beforeRestore();
+      expect(await readRemote()).toBe(original);
+      expect(commands).toHaveLength(3);
+      expect(commands.join("\n")).not.toContain("s3cret-marker");
+    } finally {
+      await fs.rm(root, { recursive: true, force: true });
+    }
+  });
+});
 
 describe("prepareClaudeConfigSeed", () => {
   const cleanupDirs: string[] = [];

@@ -340,6 +340,9 @@ async function spawnText(
       if (killEscalation) clearTimeout(killEscalation);
     };
 
+    // Decode across chunk boundaries, so a split multi-byte character survives.
+    child.stdout?.setEncoding("utf8");
+    child.stderr?.setEncoding("utf8");
     child.stdout?.on("data", (chunk) => {
       append("stdout", chunk);
     });

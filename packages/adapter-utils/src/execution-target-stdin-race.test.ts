@@ -514,7 +514,7 @@ describe("stdin file race (parent PAP-4037)", () => {
           const script = input.args?.[1] ?? "";
           const matches = script.includes("/stdin/000000000001.json") && (
             stage === "prepare" ? script.includes("mkdir -p") :
-            stage === "append" ? script.startsWith("printf") : script.startsWith("base64 -d")
+            stage === "append" ? script.startsWith("cat >>") : script.startsWith("base64 -d")
           );
           if (matches && !injected) {
             injected = true;
@@ -720,7 +720,7 @@ describe("stdin file race (parent PAP-4037)", () => {
             throw new Error("Request failed with status code 403");
           }
           const result = await local.execute(input);
-          if (script.startsWith("printf")) throw uploadFailure;
+          if (script.startsWith("cat >>")) throw uploadFailure;
           return result;
         },
       },
@@ -754,11 +754,13 @@ describe("stdin file race (parent PAP-4037)", () => {
         }
         const command = input.command === "sh" ? "/bin/sh" : input.command === "bash" ? "/bin/bash" : input.command;
         try {
-          const result = await execFile(command, args, {
+          const running = execFile(command, args, {
             cwd: input.cwd,
             env: { ...process.env, ...input.env },
             maxBuffer: 32 * 1024 * 1024,
           });
+          running.child.stdin?.end(input.stdin ?? "");
+          const result = await running;
           return {
             exitCode: 0,
             signal: null,

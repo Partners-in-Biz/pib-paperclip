@@ -1777,6 +1777,41 @@ describe("sandbox callback bridge", () => {
     }
   });
 
+  it("keeps a written file body, raw or base64, out of the runner's command and args", async () => {
+    const rootDir = await mkdtemp(path.join(os.tmpdir(), "paperclip-bridge-body-"));
+    cleanupDirs.push(rootDir);
+    const local = createExecRunner();
+    const calls: string[] = [];
+    let chunks = 0;
+    const client = createCommandManagedSandboxCallbackBridgeQueueClient({
+      runner: {
+        execute: async (input) => {
+          calls.push([input.command, ...(input.args ?? [])].join("\n"));
+          if (input.stdin != null) chunks += 1;
+          return local.execute(input);
+        },
+      },
+      remoteCwd: rootDir,
+      timeoutMs: 30_000,
+    });
+    // Repeat the marker so that it falls in every chunk and at every base64 offset.
+    const marker = "Bearer s3cret-marker";
+    const body = JSON.stringify({ method: "session/new", authorization: `${marker} é\n`.repeat(6_000) });
+    const filePath = path.join(rootDir, "stdin", "1.json");
+    await client.writeTextFile(filePath, body);
+
+    expect(await readFile(filePath, "utf8")).toBe(body);
+    expect(chunks).toBeGreaterThan(1);
+    const sent = calls.join("\n");
+    expect(sent).not.toContain(marker);
+    // Decode at all four alignments, so a chunk boundary cannot hide the body.
+    for (const run of sent.match(/[A-Za-z0-9+/=]{16,}/g) ?? []) {
+      for (let offset = 0; offset < 4; offset += 1) {
+        expect(Buffer.from(run.slice(offset), "base64").toString("latin1")).not.toContain("s3cret-marker");
+      }
+    }
+  });
+
   it("abandons a timed-out upload without replaying it or continuing after a late response", async () => {
     vi.useFakeTimers();
     try {
@@ -1787,7 +1822,7 @@ describe("sandbox callback bridge", () => {
       let finishAppend!: (result: RunProcessResult) => void;
       const runner = {
         execute: vi.fn(async (input: { args?: string[] }) => {
-          if (input.args?.[1]?.startsWith("printf")) {
+          if (input.args?.[1]?.startsWith("cat >>")) {
             return new Promise<RunProcessResult>((resolve) => { finishAppend = resolve; });
           }
           return success;
@@ -1805,7 +1840,7 @@ describe("sandbox callback bridge", () => {
       finishAppend(success);
       await vi.advanceTimersByTimeAsync(0);
       const scripts = runner.execute.mock.calls.map(([input]) => input.args?.[1] ?? "");
-      expect(scripts.filter((script) => script.startsWith("printf"))).toHaveLength(1);
+      expect(scripts.filter((script) => script.startsWith("cat >>"))).toHaveLength(1);
       expect(scripts.some((script) => script.startsWith("base64 -d"))).toBe(false);
       expect(scripts.at(-1)).toMatch(/^rm -f .*paperclip-upload/);
       expect(vi.getTimerCount()).toBe(0);
