@@ -606,7 +606,7 @@ function ProposalModal({ id, data, run, busy, onClose }: { id: string | null; da
           {d.status === "approved" && data?.writesEnabled && scope?.allowWrites ? <Button type="button" disabled={busy} onClick={() => { if (window.confirm("Run this change in the ad platform now?")) void act("ads.execute", {}, "Ran the change"); }}>Run it now</Button> : null}
         </>
       ) : uncleared ? (
-        <Button type="button" variant="secondary" disabled={busy} onClick={() => { if (window.confirm("Clear this campaign? Only do this after you checked every part of it in the ad platform. It stays paused; resuming it becomes possible again, as its own approved change.")) void act("ads.clear-campaign-set", {}, "Cleared"); }}>I checked it, clear it</Button>
+        <Button type="button" variant="secondary" disabled={busy} onClick={() => { if (window.confirm("Clear this campaign? Only do this after you checked every part of it in the ad platform. Clearing changes nothing in Meta. After it, resuming becomes possible again, as its own approved change.")) void act("ads.clear-campaign-set", {}, "Cleared"); }}>I checked it, clear it</Button>
       ) : undefined}
     >
       {error ? <Muted>{error}</Muted> : !d ? <Muted>Loading…</Muted> : (

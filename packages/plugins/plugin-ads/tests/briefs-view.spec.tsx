@@ -160,6 +160,25 @@ describe("Paid ads: the Briefs tab", () => {
     expect(called("ads.clear-campaign-set")).toEqual([{ proposalId: "p1" }]);
   });
 
+  it("never says a failed set is paused now, when the read-back found it switched on", async () => {
+    const active = { ...FAILED, mismatches: ["the campaign is ACTIVE, not PAUSED"] };
+    const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
+    host.answers["ads.brief"] = () => ({ ...BRIEF, failedSets: [active], canClear: true });
+    await open();
+    expect(container.textContent).toContain("the campaign is ACTIVE, not PAUSED");
+    expect(container.textContent).not.toMatch(/all paused|still paused|stays paused/i);
+    act(() => button("I checked it, clear it")!.click());
+    expect(confirm.mock.calls[0]![0]).toContain("Clearing changes nothing in Meta.");
+    expect(confirm.mock.calls[0]![0]).not.toMatch(/still paused|stays paused/i);
+
+    act(() => root.unmount());
+    root = createRoot(container);
+    host.answers["ads.brief"] = () => ({ ...BRIEF, failedSets: [{ ...active, cleared: { by: "user:u1", at: "2026-10-02T00:00:00Z", note: null } }] });
+    await open();
+    expect(container.textContent).toContain("Cleared");
+    expect(container.textContent).not.toMatch(/all paused|still paused|stays paused/i);
+  });
+
   it("says it is loading, then empty, and offers a retry after an error", async () => {
     delete host.answers["ads.briefs"];
     await open();

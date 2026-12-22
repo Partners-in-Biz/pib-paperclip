@@ -221,14 +221,14 @@ function FailedRun({ set, canClear, run, busy, onCleared }: { set: FailedSet; ca
     ...set.created.ads.map((a) => (a.creativeId || a.adId ? `${a.name}: ${[a.creativeId ? `creative ${a.creativeId}` : null, a.adId ? `ad ${a.adId}` : "no ad"].filter(Boolean).join(", ")}` : null)),
   ].filter((x): x is string => x !== null);
   const clear = () => {
-    if (!window.confirm("Clear this campaign? Only do this after you checked every part of it in the ad platform. It stays paused; resuming it becomes possible again, as its own approved change.")) return;
+    if (!window.confirm("Clear this campaign? Only do this after you checked every part of it in the ad platform. Clearing changes nothing in Meta. After it, resuming becomes possible again, as its own approved change.")) return;
     void run("ads.clear-campaign-set", { proposalId: set.proposalId }, "Cleared").then(onCleared).catch(() => undefined);
   };
   return (
     <SectionCard title={set.cleared ? "A run that did not complete (cleared)" : "This campaign did not complete"} tone={set.cleared ? "neutral" : "bad"} strip>
       <Muted>{set.title}</Muted>
       <div style={item}>
-        <strong>Made in Meta, all paused</strong>
+        <strong>Made in Meta (each was created paused)</strong>
         {made.length ? made.map((m) => <span key={m}>{m}</span>) : <span>No created part was recorded.</span>}
         {set.step ? <span>May or may not have happened, so look in Meta: {set.step}.</span> : null}
       </div>
@@ -238,7 +238,7 @@ function FailedRun({ set, canClear, run, busy, onCleared }: { set: FailedSet; ca
         {set.mismatches.map((m, i) => <span key={`m${i}`}>{m}</span>)}
         {set.errors.map((m, i) => <span key={`e${i}`}>Failed: {m}</span>)}
       </div>
-      {set.cleared ? <Muted>Cleared {formatShortDate(set.cleared.at)}{set.cleared.note ? `: ${set.cleared.note}` : ""}. It is still paused.</Muted> : canClear ? (
+      {set.cleared ? <Muted>Cleared {formatShortDate(set.cleared.at)}{set.cleared.note ? `: ${set.cleared.note}` : ""}</Muted> : canClear ? (
         <div><Button type="button" variant="secondary" disabled={busy} onClick={clear}>I checked it, clear it</Button></div>
       ) : <Muted>Only the company owner or an admin can clear it. Until then it cannot be switched on from here.</Muted>}
     </SectionCard>
