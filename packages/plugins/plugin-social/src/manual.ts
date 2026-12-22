@@ -23,7 +23,7 @@ import {
   skipAwaitingDestination,
 } from "./db.js";
 import { liveCopies, rollupPostStatus, SocialError } from "./domain.js";
-import { closeManualPostIssue } from "./issues.js";
+import { refreshHandCards } from "./hand-cards.js";
 import { startPlan } from "./plan-trigger.js";
 import { isSocialPlatform, manualExternalId, PLATFORM_LABELS } from "./platforms.js";
 import { assertOwnTarget, getPostDetail, optionalString, requiredString, requirePost, requireUser, xStatusIdFor, type Viewer } from "./service.js";
@@ -87,7 +87,7 @@ const MARKABLE_POST = new Set(["approved", "scheduled", "publishing", "partially
 
 /**
  * A person posted one destination by hand. `url` is the link to what they posted (optional: not every platform shows
- * one at once). The post rolls up like after a publish run, and the post-by-hand task closes when nothing waits.
+ * one at once). The post rolls up like after a publish run, and the hand-post card is refreshed.
  * A skipped copy can be marked too: that corrects the skip, also on a published post or one the skip archived.
  */
 export async function markDestinationPostedRecord(ctx: PluginContext, viewer: Viewer, params: Record<string, unknown>) {
@@ -153,7 +153,7 @@ export async function skipDestinationRecord(ctx: PluginContext, viewer: Viewer, 
 }
 
 /**
- * Roll the post up after one copy was settled by hand, and close the post-by-hand task when nothing waits.
+ * Roll the post up after one copy was settled by hand, and refresh its hand-post card.
  * `marked`: a person marked it as posted, so the post is never left archived, whatever `post` said when it was read.
  */
 async function settleAfterHand(ctx: PluginContext, viewer: Viewer, post: PostRow, destination: DestinationRow, marked: boolean) {
@@ -179,8 +179,6 @@ async function settleAfterHand(ctx: PluginContext, viewer: Viewer, post: PostRow
       await clearPostArchived(ctx, viewer.companyId, post.id);
     }
   }
-  if (destination.issue_id && destination.status === "awaiting_manual" && !after.some((d) => d.status === "awaiting_manual" && d.issue_id === destination.issue_id)) {
-    await closeManualPostIssue(ctx, viewer.companyId, destination.issue_id);
-  }
+  await refreshHandCards(ctx, viewer.companyId, [destination]);
   return getPostDetail(ctx, viewer, post.id);
 }

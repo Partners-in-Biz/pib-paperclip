@@ -44,6 +44,7 @@ import {
 } from "./clients.js";
 import { loadSocialConfig } from "./config.js";
 import { handoffPayload } from "./done-checks.js";
+import { refreshHandCards } from "./hand-cards.js";
 import {
   accountMetrics,
   attachDestinationLink,
@@ -999,6 +1000,7 @@ export async function markPostPostedRecord(ctx: PluginContext, viewer: Viewer, p
     });
   }
   await setPostOutcome(ctx, post.id, { status: "published", error: null, publishedAt: true, unarchive: true });
+  await refreshHandCards(ctx, viewer.companyId, live);
   return getPostDetail(ctx, viewer, post.id);
 }
 
@@ -1006,10 +1008,12 @@ export async function deletePostRecord(ctx: PluginContext, viewer: Viewer, postI
   requireUser(viewer, "delete a post");
   const post = await requirePost(ctx, viewer, postId);
   // Part of it is already out (posted by hand before its time): deleting would lose the record of what was published.
-  if ((await destinationsForPost(ctx, post.id)).some((d) => d.status === "published")) {
+  const copies = await destinationsForPost(ctx, post.id);
+  if (copies.some((d) => d.status === "published")) {
     throw new SocialError("Part of this post is already published, so it cannot be deleted. Remove the accounts that are not posted yet instead.");
   }
   if (!(await deletePost(ctx, viewer.companyId, post.id))) throw new SocialError("Only draft, review, approved or failed posts can be deleted");
+  await refreshHandCards(ctx, viewer.companyId, copies);
   return { deleted: post.id };
 }
 
