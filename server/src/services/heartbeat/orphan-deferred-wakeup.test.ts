@@ -450,10 +450,8 @@ describe("reclaimOrphanedDeferredWakeups (PAR-15471)", () => {
   }
 
   function runControlOver(f: Awaited<ReturnType<typeof seedFixture>>) {
-    const deps = runControlCallbacks(db);
-    deps.enqueueWakeup.mockImplementation(((...args: Parameters<typeof f.queue.enqueueWakeup>) =>
-      f.queue.enqueueWakeup(...args)) as never);
-    return { control: createHeartbeatRunControl(db, deps), deps };
+    const enqueueWakeup = vi.fn<typeof f.queue.enqueueWakeup>((...args) => f.queue.enqueueWakeup(...args));
+    return { control: createHeartbeatRunControl(db, { ...runControlCallbacks(db), enqueueWakeup }), enqueueWakeup };
   }
 
   async function runThatTook(wakeId: string) {
@@ -499,11 +497,11 @@ describe("reclaimOrphanedDeferredWakeups (PAR-15471)", () => {
         [WAKE_OTHER_CAUSING_RUNS_CONTEXT_KEY]: [agentRunId],
       },
     });
-    const { control, deps } = runControlOver(f);
+    const { control, enqueueWakeup } = runControlOver(f);
     await control.resumeSavedLegacyComments(f.companyId, saved.id);
 
     // The replay names them itself: it can be deferred again before a run adopts the saved wake.
-    expect(deps.enqueueWakeup.mock.calls[0]![1]).toMatchObject({ replayedCausingRunIds: [agentRunId] });
+    expect(enqueueWakeup.mock.calls[0]![1]).toMatchObject({ replayedCausingRunIds: [agentRunId] });
     expect((await runThatTook(saved.id)).contextSnapshot?.[WAKE_OTHER_CAUSING_RUNS_CONTEXT_KEY]).toEqual([agentRunId]);
   });
 
@@ -521,10 +519,10 @@ describe("reclaimOrphanedDeferredWakeups (PAR-15471)", () => {
         [WAKE_OTHER_CAUSING_RUNS_CONTEXT_KEY]: [agentRunId],
       },
     });
-    const { control, deps } = runControlOver(f);
-    deps.enqueueWakeup.mockImplementation((async () => null) as never);
+    const { control, enqueueWakeup } = runControlOver(f);
+    enqueueWakeup.mockResolvedValue(null);
     await control.resumeTaskRetry(f.companyId, saved.id);
 
-    expect(deps.enqueueWakeup.mock.calls[0]![1]).toMatchObject({ replayedCausingRunIds: [agentRunId] });
+    expect(enqueueWakeup.mock.calls[0]![1]).toMatchObject({ replayedCausingRunIds: [agentRunId] });
   });
 });
