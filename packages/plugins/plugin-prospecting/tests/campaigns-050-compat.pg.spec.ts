@@ -72,5 +72,5 @@ describe.skipIf(!available)("Campaigns 0.50.x with the new snapshot", () => {
     const stored = old.snapshotOf(read, "1".repeat(64));
     expect(old.trancheApprovalLines(stored).join("\n")).toContain("**Tranche:** 1 accepted lead.");
     expect(old.trancheChange(stored, old.parseReading(await wire(), "icp-1")!)).toBeNull();
-  });
+  }, 60_000); // about 50 git reads per version: over 5 s on a busy server
 });

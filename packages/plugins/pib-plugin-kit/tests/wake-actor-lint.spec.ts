@@ -187,4 +187,16 @@ describe("wake-actor lint: helpers with an actor in scope (PAR-17088)", () => {
       ["tellReportAgent", "wakeIssue", true],
     ]);
   });
+
+  it("names the helper itself, not an object key in the statement before it", () => {
+    const source = `
+async function run(ctx: PluginContext) {
+  log.warn("held", { campaignId: row.campaignId, delivery: row.delivery });
+  const openIssue = async (note?: string) => {
+    await createWorkIssue(ctx, { title: note });
+  };
+}
+`;
+    expect(findWakeSinks(source, "x.ts").map((s) => s.fn)).toEqual(["openIssue"]);
+  });
 });

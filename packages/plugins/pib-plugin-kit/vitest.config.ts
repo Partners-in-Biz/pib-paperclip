@@ -6,5 +6,6 @@ export default defineConfig({
     maxWorkers: process.env.CI ? 8 : 4,
     include: ["tests/**/*.spec.ts"],
     environment: "node",
+    testTimeout: 30_000, // Postgres specs go over the 5 s default on a busy CI runner
   },
 });

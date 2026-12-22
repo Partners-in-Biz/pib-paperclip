@@ -429,6 +429,7 @@ export async function trancheApprovalRows(ctx: PluginContext, companyId: string)
        FROM ${table(ctx, "campaigns")}
       WHERE company_id = $1 AND icp_id IS NOT NULL AND approval_issue_id IS NOT NULL
         AND (icp_snapshot->>'promotedAt' IS NOT NULL AND icp_snapshot->>'approvalIssueId' = approval_issue_id) IS NOT TRUE
+        AND (icp_snapshot->'launch'->>'approvalIssueId' = approval_issue_id) IS NOT TRUE
       ORDER BY created_at DESC, id LIMIT ${MAX_TRANCHE_APPROVALS + 1}`,
     [companyId],
   );
@@ -708,6 +709,23 @@ export async function claimLaunch(ctx: PluginContext, campaign: Pick<CampaignDra
   return (res?.rowCount ?? 0) > 0;
 }
 
+/**
+ * `claimLaunch` for an ICP campaign (S5-07): only while its launch approval is still the current one, so an edit that
+ * cancelled it meanwhile stops the launch. Writes who approved it, and when, on the plan in the same statement.
+ */
+export async function claimColdLaunch(ctx: PluginContext, campaign: Pick<CampaignDraft, "id" | "approvedByUserId">, fromStatus: string, approvalIssueId: string, approvedByUserId: string | null): Promise<boolean> {
+  const by = approvedByUserId ?? campaign.approvedByUserId ?? null;
+  const res = await ctx.db.execute(
+    `UPDATE ${table(ctx, "campaigns")}
+        SET status = 'active', launched_at = now(), launch_error = NULL, paused_by = NULL, approved_by_user_id = $3, updated_at = now(),
+            icp_snapshot = CASE WHEN icp_snapshot->'launch'->>'approvedAt' IS NOT NULL THEN icp_snapshot
+              ELSE jsonb_set(icp_snapshot, '{launch}', (icp_snapshot->'launch') || jsonb_build_object('approvedAt', now()::text, 'approvedByUserId', $3::text)) END
+      WHERE id = $1 AND status = $2 AND approval_issue_id = $4 AND icp_snapshot->'launch'->>'approvalIssueId' = $4`,
+    [campaign.id, fromStatus, by, approvalIssueId],
+  );
+  return (res?.rowCount ?? 0) > 0;
+}
+
 /** Why the last launch on approval failed; null clears it. */
 export async function setLaunchError(ctx: PluginContext, campaignId: string, error: string | null): Promise<void> {
   await ctx.db.execute(
@@ -745,6 +763,22 @@ export async function setIcpSnapshot(ctx: PluginContext, campaignId: string, sna
   );
 }
 
+/**
+ * A launch approval was asked for (S5-07): the approval issue, the audience it showed and the plan, in one statement, so
+ * the new issue is never read as a tranche approval. The tranche approval in the same column stays. False when that
+ * tranche approval is no longer the stored one, or the campaign is not a draft any more.
+ */
+export async function setLaunchApproval(ctx: PluginContext, campaignId: string, input: { approvalIssueId: string; trancheApprovalId: string; plan: Record<string, unknown>; audience: { count: number; hash: string } }): Promise<boolean> {
+  const res = await ctx.db.execute(
+    `UPDATE ${table(ctx, "campaigns")}
+        SET approval_issue_id = $2, approval_audience_count = $3, approval_audience_hash = $4, launch_error = NULL,
+            icp_snapshot = icp_snapshot || jsonb_build_object('launch', $5::jsonb), updated_at = now()
+      WHERE id = $1 AND status = 'draft' AND icp_snapshot->>'approvalIssueId' = $6 AND icp_snapshot->>'approvedAt' IS NOT NULL`,
+    [campaignId, input.approvalIssueId, input.audience.count, input.audience.hash, JSON.stringify(input.plan), input.trancheApprovalId],
+  );
+  return (res?.rowCount ?? 0) > 0;
+}
+
 /** Records where the client said yes to this copy and who recorded it; null `ref` clears it. */
 export async function setClientYes(ctx: PluginContext, campaignId: string, yes: { ref: string; by: string } | null): Promise<void> {
   await ctx.db.execute(
@@ -766,7 +800,8 @@ export async function approvedDrafts(ctx: PluginContext, limit = 50): Promise<Ar
   const rows = await ctx.db.query<ApprovalIssueRow>(
     `SELECT c.${CAMPAIGN_COLUMNS.split(", ").join(", c.")}, i.status AS issue_status, i.assignee_agent_id AS issue_agent_id, i.assignee_user_id AS issue_user_id
        FROM ${table(ctx, "campaigns")} c JOIN public.issues i ON i.id::text = c.approval_issue_id
-      WHERE c.status = 'draft' AND i.status = 'done' AND (c.icp_snapshot->>'approvedAt') IS NULL
+      WHERE c.status = 'draft' AND i.status = 'done'
+        AND ((c.icp_snapshot->>'approvedAt') IS NULL OR c.icp_snapshot->'launch'->>'approvalIssueId' = c.approval_issue_id)
       ORDER BY c.updated_at
       LIMIT ${Math.max(1, Math.min(limit, 200))}`,
   );

@@ -13,6 +13,8 @@
  * - An icp (cold) campaign: clients are out (W1-23), an address on ANY sender's list is out (B3), and a failed read of
  *   the client check, the gate, the suppressions or the rules leaves everyone out with reason `rules_unreadable`, its
  *   counts null (unknown, never 0) (S6). Launch and approval refuse it while it lasts.
+ * - An icp campaign's audience is the promoted contacts of its launch plan (S5-07), never its tags: with no launch plan it
+ *   reaches nobody. The lane is checked for that campaign as a whole at launch, so the approval can say who would get it.
  * - Cold enrolment (W1-27, B1): a contact tagged `outbound:*` is left out of a launch with reason `no_cold_lane` until
  *   a cold lane exists (Stage 5). Not at a step (`atStep`): a running enrollment is judged by the send gate.
  */
@@ -22,6 +24,7 @@ import { clientExcludedIds, isColdCampaign } from "./client-exclusion.js";
 import { coldEnrolmentRefusal } from "./cold-lane.js";
 import type { LeftOutReason, ReasonCounts } from "./left-out.js";
 import { basisVerdicts } from "./outreach-rules.js";
+import { launchPlan } from "./tranche-approval.js";
 import { readEmailBasisGate, type EmailBasisGate } from "./preferences.js";
 import { emailDomain, matchSuppressedDomain, normalizeDomain } from "./suppress.js";
 import { campaignPhone, isMessagingChannel, type Channel, type MessagingChannel } from "./channels.js";
@@ -96,10 +99,11 @@ export async function launchAudience(
   defaultCountry = "+27",
   options: { atStep?: boolean } = {},
 ): Promise<LaunchAudience> {
-  const matched: AudienceContact[] = contactIds.length > 0 ? await crmContactsByIds(ctx, companyId, contactIds) : await audienceContacts(ctx, companyId, campaign);
   const cold = isColdCampaign(campaign);
+  const wanted = contactIds.length > 0 ? contactIds : cold ? launchPlan(campaign)?.contactIds ?? [] : null;
+  const matched: AudienceContact[] = wanted ? (wanted.length > 0 ? await crmContactsByIds(ctx, companyId, wanted) : []) : await audienceContacts(ctx, companyId, campaign);
   try {
-    return await resolveAudience(ctx, companyId, campaign, steps, matched, cold, defaultCountry, options.atStep === true);
+    return await resolveAudience(ctx, companyId, campaign, steps, matched, cold, defaultCountry, options.atStep === true || (cold && contactIds.length === 0));
   } catch (error) {
     // An icp campaign fails closed on any read (S6); a manual one keeps today's behaviour (the error reaches the caller),
     // except a failed rules read under `enforce`, which also leaves everyone out.
@@ -130,7 +134,7 @@ async function resolveAudience(
   matched: AudienceContact[],
   cold: boolean,
   defaultCountry: string,
-  atStep: boolean,
+  skipLane: boolean,
 ): Promise<LaunchAudience> {
   const leftOut: LeftOutPerson[] = [];
   const out = (contact: AudienceContact, reason: LeftOutReason, warnOnly = false) =>
@@ -156,7 +160,7 @@ async function resolveAudience(
   const gate = cold ? await readEmailBasisGate(ctx, companyId, { strict: true }) : await readEmailBasisGate(ctx, companyId).catch(() => "off" as const);
   // B1 (W1-27): an `outbound:*` contact is not enrolled before a cold lane exists. (An icp campaign's launch is refused whole.)
   const coldRefused = new Set<string>();
-  if (!atStep) {
+  if (!skipLane) {
     for (const contact of inAudience) {
       const refusal = coldEnrolmentRefusal({ id: campaign.id, icpId: null }, contact.tags, gate);
       if (refusal) {

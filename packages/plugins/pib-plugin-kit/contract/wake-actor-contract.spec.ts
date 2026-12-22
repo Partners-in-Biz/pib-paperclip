@@ -42,7 +42,7 @@ const UNATTRIBUTED: ReadonlyArray<{ file: string; fn: string; call: string; kind
   { file: "plugin-cockpit/src/agent-research.ts", fn: "researchCompany", call: "createWorkIssue", kind: "job", reason: "weekly agent research job" },
   { file: "plugin-cockpit/src/bootstrap.ts", fn: "ensureSetupIssue", call: "createWorkIssue", kind: "no-wake", reason: "setup issue: wake:false" },
   { file: "plugin-cockpit/src/goals.ts", fn: "runBusinessReview", call: "createWorkIssue", kind: "job", reason: "weekly business review job" },
-  { file: "plugin-cockpit/src/growth-review-run.ts", fn: "opened", call: "createWorkIssue", kind: "job", reason: "weekly growth review job" },
+  { file: "plugin-cockpit/src/growth-review-run.ts", fn: "open", call: "createWorkIssue", kind: "job", reason: "weekly growth review job" },
   { file: "plugin-cockpit/src/outward-gate.ts", fn: "reopenIssue", call: "wakeIssue", kind: "followup", reason: "agent-closed issue.updated carries no run id" },
   { file: "plugin-cockpit/src/pr-merge.ts", fn: "wakeReadyDependents", call: "requestWakeup", kind: "job", reason: "health job: a PR merged outside Paperclip" },
   { file: "plugin-cockpit/src/routine-failures.ts", fn: "routineFailureTick", call: "createWorkIssue", kind: "job", reason: "routine failure sweep (health job)" },

@@ -97,7 +97,7 @@ export function PromoteBar({ api }: { api: PromoteApi }) {
   return (
     <div style={{ border: `1px solid ${tokens.border}`, borderRadius: 10, padding: 12, display: "grid", gap: 8, minWidth: 0 }}>
       <p style={{ margin: 0, fontSize: 13, lineHeight: 1.5, overflowWrap: "anywhere" }}>
-        The tranche is approved. Add its leads to the CRM as contacts (lifecycle lead) with this ICP's outbound tag. Clients are left out. Nobody is enrolled and nothing is sent: a campaign built from an ICP sends nothing until there is a cold sending lane.
+        The tranche is approved. Add its leads to the CRM as contacts (lifecycle lead) with this ICP's outbound tag. Clients are left out. Nobody is enrolled and nothing is sent: when none is pending, ask for the launch approval, which is a second approval.
       </p>
       <div><Button type="button" style={{ height: 32, fontSize: 12.5 }} disabled={busy} onClick={() => void run()}>{busy ? "Adding to the CRM…" : "Add to the CRM"}</Button></div>
       {error ? <p role="alert" style={{ margin: 0, fontSize: 13, color: tokens.destructive, overflowWrap: "anywhere" }}>{error}</p> : null}

@@ -69,9 +69,12 @@ export const PROSPECTING_ROUTE_CALLERS: readonly string[] = Object.freeze([PIB_P
 
 /** Event names of the Prospecting request/reply route. Replies are emitted by Prospecting (`plugin.partnersinbiz.prospecting.<name>`). */
 export const PROSPECTING_ROUTE_EVENTS = {
-  /** Caller -> Prospecting: `{ requestId, icpId }`. The ICP criteria and the accepted tranche as they are now. */
+  /**
+   * Caller -> Prospecting: `{ requestId, icpId, approvalId? }`. The ICP criteria and the accepted tranche as they are
+   * now; with `approvalId` (S5-07) also the CRM contacts promoted under that tranche approval. Read only.
+   */
   trancheRequested: "tranche.snapshot.requested",
-  /** Prospecting -> caller: `{ requestId, snapshot }` (`TrancheSnapshot` in `plugin-prospecting/src/tranche.ts`). */
+  /** Prospecting -> caller: `{ requestId, snapshot, promoted? }` (`TrancheSnapshot`, `PromotedList` in `plugin-prospecting/src/tranche.ts`). */
   trancheRead: "tranche.snapshot.read",
   /** Prospecting -> caller: `{ requestId, reason }` (`icp_not_found`, `invalid_input`, or a read error). */
   trancheFailed: "tranche.snapshot.failed",

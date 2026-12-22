@@ -145,4 +145,29 @@ describe.skipIf(!available)("the route", () => {
     await send(PIB_PLUGINS.campaigns, CO, { icpId });
     expect(emitted).toHaveLength(3);
   });
+
+  it("S5-07: with an approval it also answers the contacts promoted under that one, changing nothing", async () => {
+    await seed("a@x.test");
+    const row = (id: string, email: string, status: string, approval: string | null, contact: string | null) =>
+      pg.client.query(
+        `INSERT INTO ${NS}.candidates (id, company_id, icp_id, person_name, email, org_domain, country, entity_type, basis_proposed, status, email_status, email_outcome, promotion_approval, crm_contact_id)
+         VALUES ($1, $2, $3, 'Person', $4, 'x.test', 'GB', 'company', 'legitimate_interest', $5, 'verified', 'verified', $6, $7)`,
+        [id, CO, icpId, email, status, approval, contact],
+      );
+    await row("p1", "One@x.test", "promoted", "appr-1", "crm-1");
+    await row("p2", "two@x.test", "promoting", "appr-1", null);
+    await row("p3", "three@x.test", "promoted", "appr-1", null); // no contact id: counts as pending, never hidden
+    await row("p4", "four@x.test", "promoted", "appr-0", "crm-4");
+    const rows = async () => (await pg.client.query(`SELECT * FROM ${NS}.candidates ORDER BY id`)).rows;
+    const before = await rows();
+    const { emitted, send } = wire();
+    await send(PIB_PLUGINS.campaigns, CO, { requestId: "r1", icpId, approvalId: "appr-1" });
+    expect(emitted[0]!.name).toBe(PROSPECTING_ROUTE_EVENTS.trancheRead);
+    expect(emitted[0]!.payload.promoted).toEqual({ approvalId: "appr-1", pending: 2, contacts: [{ contactId: "crm-1", email: "one@x.test" }] });
+    await send(PIB_PLUGINS.campaigns, CO, { requestId: "r2", icpId });
+    expect(emitted[1]!.payload).not.toHaveProperty("promoted");
+    await send(PIB_PLUGINS.campaigns, CO, { requestId: "r3", icpId, approvalId: "bad id!" });
+    expect(emitted[2]).toMatchObject({ name: PROSPECTING_ROUTE_EVENTS.trancheFailed, payload: { reason: "invalid_input" } });
+    expect(await rows()).toEqual(before);
+  });
 });

@@ -10,6 +10,8 @@
  * - Campaigns asks over a request/reply route (kit `PROSPECTING_ROUTE_EVENTS`). Only plugins on
  *   `PROSPECTING_ROUTE_CALLERS` are heard, and the company is the host-set `event.companyId`, never the payload.
  * - Sample rows carry no address: name, title, organisation, country, basis and fit. Every value is data.
+ * - A request that names an approval (`approvalId`, S5-07) also gets the CRM contacts promoted under it. Read only: it
+ *   binds and reconciles nothing. Campaigns launches to exactly those contacts, never to a tag.
  */
 import { createHash } from "node:crypto";
 import type { PluginContext, PluginEvent } from "@paperclipai/plugin-sdk";
@@ -31,6 +33,15 @@ export interface TrancheSnapshot {
   icp: { id: string; name: string; scope: string; status: string; criteria: IcpCriteria; criteriaHash: string };
   /** `count` is the verified rows (the tranche); `accepted` = `count` + `awaiting` (accepted, no verified email yet). */
   tranche: { count: number; accepted: number; awaiting: number; hash: string; byBasis: Record<string, number>; byCountry: Record<string, number>; clientsExcluded: number; samples: TrancheSample[] };
+}
+
+/** What became of the rows bound to one tranche approval (S5-07). A row dropped as a client is in neither. */
+export interface PromotedList {
+  approvalId: string;
+  /** Bound rows the CRM does not show yet. Campaigns asks for no launch approval while there are any. */
+  pending: number;
+  /** One per promoted row: the CRM contact and the verified address it was promoted with. */
+  contacts: Array<{ contactId: string; email: string }>;
 }
 
 /** Same rows in any order give the same hash. Pure. */
@@ -82,6 +93,18 @@ export async function trancheSnapshot(ctx: PluginContext, companyId: string, icp
   };
 }
 
+/** The contacts promoted under one tranche approval, and how many of its rows are still on their way. Changes nothing. */
+export async function promotedList(ctx: PluginContext, companyId: string, icpId: string, approvalId: string): Promise<PromotedList> {
+  const rows = await ctx.db.query<{ email: string | null; crm_contact_id: string | null; status: string }>(
+    `SELECT email, crm_contact_id, status FROM ${NAMESPACE}.candidates
+      WHERE company_id = $1 AND icp_id = $2 AND promotion_approval = $3 AND status IN ('promoting', 'promoted') ORDER BY id`,
+    [companyId, icpId, approvalId],
+  );
+  // A promoted row with no contact id cannot be mailed; counting it as pending refuses the launch instead of hiding it.
+  const contacts = rows.flatMap((r) => (r.status === "promoted" && r.crm_contact_id && r.email ? [{ contactId: r.crm_contact_id, email: r.email.toLowerCase() }] : []));
+  return { approvalId, pending: rows.length - contacts.length, contacts };
+}
+
 /** Answers `tranche.snapshot.requested` from the allow-listed callers. Called from the worker's `setup`. */
 export function registerTrancheRoute(ctx: Pick<PluginContext, "events" | "logger" | "db">, callers: readonly string[] = PROSPECTING_ROUTE_CALLERS): void {
   const name = PROSPECTING_ROUTE_EVENTS.trancheRequested;
@@ -94,11 +117,13 @@ export function registerTrancheRoute(ctx: Pick<PluginContext, "events" | "logger
     const companyId = event.companyId;
     const reply = (replyName: string, body: Record<string, unknown>) => ctx.events.emit(replyName, companyId, { ...body, requestId });
     const icpId = typeof payload.icpId === "string" && /^[A-Za-z0-9_-]{1,64}$/.test(payload.icpId) ? payload.icpId : null;
+    const withApproval = payload.approvalId !== undefined && payload.approvalId !== null;
+    const approvalId = typeof payload.approvalId === "string" && /^[A-Za-z0-9_-]{1,64}$/.test(payload.approvalId) ? payload.approvalId : null;
     try {
-      if (!icpId) return await reply(PROSPECTING_ROUTE_EVENTS.trancheFailed, { reason: "invalid_input" });
+      if (!icpId || (withApproval && !approvalId)) return await reply(PROSPECTING_ROUTE_EVENTS.trancheFailed, { reason: "invalid_input" });
       const snapshot = await trancheSnapshot(ctx as PluginContext, companyId, icpId);
       if (!snapshot) return await reply(PROSPECTING_ROUTE_EVENTS.trancheFailed, { reason: "icp_not_found" });
-      await reply(PROSPECTING_ROUTE_EVENTS.trancheRead, { snapshot });
+      await reply(PROSPECTING_ROUTE_EVENTS.trancheRead, approvalId ? { snapshot, promoted: await promotedList(ctx as PluginContext, companyId, snapshot.icp.id, approvalId) } : { snapshot });
     } catch (error) {
       const reason = error instanceof Error ? error.message : String(error);
       ctx.logger.info("Tranche snapshot failed", { caller, error: reason });

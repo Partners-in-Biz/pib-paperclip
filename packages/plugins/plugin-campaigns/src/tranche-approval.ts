@@ -8,6 +8,11 @@
  *   The page shows it and the approve action compares it.
  * - Approving (the button, or the issue marked done by hand, which goes through the launch) reads Prospecting again
  *   and is refused when the tranche or the criteria changed. A read that fails or times out refuses too (S6).
+ * - Two approvals (S5-07). The first (`tranche`) approves the leads and lets a person promote them; the second (`launch`)
+ *   approves enrolling and emailing exactly the contacts promoted under the first. The launch approval sits in the same
+ *   column under `launch`, so the tranche approval stays and promotion can be repeated. An approval is a launch approval
+ *   only when `launch` names the campaign's current approval issue; any other one, an old one with no kind too, is a
+ *   tranche approval and never enrolls.
  * - Everything Prospecting returns is data: shapes are checked and text is flattened and escaped before it goes into
  *   the issue's markdown.
  */
@@ -15,8 +20,9 @@ import { createHash, randomUUID } from "node:crypto";
 import type { PluginContext, PluginEvent } from "@paperclipai/plugin-sdk";
 import { PIB_PLUGINS, pluginEvent, PROSPECTING_ROUTE_EVENTS } from "@partnersinbiz/pib-plugin-kit";
 import { isOwnBrandCampaign, ownBrands } from "./brands.js";
-import { trancheApprovalRows } from "./db.js";
-import { CampaignError, type CampaignDraft } from "./domain.js";
+import { crmContactsByIds, trancheApprovalRows } from "./db.js";
+import { ASK_LAUNCH_AGAIN } from "./detail.js";
+import { campaignAddress, CampaignError, type CampaignDraft } from "./domain.js";
 
 export const PROSPECTING_WAIT_MS = 10_000;
 const HASH = /^[0-9a-f]{64}$/;
@@ -32,6 +38,8 @@ export interface TrancheReading {
 
 /** What `campaigns.icp_snapshot` holds: the reading the approver saw, and the hashes it was approved under. */
 export interface IcpApprovalSnapshot extends TrancheReading {
+  /** Written since S5-07; a snapshot without it is a tranche approval too. */
+  kind?: "tranche";
   takenAt: string;
   crmAudienceHash: string;
   audienceHash: string;
@@ -45,7 +53,7 @@ export function icpAudienceHash(crmAudienceHash: string, trancheHash: string, cr
 }
 
 export function snapshotOf(reading: TrancheReading, crmAudienceHash: string, now = new Date()): IcpApprovalSnapshot {
-  return { ...reading, takenAt: now.toISOString(), crmAudienceHash, audienceHash: icpAudienceHash(crmAudienceHash, reading.tranche.hash, reading.icp.criteriaHash) };
+  return { ...reading, kind: "tranche", takenAt: now.toISOString(), crmAudienceHash, audienceHash: icpAudienceHash(crmAudienceHash, reading.tranche.hash, reading.icp.criteriaHash) };
 }
 
 const str = (v: unknown, max = 200): string | null => (typeof v === "string" && v ? v.slice(0, max) : null);
@@ -122,6 +130,140 @@ export async function trancheApprovals(ctx: PluginContext, companyId: string): P
   return rows
     .filter((r) => !(r.approved && r.clientRef && !isOwnBrandCampaign(brands, r)))
     .map((r) => ({ icpId: r.icpId, approvalId: r.approvalId }));
+}
+
+export type ApprovalKind = "tranche" | "launch";
+
+/** What a launch approval covers (`icp_snapshot.launch`). Contact ids only: no address is stored here. */
+export interface LaunchPlan {
+  kind: "launch";
+  /** The launch approval's issue. Absent while it is being asked for. */
+  approvalIssueId?: string;
+  requestedAt: string;
+  criteriaHash: string;
+  /** sha256 over the promoted contacts and the verified address each was promoted with. */
+  promotedHash: string;
+  /** Contacts promoted under the tranche approval. */
+  promoted: number;
+  /** The promoted contacts the CRM would email at that verified address: the audience, before opt-outs and rules. */
+  contactIds: string[];
+}
+
+export interface PromotedContact { contactId: string; email: string }
+export interface PromotedReading { reading: TrancheReading; pending: number; contacts: PromotedContact[] }
+
+/** The approved tranche's approval issue, or null while no person approved one. Pure. */
+export function trancheApprovalId(campaign: Pick<CampaignDraft, "icpId" | "icpSnapshot">): string | null {
+  const raw = campaign.icpSnapshot;
+  return raw?.approvedAt && typeof raw.approvalIssueId === "string" && raw.approvalIssueId && storedSnapshot(campaign) ? raw.approvalIssueId : null;
+}
+
+/** The stored launch plan, or null when there is none or it is not one. Pure. */
+export function launchPlan(campaign: Pick<CampaignDraft, "icpSnapshot">): LaunchPlan | null {
+  const raw = campaign.icpSnapshot?.launch;
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const v = raw as Record<string, unknown>;
+  const criteriaHash = str(v.criteriaHash, 64);
+  const promotedHash = str(v.promotedHash, 64);
+  const promoted = count(v.promoted);
+  if (v.kind !== "launch" || !criteriaHash || !HASH.test(criteriaHash) || !promotedHash || !HASH.test(promotedHash) || promoted === null || !Array.isArray(v.contactIds)) return null;
+  const contactIds = v.contactIds.filter((id): id is string => typeof id === "string" && id !== "");
+  if (contactIds.length !== v.contactIds.length) return null;
+  const approvalIssueId = str(v.approvalIssueId, 100);
+  return { kind: "launch", ...(approvalIssueId ? { approvalIssueId } : {}), requestedAt: str(v.requestedAt, 40) ?? "", criteriaHash, promotedHash, promoted, contactIds };
+}
+
+/** What the campaign's current approval approves. Only `launch` may enroll; anything unclear is `tranche`. Pure. */
+export function approvalKind(campaign: Pick<CampaignDraft, "icpSnapshot" | "approvalIssueId">): ApprovalKind {
+  const plan = launchPlan(campaign);
+  return plan?.approvalIssueId && plan.approvalIssueId === campaign.approvalIssueId ? "launch" : "tranche";
+}
+
+/** Same promoted contacts in any order give the same hash. Pure. */
+export function promotedHash(contacts: PromotedContact[]): string {
+  return createHash("sha256").update(contacts.map((c) => `${c.contactId}\t${c.email}`).sort().join("\n")).digest("hex");
+}
+
+/** Checks Prospecting's promoted list. Null when it is not one, or answers another approval. Pure. */
+export function parsePromoted(value: unknown, approvalId: string): { pending: number; contacts: PromotedContact[] } | null {
+  if (!value || typeof value !== "object") return null;
+  const v = value as Record<string, unknown>;
+  const pending = count(v.pending);
+  if (v.approvalId !== approvalId || pending === null || !Array.isArray(v.contacts)) return null;
+  const contacts: PromotedContact[] = [];
+  for (const raw of v.contacts) {
+    const o = (raw && typeof raw === "object" ? raw : {}) as Record<string, unknown>;
+    const contactId = str(o.contactId, 100);
+    const email = str(o.email, 320);
+    if (!contactId || !email) return null;
+    contacts.push({ contactId, email: email.trim().toLowerCase() });
+  }
+  return { pending, contacts };
+}
+
+/** The ICP criteria now and the contacts promoted under one tranche approval. Throws when they cannot be read (S6). */
+export async function readPromoted(ctx: Pick<PluginContext, "events">, companyId: string, icpId: string, approvalId: string): Promise<PromotedReading> {
+  const reply = await askProspecting(ctx, PROSPECTING_ROUTE_EVENTS.trancheRequested, companyId, { icpId, approvalId });
+  if (!reply.ok) throw new CampaignError(trancheUnreadable(reply.reason));
+  const reading = parseReading(reply.payload.snapshot, icpId);
+  if (!reading) throw new CampaignError(trancheUnreadable("bad_reply"));
+  // A Prospecting before 0.24.0 answers without the list: that is unknown, never "nobody".
+  const promoted = parsePromoted(reply.payload.promoted, approvalId);
+  if (!promoted) throw new CampaignError("Prospecting did not say which leads were added to the CRM, so the launch could not be checked. Nothing was approved or sent. Update Prospecting to 0.24.0 or later, then try again.");
+  return { reading, ...promoted };
+}
+
+/**
+ * The plan for the promoted contacts as they are now. A contact the CRM would email at another address than the verified
+ * one it was promoted with (PAR-21568), or that is not in the CRM copy, is left out.
+ */
+export async function planLaunch(ctx: PluginContext, companyId: string, now: PromotedReading, at = new Date()): Promise<LaunchPlan> {
+  const verified = new Map<string, Set<string>>();
+  for (const c of now.contacts) verified.set(c.contactId, (verified.get(c.contactId) ?? new Set<string>()).add(c.email));
+  const found = verified.size > 0 ? await crmContactsByIds(ctx, companyId, [...verified.keys()]) : [];
+  const contactIds = found
+    .filter((contact) => {
+      const address = campaignAddress(contact.emails);
+      return Boolean(address) && verified.get(contact.id)?.has(address!.toLowerCase()) === true;
+    })
+    .map((contact) => contact.id)
+    .sort();
+  return { kind: "launch", requestedAt: at.toISOString(), criteriaHash: now.reading.icp.criteriaHash, promotedHash: promotedHash(now.contacts), promoted: verified.size, contactIds };
+}
+
+export function stillPending(pending: number): string {
+  return `${pending} approved lead${pending === 1 ? " is" : "s are"} still on the way into the CRM, so the launch cannot be approved yet. Open the campaign's Leads tab and click Add to the CRM again until none is pending, then ask for the launch approval.`;
+}
+
+/** Why a launch approval no longer matches, or null when it does. Pure. */
+export function launchChange(stored: LaunchPlan, now: LaunchPlan): string | null {
+  if (now.criteriaHash !== stored.criteriaHash) return `The ICP criteria changed since the launch approval was asked for, so this is not what the approver saw. ${ASK_LAUNCH_AGAIN}`;
+  if (now.promotedHash !== stored.promotedHash || now.contactIds.join("\n") !== [...stored.contactIds].sort().join("\n")) return `The leads added to the CRM changed since the launch approval was asked for (${stored.contactIds.length}, now ${now.contactIds.length}). ${ASK_LAUNCH_AGAIN}`;
+  return null;
+}
+
+export const NO_LAUNCH_APPROVAL = "Nobody was enrolled: the approval so far covers the leads, not the launch. Add the leads to the CRM (Leads tab), then ask for the launch approval (request-campaign-approval). Only that second approval enrolls.";
+
+/** The current approval is a launch approval and what it covers did not change. Throws the reason otherwise. */
+export async function assertLaunchUnchanged(ctx: PluginContext, companyId: string, campaign: Pick<CampaignDraft, "icpId" | "icpSnapshot" | "approvalIssueId">): Promise<LaunchPlan> {
+  const stored = launchPlan(campaign);
+  const trancheId = trancheApprovalId(campaign);
+  if (!campaign.icpId || !stored || !trancheId || approvalKind(campaign) !== "launch") throw new CampaignError(NO_LAUNCH_APPROVAL);
+  const now = await readPromoted(ctx, companyId, campaign.icpId, trancheId);
+  if (now.pending > 0) throw new CampaignError(stillPending(now.pending));
+  const change = launchChange(stored, await planLaunch(ctx, companyId, now));
+  if (change) throw new CampaignError(change);
+  return stored;
+}
+
+/** The audience hash the page shows and Approve sends back, by what the current approval covers. Pure. */
+export function shownAudienceHash(campaign: Pick<CampaignDraft, "icpId" | "icpSnapshot" | "approvalIssueId">, crmHash: string): string {
+  if (approvalKind(campaign) === "launch") {
+    const plan = launchPlan(campaign)!;
+    return icpAudienceHash(crmHash, plan.promotedHash, plan.criteriaHash);
+  }
+  const stored = storedSnapshot(campaign);
+  return stored ? icpAudienceHash(crmHash, stored.tranche.hash, stored.icp.criteriaHash) : crmHash;
 }
 
 type Ask = (companyId: string, icpId: string, timeoutMs?: number) => Promise<TrancheRead>;
@@ -221,13 +363,34 @@ function trancheCounts(t: TrancheReading["tranche"]): string {
   return `${leads(t.accepted)}: ${t.count} with a verified email (this approval covers these), ${t.awaiting} awaiting an email check (left out, not in this approval).`;
 }
 
-/** The approval issue's tranche section (markdown). */
-export function trancheApprovalLines(s: IcpApprovalSnapshot): string[] {
-  const criteria = CRITERIA_LABELS.map(([key, label]) => {
-    const v = s.icp.criteria[key];
+const criteriaLines = (icp: TrancheReading["icp"]): string[] =>
+  CRITERIA_LABELS.map(([key, label]) => {
+    const v = icp.criteria[key];
     const text = Array.isArray(v) ? v.slice(0, 50).map((x) => plain(x, 120)).filter(Boolean).join("; ") : plain(v, 600);
     return `  - ${label}: ${text || "(none)"}`;
   });
+
+/** The launch approval's section (markdown): how many leads are enrolled and emailed, and what was left out. */
+export function launchApprovalLines(plan: LaunchPlan, icp: TrancheReading["icp"], willGet: number): string[] {
+  const left = plan.promoted - willGet;
+  const people = `${willGet} lead${willGet === 1 ? "" : "s"}`;
+  return [
+    "",
+    `**Launch.** Approving this enrolls ${people} and starts emailing ${willGet === 1 ? "that person" : "them"}. The leads themselves were approved before. If the ICP criteria, the leads added to the CRM or the copy change first, this approval no longer counts and has to be asked for again.`,
+    "",
+    `- **Will be enrolled and emailed:** ${people}`,
+    `- **Added to the CRM under the approved tranche:** ${plan.promoted}. Nobody else in the CRM is enrolled, whatever their tags.`,
+    ...(left > 0 ? [`- **Left out of the launch:** ${left} (opted out, a client, an email rule, not in the CRM copy, or the CRM would email another address than the verified one)`] : []),
+    `- **ICP:** ${plain(icp.name, 200)} (\`${icp.id}\`)`,
+    `- **ICP criteria hash:** \`${plan.criteriaHash}\``,
+    ...criteriaLines(icp),
+    `- **Promoted leads hash:** \`${plan.promotedHash}\``,
+  ];
+}
+
+/** The approval issue's tranche section (markdown). */
+export function trancheApprovalLines(s: IcpApprovalSnapshot): string[] {
+  const criteria = criteriaLines(s.icp);
   const samples = s.tranche.samples.map((r, i) => {
     const who = [plain(r.personName, 80) || "(no name)", plain(r.title, 80), [plain(r.orgName, 80), plain(r.orgDomain, 80)].filter(Boolean).join(" · ")].filter(Boolean).join(", ");
     return `${i + 1}. ${who}. Country ${plain(r.country, 2) || "unknown"}, ${plain(BASIS[r.basis] ?? r.basis, 40)}, fit ${r.fit ?? "none"}`;

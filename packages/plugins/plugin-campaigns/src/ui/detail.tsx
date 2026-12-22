@@ -5,7 +5,7 @@
  */
 import { useState, type ReactNode } from "react";
 import { Button, ChartColumn, CircleAlert, Clock, LayoutDashboard, Mail, Pill, Send, Tabs, TextArea, Users, formatDate, formatShortDate, tokens, tone } from "@partnersinbiz/pib-plugin-ui";
-import { approvalState, bodyPreview, modeChoices, modeOf, modeTitle, DELIVERY_DETAIL, deliveryKey, deliveryLabel, orderedSteps, showApprovalBar, type NextSend } from "../detail.js";
+import { approvalState, bodyPreview, modeChoices, modeOf, modeTitle, needsNewLaunchApproval, DELIVERY_DETAIL, deliveryKey, deliveryLabel, orderedSteps, showApprovalBar, type NextSend } from "../detail.js";
 import { ApprovalBar, type ApproveInput } from "./approval-bar.js";
 import { StatusPill } from "./overview.js";
 import { AddPeople, ClientListMembers, NewPeoplePanel, type AddPeopleApi, type NewPerson } from "./add-people.js";
@@ -39,6 +39,8 @@ export interface CampaignDetailData {
     icpId?: string | null;
     /** When a person approved this ICP campaign's tranche (W1-21); the Leads tab then offers Add to the CRM (W1-22). */
     trancheApprovedAt?: string | null;
+    /** What its current approval approves (S5-07): the leads or the launch. Null for an ordinary campaign. */
+    approvalKind?: "tranche" | "launch" | null;
     /** Off, Safe or Auto (`full`): what an agent may do here. Absent from an older worker (Safe). */
     autopilotMode?: "off" | "safe" | "full";
     delivery?: "issue" | "email" | "auto";
@@ -150,8 +152,9 @@ export interface DetailActions extends Omit<LiveChangesActions, "busy"> {
   onEnrollPerson?: (contactId: string) => void;
 }
 
-/** "All contacts", "Contacts tagged vip, hot", "Contacts at Northwind", "Northwind only". */
-export function audienceText(campaign: Pick<CampaignDetailData["campaign"], "audienceMode" | "audienceTags" | "client">): string {
+/** "All contacts", "Contacts tagged vip, hot", "Contacts at Northwind", "Northwind only". An ICP campaign goes to its promoted leads, whatever its tags (S5-07). */
+export function audienceText(campaign: Pick<CampaignDetailData["campaign"], "audienceMode" | "audienceTags" | "client" | "icpId">): string {
+  if (campaign.icpId) return "The approved leads added to the CRM";
   const tags = campaign.audienceTags.join(", ");
   const client = campaign.client?.name ?? null;
   if (campaign.audienceMode === "client_contacts") return tags ? `Contacts at ${client ?? "the client"} tagged ${tags}` : `Contacts at ${client ?? "the client"}`;
@@ -174,7 +177,7 @@ function nextSendText(data: CampaignDetailData, numbers: Map<number, number>, no
   if (campaign.status === "completed") return "Completed. Nothing more goes out.";
   if (campaign.status === "paused") return "Paused. Nothing goes out until it is resumed.";
   if (campaign.status === "draft") {
-    const start = campaign.startAt && Date.parse(campaign.startAt) > now.getTime() ? `on ${formatDate(campaign.startAt)}` : "as soon as it is approved";
+    const start = campaign.startAt && Date.parse(campaign.startAt) > now.getTime() ? `on ${formatDate(campaign.startAt)}` : campaign.icpId ? "once the launch is approved" : "as soon as it is approved";
     return `Step 1 goes out ${start}.`;
   }
   const parts: string[] = [];
@@ -251,8 +254,12 @@ export function CampaignDetail({ data, actions, linkFor, now = new Date(), initi
     else if (state.key === "not-requested") {
       main = <Button type="button" disabled={actions.busy} onClick={actions.onRequestApproval}>Request approval</Button>;
       secondary.push(<Button key="step" type="button" variant="secondary" style={small} onClick={actions.onAddStep}>Add step</Button>);
+    } else if (state.key === "leads-approved") {
+      main = <Button type="button" disabled={actions.busy} onClick={actions.onRequestApproval}>Request launch approval</Button>;
     } else if (state.key === "approved") main = <Button type="button" disabled={actions.busy} onClick={actions.onLaunch}>Launch now</Button>;
     else secondary.push(<Button key="step" type="button" variant="secondary" style={small} title="Adding a step cancels the approval request; ask again after." onClick={actions.onAddStep}>Add step</Button>);
+    // Changed criteria or a changed list of leads refuses the launch until it is asked for again (S5-07).
+    if (campaign.approvalKind === "launch" && steps.length > 0) secondary.push(<Button key="ask-again" type="button" variant="secondary" style={small} disabled={actions.busy} title="For when the ICP criteria or the leads changed since: cancels this launch approval and asks again." onClick={actions.onRequestApproval}>Ask for a new launch approval</Button>);
   } else if (campaign.status === "paused") {
     main = <Button type="button" disabled={actions.busy} onClick={actions.onResume}>Resume</Button>;
     secondary.push(<Button key="enroll" type="button" variant="secondary" style={small} disabled={actions.busy} title="Enroll audience contacts who are not in it yet, then run" onClick={actions.onEnrollNew}>Enroll new contacts</Button>);
@@ -288,7 +295,7 @@ export function CampaignDetail({ data, actions, linkFor, now = new Date(), initi
         ) : null}
         {state.key === "could-not-launch" && !bar ? (
           <Callout tone="bad">
-            It was approved but could not launch: {campaign.launchError}. Fix that, then approve again on {issueLink ? <a {...issueLink} style={{ color: "inherit", fontWeight: 600 }}>{issueName}</a> : issueName}.
+            It was approved but could not launch: {campaign.launchError}{needsNewLaunchApproval(campaign.launchError) ? " Click “Ask for a new launch approval” below." : <>. Fix that, then approve again on {issueLink ? <a {...issueLink} style={{ color: "inherit", fontWeight: 600 }}>{issueName}</a> : issueName}.</>}
           </Callout>
         ) : null}
         <LiveChanges campaign={campaign} changes={data.changes} numbers={numbers} actions={actions} linkFor={linkFor} />
@@ -344,7 +351,7 @@ export function CampaignDetail({ data, actions, linkFor, now = new Date(), initi
         {approval ? (
           <Fact term="Approval">
             {issueLink ? <a {...issueLink} style={{ color: tokens.primary, fontWeight: 600 }}>{issueName}</a> : issueName}
-            <span style={{ color: tokens.muted }}> · {approval.status === "done" ? `approved${campaign.launchedAt ? `, launched ${formatDate(campaign.launchedAt)}` : ""}` : approval.status === "cancelled" ? "cancelled" : approval.withAgent ? "with the Reviewer first" : "waiting for a person"}</span>
+            <span style={{ color: tokens.muted }}> · {campaign.approvalKind === "tranche" ? "the leads, " : campaign.approvalKind === "launch" ? "the launch, " : ""}{approval.status === "done" ? `approved${campaign.launchedAt ? `, launched ${formatDate(campaign.launchedAt)}` : ""}` : approval.status === "cancelled" ? "cancelled" : approval.withAgent ? "with the Reviewer first" : "waiting for a person"}</span>
           </Fact>
         ) : null}
       </dl>

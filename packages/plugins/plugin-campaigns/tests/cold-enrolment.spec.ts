@@ -70,7 +70,8 @@ describe("cold enrolment refused (B1)", () => {
   });
 
   it("the launch of an icp campaign is refused whole and enrolls nobody", async () => {
-    const s = store({ icp_id: "icp-1", status: "paused" });
+    // It has a launch approval (S5-07): the closed lane alone refuses it.
+    const s = store({ icp_id: "icp-1", status: "paused", delivery: "email", approval_issue_id: "issue-launch", icp_snapshot: { approvedAt: "2026-12-01T00:00:00Z", approvalIssueId: "issue-tranche", icp: { id: "icp-1", name: "ICP", scope: "own", status: "active", criteria: {}, criteriaHash: "a".repeat(64) }, tranche: { count: 1, hash: "b".repeat(64), byBasis: {}, byCountry: {}, clientsExcluded: 0, samples: [] }, launch: { kind: "launch", approvalIssueId: "issue-launch", requestedAt: "2026-12-02T00:00:00Z", criteriaHash: "a".repeat(64), promotedHash: "c".repeat(64), promoted: 1, contactIds: ["bob"] } } });
     const { harness } = await boot({ store: s });
     await expect(harness.performAction("campaigns.launch", { campaignId: "camp-1" }, { companyId: CO, actor: BOARD as never })).rejects.toThrow(NO_LANE);
     expect(s.campaign_enrollments).toEqual([]);
