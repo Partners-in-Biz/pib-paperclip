@@ -87,7 +87,7 @@ AI search starts on for new sprints; a person switches each extra per sprint (SE
 
 The \`seo-weekly\` job runs the detectors and puts up to 2 proposals (first 4 weeks; 5 later) on one approval issue for the owner. In the "Weekly SEO review" routine: \`list-optimizations\` (status proposed) and \`detect-signals\` per active sprint, comment your recommendation per proposal on the approval issue, approve only when autopilot is \`full\`, then turn last week's measured results into playbook proposals (step 7). Details: \`references/optimization-loop.md\`.
 
-References: \`tools.md\`, \`site-changes.md\`, \`wordpress.md\`, \`clients-and-plans.md\`, \`search-console-and-indexing.md\`, \`geo.md\`, \`analytics.md\`, \`page-groups.md\`, \`growth-lab.md\`, \`ai-traffic-engine.md\`.
+References: \`tools.md\`, \`site-changes.md\`, \`wordpress.md\`, \`clients-and-plans.md\`, \`search-console-and-indexing.md\`, \`geo.md\`, \`analytics.md\`, \`page-groups.md\`, \`growth-lab.md\`, \`ai-traffic-engine.md\`, \`prospect-audit.md\`.
 `;
 
 /** Where a task key appears: its title in each plan that has it. */
@@ -535,6 +535,18 @@ Works identically for your own organization (\`client: null\`) and for each CRM 
 - **First-party AI search data:** Pull Google AI Overviews/AI Mode via \`gsc-query\` (\`dimensions: ["searchAppearance"]\`), read Bing organic queries & AI Performance links via \`bing-report\` / \`record-bing-ai-report\`, and run live grounded probes with \`probe-ai-visibility\`.
 `;
 
+export const PROSPECT_AUDIT_DOC = `# Prospect website audit (outside-in)
+
+For auditing a prospect's site from the outside, with no access to it.
+
+- **Chat or WhatsApp widget:** code alone is \`installed_in_code\`, never "live chat". Claim a chat lead path only when an anonymous visitor sees a bubble, launcher or WhatsApp button after waiting for late widgets; save the screenshot (\`chat_visible=True|False\`).
+- **Google Business Profile:** record name, category, rating, review count and recency, owner replies, hours, photos, posts, services, Q&A. NAP check: name, address, phone, hours and website on the GBP must match the site exactly; list each mismatch. Screenshot to evidence.
+- **Real-visitor speed:** CrUX API (origin and URL, mobile, p75 LCP, INP, CLS). No data or no key: write "not enough real-user data", never guess; Lighthouse lab numbers stay labelled as lab.
+- **Client PDF layout:** Top 5 critical pain points, then a short easy-wins list for the owner or web developer, nothing else. The full MD report stays complete. MD first; PDF only after owner approval.
+- **Leak check before the PDF ships:** no internal skill, tool or partner names, no phone numbers or emails except the delivering brand's own contact; render and check every page.
+- **Outreach message for the audit:** in the contact's language (check the CRM record or their last mail; Afrikaans contacts get Afrikaans). Value-first, one yes/no ask. Draft only; sends follow client-send tiers.
+`;
+
 export const OUTRANK_DOC = renderOutrank();
 export const SITE_CHANGES_REF = renderSiteChanges();
 export const TOOLS_DOC = renderTools();
@@ -559,6 +571,7 @@ export const SKILLS: PluginManagedSkillDeclaration[] = [
       { path: "references/page-groups.md", content: PAGE_GROUPS_DOC },
       { path: "references/growth-lab.md", content: GROWTH_LAB_DOC },
       { path: "references/ai-traffic-engine.md", content: AI_TRAFFIC_ENGINE_DOC },
+      { path: "references/prospect-audit.md", content: PROSPECT_AUDIT_DOC },
     ],
   },
 ];
