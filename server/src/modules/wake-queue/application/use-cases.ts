@@ -592,13 +592,12 @@ async function runReleaseRecoveryTail(
         })
       : false;
 
-  // A retry that recorded its decision did its job. When the issue is already
-  // back in review by the time that run settles, the pending round is a new one
-  // and its retry is unspent (PAR-22357).
-  const isSpentReviewParticipantRetry =
+  // Any reviewer run, first attempt or retry, can record its decision and see
+  // the issue resubmitted before it settles. The pending round is then a new
+  // one that this run says nothing about (PAR-22357).
+  const reviewRoundDecided =
     reviewParticipantApplies &&
-    isExecutionReviewParticipantRecoveryRun(run) &&
-    !(await transaction.wasReviewRoundDecided({
+    (await transaction.wasReviewRoundDecided({
       companyId: issue.companyId,
       issueId: issue.id,
       runId: run.id,
@@ -633,7 +632,9 @@ async function runReleaseRecoveryTail(
     suppressImmediateRecovery,
     reviewParticipant: {
       applies: reviewParticipantApplies,
-      isExecutionReviewParticipantRecoveryRun: isSpentReviewParticipantRetry,
+      roundDecided: reviewRoundDecided,
+      isExecutionReviewParticipantRecoveryRun:
+        isExecutionReviewParticipantRecoveryRun(run),
     },
     immediate: {
       applies: immediateApplies,

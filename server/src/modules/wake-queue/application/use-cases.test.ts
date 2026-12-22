@@ -781,12 +781,15 @@ describe("releaseIssueExecution", () => {
     expect(recovery.escalateStrandedAssignedIssue).toHaveBeenCalledTimes(outcome === "blocked" ? 1 : 0);
   });
 
-  // PAR-22357: the retry recorded "changes requested" and the executor
-  // resubmitted before the retry's process settled.
+  // PAR-22357: the reviewer recorded "changes requested" and the executor
+  // resubmitted before the reviewer's process settled. The marked retry must not
+  // become the new round's first run.
   it.each([
-    [true, "queued_review_participant_recovery"],
-    [false, "blocked"],
-  ] as const)("charges a cancelled review retry only to its own round (round decided: %s)", async (decided, outcome) => {
+    ["retry", true, "released"],
+    ["retry", false, "blocked"],
+    ["first run", true, "released"],
+    ["first run", false, "queued_review_participant_recovery"],
+  ] as const)("charges a settled review %s only to its own round (round decided: %s)", async (kind, decided, outcome) => {
     const transaction = createFakeTransaction({ wasReviewRoundDecided: vi.fn(async () => decided) });
     const recovery = createFakeRecovery();
     const release = createReleaseIssueExecution({
@@ -798,17 +801,21 @@ describe("releaseIssueExecution", () => {
         ...RUN,
         status: "cancelled",
         errorCode: "issue_reassigned",
-        contextSnapshot: {
-          issueId: ISSUE.id,
-          wakeReason: "execution_review_participant_recovery",
-          retryReason: "execution_review_participant_recovery",
-        },
+        contextSnapshot: kind === "retry"
+          ? {
+              issueId: ISSUE.id,
+              wakeReason: "execution_review_participant_recovery",
+              retryReason: "execution_review_participant_recovery",
+            }
+          : { issueId: ISSUE.id, wakeReason: "execution_review_requested" },
       }),
       recovery,
     });
     const result = await release({ companyId: RUN.companyId, runId: RUN.id, now: new Date() });
     expect(result.outcome.kind).toBe(outcome);
-    expect(recovery.escalateStrandedAssignedIssue).toHaveBeenCalledTimes(decided ? 0 : 1);
+    expect(transaction.queueReviewParticipantRecoveryRun)
+      .toHaveBeenCalledTimes(outcome === "queued_review_participant_recovery" ? 1 : 0);
+    expect(recovery.escalateStrandedAssignedIssue).toHaveBeenCalledTimes(outcome === "blocked" ? 1 : 0);
   });
 
   it("throws WakeQueueApplicationError with code responsible_user_unresolved for a recovery run, without queuing it", async () => {

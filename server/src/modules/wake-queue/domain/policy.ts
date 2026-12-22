@@ -211,7 +211,9 @@ export type ReleaseRecoverySharedFacts = {
 export type ReleaseRecoveryReviewParticipantFacts = {
   /** True when the issue is in_review, unassigned to a user, and waiting on the finishing run as the current agent participant. */
   applies: boolean;
-  /** True when the finishing run was itself the review-participant-recovery retry of the round that is still pending. */
+  /** True when a decision already closed the round the finishing run belonged to, so the pending round is a later one. */
+  roundDecided: boolean;
+  /** True when the finishing run was itself a review-participant-recovery retry. */
   isExecutionReviewParticipantRecoveryRun: boolean;
 };
 
@@ -394,10 +396,14 @@ export function decideReleaseRecovery(facts: ReleaseRecoveryFacts): ReleaseRecov
     const shouldBlock =
       !shared.recoveryAgentInvokable ||
       !shared.recoveryAgentPresent ||
-      reviewParticipant.isExecutionReviewParticipantRecoveryRun;
+      (reviewParticipant.isExecutionReviewParticipantRecoveryRun && !reviewParticipant.roundDecided);
     if (shouldBlock) {
       return { kind: "blocked", notice: "execution_review_participant" };
     }
+    // The run queued below is marked as the round's one retry. A later round
+    // has had no attempt yet, so leave it to its own hand-off wake, or to the
+    // stranded-work sweep, which starts it with an ordinary review wake.
+    if (reviewParticipant.roundDecided) return { kind: "released" };
     return { kind: "queue_review_participant_recovery" };
   }
 

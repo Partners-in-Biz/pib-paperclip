@@ -302,6 +302,7 @@ const baseReleaseRecoveryFacts: ReleaseRecoveryFacts = {
   suppressImmediateRecovery: false,
   reviewParticipant: {
     applies: false,
+    roundDecided: false,
     isExecutionReviewParticipantRecoveryRun: false,
   },
   immediate: {
@@ -452,6 +453,23 @@ describe("decideReleaseRecovery", () => {
           applies: true,
           isExecutionReviewParticipantRecoveryRun: true,
         },
+      },
+      expected: { kind: "blocked", notice: "execution_review_participant" },
+    },
+    ...[true, false].map((isRetry) => ({
+      name: `released: a decision closed the finishing run's round (run was the retry: ${isRetry})`,
+      facts: {
+        ...baseReleaseRecoveryFacts,
+        reviewParticipant: { applies: true, roundDecided: true, isExecutionReviewParticipantRecoveryRun: isRetry },
+      },
+      expected: { kind: "released" as const },
+    })),
+    {
+      name: "blocked: the round was decided but the reviewer cannot be invoked for the next one",
+      facts: {
+        ...baseReleaseRecoveryFacts,
+        reviewParticipant: { ...baseReleaseRecoveryFacts.reviewParticipant, applies: true, roundDecided: true },
+        shared: { ...baseReleaseRecoveryFacts.shared, recoveryAgentInvokable: false },
       },
       expected: { kind: "blocked", notice: "execution_review_participant" },
     },

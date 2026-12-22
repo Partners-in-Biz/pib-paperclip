@@ -1,7 +1,7 @@
 // PAR-22357: the automatic review retry is a limit per review round. A retry
 // that recorded its decision must not block the round after it.
 import { randomUUID } from "node:crypto";
-import { eq } from "drizzle-orm";
+import { and, asc, eq } from "drizzle-orm";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import {
   activityLog,
@@ -165,5 +165,56 @@ describeEmbeddedPostgres("review retry limit per review round", () => {
     expect(swept.result.escalated).toBe(1);
     expect(swept.status).toBe("blocked");
     expect(swept.newRuns).toHaveLength(0);
+  });
+
+  // The reviewer decides and the executor resubmits while the reviewer's process
+  // is still open, so its release already sees round 2 pending.
+  it.each([
+    ["the automatic retry", { wakeReason: RETRY_REASON, retryReason: RETRY_REASON }],
+    ["an ordinary review run", { wakeReason: "execution_review_requested" }],
+  ])("gives round 2 its own retry when round 1 was decided by %s before it settled", async (_who, wakeContext) => {
+    // The seeded run and decision are history; the live run below decides round 1.
+    const ids = await seed({ status: "cancelled", errorCode: "issue_reassigned", decision: { at: at(4), byRetry: true } });
+    const [issue] = await db.select().from(issues).where(eq(issues.id, ids.issueId));
+    const failure = { exitCode: 1, signal: null, timedOut: false, errorCode: "adapter_failed",
+      errorMessage: "Reviewer process crashed.", summary: "", provider: "test", model: "test-model" };
+    mockAdapterExecute.mockImplementationOnce(async () => {
+      const [live] = await db.select().from(heartbeatRuns)
+        .where(and(eq(heartbeatRuns.agentId, ids.reviewerId), eq(heartbeatRuns.status, "running")));
+      await db.insert(issueExecutionDecisions).values({ companyId: issue!.companyId, issueId: ids.issueId,
+        stageId: randomUUID(), stageType: "review", actorAgentId: ids.reviewerId, outcome: "changes_requested",
+        body: "Fix the second case.", createdByRunId: live!.id });
+      await db.insert(issueComments).values({ companyId: issue!.companyId, issueId: ids.issueId,
+        authorAgentId: ids.reviewerId, body: "Fix the second case.", createdByRunId: live!.id });
+      return { ...failure, exitCode: 0, errorCode: undefined, errorMessage: null } as never;
+    });
+    mockAdapterExecute.mockImplementationOnce(async () => failure as never);
+    const settle = async () => {
+      await drainHeartbeatRunsToQuiescence(db, heartbeat);
+      const rows = await db.select().from(heartbeatRuns).where(eq(heartbeatRuns.agentId, ids.reviewerId))
+        .orderBy(asc(heartbeatRuns.createdAt));
+      const [current] = await db.select().from(issues).where(eq(issues.id, ids.issueId));
+      return { status: current?.status, runs: rows.filter((run) => run.id !== ids.retryRunId) };
+    };
+
+    await heartbeat.wakeup(ids.reviewerId, { source: "assignment", triggerDetail: "system",
+      reason: wakeContext.wakeReason, payload: { issueId: ids.issueId },
+      contextSnapshot: { issueId: ids.issueId, taskId: ids.issueId, ...wakeContext } });
+    const decided = await settle();
+    expect(decided.status).toBe("in_review");
+    expect(decided.runs).toHaveLength(1);
+
+    const { reviewParticipantRequeued } = await heartbeat.reconcileStrandedAssignedIssues();
+    expect(reviewParticipantRequeued).toBe(1);
+    const { status, runs } = await settle();
+    expect(status).toBe("in_review");
+    expect(mockAdapterExecute).toHaveBeenCalledTimes(2);
+    expect(runs).toHaveLength(3);
+    const [, first, retry] = runs;
+    expect(first).toMatchObject({ status: "failed", errorCode: "adapter_failed", retryOfRunId: null,
+      contextSnapshot: { wakeReason: "execution_review_requested" } });
+    expect(first!.contextSnapshot).not.toHaveProperty("retryReason");
+    expect(retry).toMatchObject({ status: "scheduled_retry", retryOfRunId: first!.id,
+      contextSnapshot: { retryReason: RETRY_REASON } });
   });
 });
