@@ -26,7 +26,8 @@ export interface TrancheSample { personName: string | null; title: string | null
 /** What Prospecting returns (`plugin-prospecting/src/tranche.ts`), after the shape check. */
 export interface TrancheReading {
   icp: { id: string; name: string; scope: string; status: string; criteria: Record<string, unknown>; criteriaHash: string };
-  tranche: { count: number; hash: string; byBasis: Record<string, number>; byCountry: Record<string, number>; clientsExcluded: number; samples: TrancheSample[] };
+  /** `count` is the leads with a verified email. `accepted` and `awaiting` are null from a Prospecting before 0.23.0. */
+  tranche: { count: number; accepted: number | null; awaiting: number | null; hash: string; byBasis: Record<string, number>; byCountry: Record<string, number>; clientsExcluded: number; samples: TrancheSample[] };
 }
 
 /** What `campaigns.icp_snapshot` holds: the reading the approver saw, and the hashes it was approved under. */
@@ -75,7 +76,7 @@ export function parseReading(value: unknown, icpId?: string): TrancheReading | n
   });
   return {
     icp: { id, name: str(icp.name) ?? id, scope: str(icp.scope, 140) ?? "own", status: str(icp.status, 20) ?? "unknown", criteria, criteriaHash },
-    tranche: { count: n, hash, byBasis: tally(tranche.byBasis), byCountry: tally(tranche.byCountry), clientsExcluded: count(tranche.clientsExcluded) ?? 0, samples },
+    tranche: { count: n, accepted: count(tranche.accepted), awaiting: count(tranche.awaiting), hash, byBasis: tally(tranche.byBasis), byCountry: tally(tranche.byCountry), clientsExcluded: count(tranche.clientsExcluded) ?? 0, samples },
   };
 }
 
@@ -98,6 +99,12 @@ export function trancheChange(stored: IcpApprovalSnapshot, now: TrancheReading):
 }
 
 export const NO_SNAPSHOT = "This campaign's approval has no tranche snapshot (it was asked for before tranche approvals). Ask for approval again (request-campaign-approval).";
+
+/** Why there is nothing to approve: leads wait for their email check, or none was accepted. Pure. */
+export function trancheEmpty(awaiting: number | null): string {
+  if (awaiting) return `No tranche to approve yet: ${awaiting} accepted lead${awaiting === 1 ? " is" : "s are"} awaiting an email check, and only leads with a verified email are approved. Ask for approval once the check has run.`;
+  return "No tranche to approve: accept leads on the campaign's Leads tab first, then ask for approval. The first approval approves the copy, the tranche and the ICP criteria together.";
+}
 
 export function trancheUnreadable(reason: string): string {
   const why = reason === "no_ack" ? "Prospecting did not answer" : reason === "icp_not_found" ? "Prospecting does not know this campaign's ICP" : "Prospecting could not be read";
@@ -207,6 +214,13 @@ const CRITERIA_LABELS: Array<[string, string]> = [
   ["keywords", "Keywords"], ["markets", "Markets"], ["excludedCountries", "Countries left out"], ["sizeBands", "Size bands"],
 ];
 
+/** The tranche line: accepted, verified and awaiting counts, or the plain count from a Prospecting that sends no others. */
+function trancheCounts(t: TrancheReading["tranche"]): string {
+  const leads = (n: number) => `${n} accepted lead${n === 1 ? "" : "s"}`;
+  if (t.accepted === null || t.awaiting === null) return `${leads(t.count)}.`;
+  return `${leads(t.accepted)}: ${t.count} with a verified email (this approval covers these), ${t.awaiting} awaiting an email check (left out, not in this approval).`;
+}
+
 /** The approval issue's tranche section (markdown). */
 export function trancheApprovalLines(s: IcpApprovalSnapshot): string[] {
   const criteria = CRITERIA_LABELS.map(([key, label]) => {
@@ -222,13 +236,14 @@ export function trancheApprovalLines(s: IcpApprovalSnapshot): string[] {
     "",
     `**Tranche and ICP criteria.** Approving this also approves the ICP criteria below and this tranche of leads. If either changes before a person approves, the approval is refused and has to be asked for again.`,
     "",
-    `- **ICP:** ${plain(s.icp.name, 200)} (\`${s.icp.id}\`, ${s.icp.scope === "own" ? "our own work" : `brand \`${plain(s.icp.scope, 140)}\``})`,
-    `- **ICP criteria hash:** \`${s.icp.criteriaHash}\``,
-    ...criteria,
-    `- **Tranche:** ${s.tranche.count} accepted lead${s.tranche.count === 1 ? "" : "s"}. Nothing goes to the CRM and nobody is enrolled before this approval.`,
+    // The counts come first: a long body is cut in the issue, and long criteria must not push them out.
+    `- **Tranche:** ${trancheCounts(s.tranche)} Nothing goes to the CRM and nobody is enrolled before this approval.`,
     `- **By basis:** ${breakdown(s.tranche.byBasis, (k) => BASIS[k] ?? k)}`,
     `- **By country:** ${breakdown(s.tranche.byCountry)}`,
     `- **Clients left out:** ${s.tranche.clientsExcluded}`,
+    `- **ICP:** ${plain(s.icp.name, 200)} (\`${s.icp.id}\`, ${s.icp.scope === "own" ? "our own work" : `brand \`${plain(s.icp.scope, 140)}\``})`,
+    `- **ICP criteria hash:** \`${s.icp.criteriaHash}\``,
+    ...criteria,
     `- **Tranche hash:** \`${s.tranche.hash}\``,
     `- **Audience hash** (CRM audience, tranche and criteria): \`${s.audienceHash}\``,
     "",

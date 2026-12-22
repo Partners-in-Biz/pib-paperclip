@@ -3,6 +3,7 @@
  * The CRM is played by the test: an import writes the projection the way the CRM's import and contact events do
  * (dedupe by address, the tag added). Proof: a run killed half way, then rerun, ends with every candidate `promoted`
  * and one contact per address (S4); a candidate who became a client is dropped (B6); a changed tranche binds nothing.
+ * G2 (W2-14, PAR-21568): only rows with a verified email are bound; an accepted row awaiting its check stays accepted.
  */
 import { randomUUID } from "node:crypto";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
@@ -10,7 +11,7 @@ import type { PluginContext, PluginEvent, ToolRunContext } from "@paperclipai/pl
 import { outboundTag, PIB_PLUGINS, PROSPECTING_ROUTE_EVENTS } from "@partnersinbiz/pib-plugin-kit";
 import { promoteTranche, promotionKey, registerPromoteRoute, type PendingLead } from "../src/promote.js";
 import { runProspectingTool } from "../src/tools.js";
-import { trancheHash } from "../src/tranche.js";
+import { trancheHash, trancheSnapshot } from "../src/tranche.js";
 import { embeddedAvailable, startPg, type PgHarness } from "./helpers/pg.js";
 
 const available = await embeddedAvailable();
@@ -29,21 +30,19 @@ beforeEach(async () => {
   icpId = ((await runProspectingTool(pg.ctx, "create-icp", { name: "Dentists", markets: ["GB"] }, run())).data as { icp: { id: string } }).icp.id;
 });
 
-async function seed(email: string, over: { status?: string; domain?: string } = {}): Promise<string> {
+/** Accepted with a verified email unless `over` says otherwise. */
+async function seed(email: string, over: { status?: string; domain?: string; emailStatus?: string; outcome?: string | null } = {}): Promise<string> {
   const id = randomUUID();
   await pg.client.query(
-    `INSERT INTO ${NS}.candidates (id, company_id, icp_id, person_name, email, org_domain, country, entity_type, basis_proposed, fit, status)
-     VALUES ($1, $2, $3, 'Person', $4, $5, 'GB', 'company', 'legitimate_interest', 70, $6)`,
-    [id, CO, icpId, email, over.domain ?? "smile.test", over.status ?? "accepted"],
+    `INSERT INTO ${NS}.candidates (id, company_id, icp_id, person_name, email, org_domain, country, entity_type, basis_proposed, fit, status, email_status, email_outcome)
+     VALUES ($1, $2, $3, 'Person', $4, $5, 'GB', 'company', 'legitimate_interest', 70, $6, $7, $8)`,
+    [id, CO, icpId, email, over.domain ?? "smile.test", over.status ?? "accepted", over.emailStatus ?? "verified", over.outcome === undefined ? "verified" : over.outcome],
   );
   return id;
 }
 
-/** The accepted tranche's hash as Campaigns stored it at approval. */
-async function approvedHash(): Promise<string> {
-  const rows = (await pg.client.query(`SELECT id, email FROM ${NS}.candidates WHERE icp_id = $1 AND status = 'accepted'`, [icpId])).rows as Array<{ id: string; email: string }>;
-  return trancheHash(rows);
-}
+/** The tranche's hash as Campaigns stored it at approval: the one the snapshot answered. */
+const approvedHash = async (): Promise<string> => (await trancheSnapshot(pg.ctx, CO, icpId))!.tranche.hash;
 
 /** The CRM's import as the projection sees it: an address we have gets the tag; a new one becomes a lead. */
 async function crmImport(rows: PendingLead[], tag: string): Promise<void> {
@@ -115,6 +114,57 @@ describe.skipIf(!available)("promoteTranche", () => {
     const failing = { ...pg.ctx, db: { ...pg.ctx.db, query: async (sql: string, params?: unknown[]) => { if (sql.includes("crm_contacts")) throw new Error("db down"); return pg.ctx.db.query(sql, params); } } } as unknown as PluginContext;
     await expect(promoteTranche(failing, CO, { icpId, approvalId: APPROVAL, trancheHash: hash })).rejects.toThrow("client_check_unavailable");
     expect((await statuses())[0]).toMatchObject({ status: "promoting" });
+  });
+});
+
+describe.skipIf(!available)("G2: only a verified email is promoted (W2-14)", () => {
+  it("an accepted row awaiting its check is skipped and stays accepted; a not_sendable row is not promoted", async () => {
+    const good = await seed("good@a.test");
+    await seed("never@b.test", { emailStatus: "unknown", outcome: null });
+    await seed("pending@c.test", { emailStatus: "unknown", outcome: "pending" });
+    await seed("catchall@d.test", { emailStatus: "catch_all", outcome: "pending" });
+    // The finder excludes a not_sendable row in the same statement; one still accepted must not pass either.
+    await seed("refused@e.test", { emailStatus: "unknown", outcome: "not_sendable" });
+    // Half a verdict is not one, whichever column says verified.
+    await seed("half1@f.test", { emailStatus: "verified", outcome: null });
+    await seed("half2@g.test", { emailStatus: "unknown", outcome: "verified" });
+    const hash = await approvedHash();
+    expect(hash).toBe(trancheHash([{ id: good, email: "good@a.test" }]));
+    const p = await promoteTranche(pg.ctx, CO, { icpId, approvalId: APPROVAL, trancheHash: hash });
+    expect(p).toMatchObject({ total: 1, pendingTotal: 1, pending: [{ candidateId: good, email: "good@a.test" }] });
+    for (const r of (await statuses()).filter((x) => x.id !== good)) expect(r, r.email).toMatchObject({ status: "accepted", excluded_reason: null, promotion_approval: null, promotion_key: null });
+  });
+
+  it("a hash that covers unverified rows is tranche_changed, and so is a tranche with no verified row", async () => {
+    const a = await seed("a@a.test");
+    const b = await seed("b@b.test", { emailStatus: "unknown", outcome: "pending" });
+    const both = trancheHash([{ id: a, email: "a@a.test" }, { id: b, email: "b@b.test" }]);
+    await expect(promoteTranche(pg.ctx, CO, { icpId, approvalId: APPROVAL, trancheHash: both })).rejects.toThrow("tranche_changed");
+    await pg.client.query(`UPDATE ${NS}.candidates SET status = 'rejected' WHERE id = $1`, [a]);
+    await expect(promoteTranche(pg.ctx, CO, { icpId, approvalId: APPROVAL, trancheHash: trancheHash([]) })).rejects.toThrow("tranche_changed");
+    expect((await statuses()).filter((r) => r.status === "promoting")).toHaveLength(0);
+  });
+
+  it("the bind checks again: a row that lost its verified email after the read is not bound", async () => {
+    await seed("a@a.test");
+    const b = await seed("b@b.test");
+    const hash = await approvedHash();
+    // Between the SELECT and the UPDATE.
+    const racing = { ...pg.ctx, db: { ...pg.ctx.db, execute: async (sql: string, params?: unknown[]) => {
+      if (sql.includes("unnest")) await pg.client.query(`UPDATE ${NS}.candidates SET email_status = 'unknown', email_outcome = 'pending' WHERE id = $1`, [b]);
+      return pg.ctx.db.execute(sql, params);
+    } } } as unknown as PluginContext;
+    const p = await promoteTranche(racing, CO, { icpId, approvalId: APPROVAL, trancheHash: hash });
+    expect(p.pending.map((r) => r.email)).toEqual(["a@a.test"]);
+    expect((await statuses()).find((r) => r.id === b)).toMatchObject({ status: "accepted", promotion_approval: null });
+  });
+
+  it("a verified-set read that throws binds nothing", async () => {
+    await seed("a@a.test");
+    const hash = await approvedHash();
+    const failing = { ...pg.ctx, db: { ...pg.ctx.db, query: async (sql: string, params?: unknown[]) => { if (sql.includes("email_outcome")) throw new Error("db down"); return pg.ctx.db.query(sql, params); } } } as unknown as PluginContext;
+    await expect(promoteTranche(failing, CO, { icpId, approvalId: APPROVAL, trancheHash: hash })).rejects.toThrow("db down");
+    expect((await statuses())[0]).toMatchObject({ status: "accepted", promotion_approval: null });
   });
 });
 

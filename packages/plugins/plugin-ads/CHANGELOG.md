@@ -1,5 +1,9 @@
 # Ads changelog
 
+## 0.6.2
+
+- src-only (PAR-22249): a Meta creative (image or video) is sent to `/adcreatives` with `name` and `object_story_spec` as top-level fields, not wrapped in one `creative` field. Not yet proven by a live Meta write. No migration, no capability change. Rollback: deploy 0.6.1.
+
 ## 0.6.1
 
 - The Cockpit summary (`GET /cockpit`) reads its independent sections, budget paces and campaign days side by side instead of one after another, so it answers faster when the host is busy. Same numbers.

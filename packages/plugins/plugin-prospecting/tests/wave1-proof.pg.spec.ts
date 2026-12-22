@@ -1,18 +1,19 @@
 /**
  * W1-24 (PAR-20841, plan PAR-20807 rev 3, section 15; proof S10, B1, N2): wave 1 end to end on a real Postgres, nothing sent.
  * 200 sourced rows -> the filter keeps 150 -> a person rejects 1 -> the rest is accepted as a tranche -> the approved tranche
- * is promoted and the CRM (played by the test, as in promote.pg.spec) creates one contact each -> enrolment of any of them is
+ * (its addresses verified first: G2, W2-14) is promoted and the CRM (played by the test, as in promote.pg.spec) creates one contact each -> enrolment of any of them is
  * refused with `no_cold_lane`. The plugin never wrote the CRM, bought or sent anything.
  */
 import { randomUUID } from "node:crypto";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import type { ToolRunContext } from "@paperclipai/plugin-sdk";
 import { outboundTag } from "@partnersinbiz/pib-plugin-kit";
+import { findEmails } from "../src/email/finder.js";
 import { acceptTranche, rejectLeads } from "../src/leads.js";
 import { NAMESPACE as NS } from "../src/namespace.js";
 import { promoteTranche, type PendingLead } from "../src/promote.js";
 import { runProspectingTool } from "../src/tools.js";
-import { trancheHash } from "../src/tranche.js";
+import { trancheHash, trancheSnapshot } from "../src/tranche.js";
 import { embeddedAvailable, startPg, type PgHarness } from "./helpers/pg.js";
 
 const available = await embeddedAvailable();
@@ -56,7 +57,10 @@ describe.skipIf(!available)("wave 1 proof (S10, B1, N2)", () => {
     const accepted = await acceptTranche(pg.ctx, CO, { icpId, candidateIds: scored.slice(1).map((r) => r.id) });
     expect(accepted.accepted).toBe(149);
 
-    // 3. The tranche is approved (its hash is what Campaigns stored at approval) and promoted.
+    // 3. No address is verified yet, so there is no tranche to approve or promote (G2). The finder is proved below and in
+    // email-finder.pg.spec; here its verdict is written. Then the tranche is approved (its hash is what Campaigns stored) and promoted.
+    expect((await trancheSnapshot(pg.ctx, CO, icpId))!.tranche).toMatchObject({ count: 0, accepted: 149, awaiting: 149 });
+    await pg.client.query(`UPDATE ${NS}.candidates SET email_status = 'verified', email_outcome = 'verified' WHERE icp_id = $1 AND status = 'accepted'`, [icpId]);
     const tranche = (await pg.client.query(`SELECT id, email FROM ${NS}.candidates WHERE icp_id = $1 AND status = 'accepted'`, [icpId])).rows as Array<{ id: string; email: string }>;
     const first = await promoteTranche(pg.ctx, CO, { icpId, approvalId: APPROVAL, trancheHash: trancheHash(tranche) });
     expect(first).toMatchObject({ total: 149, promoted: 0, pendingTotal: 149, tag: outboundTag(icpId) });
@@ -83,5 +87,33 @@ describe.skipIf(!available)("wave 1 proof (S10, B1, N2)", () => {
     const purged = await purgeCandidates(pg.ctx, { now: year });
     expect(purged.purged).toBe(51);
     expect(Number(((await pg.client.query(`SELECT count(*) AS n FROM ${NS}.candidates WHERE status = 'promoted'`)).rows[0] as { n: string }).n)).toBe(149);
+  });
+
+  it("a fixtures company completes the whole path: source, accept, email check, snapshot, promotion, CRM (W2-14)", async () => {
+    await pg.client.query(`INSERT INTO ${NS}.company_settings (company_id, key, value, set_by) VALUES ($1, 'nativeDiscovery', '"fixtures"'::jsonb, 'user:u')`, [CO]);
+    const icpId = ((await runProspectingTool(pg.ctx, "create-icp", { name: "Canary", markets: ["GB"] }, run())).data as { icp: { id: string } }).icp.id;
+    const person = (name: string, domain: string) => ({ name, email: `${name.split(" ")[0]!.toLowerCase()}@${domain}`, url: `https://${domain}/team`, domain, org: domain, country: "GB", entityType: "company", emailStatus: "verified" });
+    const added = await runProspectingTool(pg.ctx, "add-candidates", { icpId, candidates: [person("Ann Lee", "verified.test"), person("Bob Ray", "verified.test"), person("Cat Fox", "catchall.test"), person("Dan Orr", "unknown.test")] }, run());
+    expect(added.error).toBeUndefined();
+    // The scorer needs a key; the path goes on from its output.
+    const scored = (await pg.client.query(`UPDATE ${NS}.candidates SET status = 'scored', fit = 70 WHERE icp_id = $1 AND status = 'new' RETURNING id`, [icpId])).rows as Array<{ id: string }>;
+    expect(await acceptTranche(pg.ctx, CO, { icpId, candidateIds: scored.map((r) => r.id) })).toEqual({ accepted: 4, held: [] });
+    expect((await trancheSnapshot(pg.ctx, CO, icpId))!.tranche).toMatchObject({ count: 0, accepted: 4, awaiting: 4 });
+
+    await findEmails(pg.ctx, CO, { approvals: async () => ({ ok: true, approvals: [] }) });
+    const { tranche } = (await trancheSnapshot(pg.ctx, CO, icpId))!;
+    expect(tranche).toMatchObject({ count: 2, accepted: 3, awaiting: 1 });
+
+    const first = await promoteTranche(pg.ctx, CO, { icpId, approvalId: APPROVAL, trancheHash: tranche.hash });
+    expect(first.pending.map((r) => r.email).sort()).toEqual(["ann@verified.test", "bob@verified.test"]);
+    for (const r of first.pending) await pg.client.query(`INSERT INTO ${NS}.crm_contacts (id, company_id, name, emails, lifecycle, tags, updated_at) VALUES ($1, $2, 'P', ARRAY[$3], 'lead', ARRAY[$4], now())`, [randomUUID(), CO, r.email, first.tag]);
+    expect(await promoteTranche(pg.ctx, CO, { icpId, approvalId: APPROVAL, trancheHash: tranche.hash })).toMatchObject({ total: 2, promoted: 2, pendingTotal: 0 });
+    const end = (await pg.client.query(`SELECT email, status, excluded_reason FROM ${NS}.candidates WHERE icp_id = $1 ORDER BY email`, [icpId])).rows;
+    expect(end).toEqual([
+      { email: "ann@verified.test", status: "promoted", excluded_reason: null },
+      { email: "bob@verified.test", status: "promoted", excluded_reason: null },
+      { email: "cat@catchall.test", status: "excluded", excluded_reason: "email_not_sendable" },
+      { email: "dan@unknown.test", status: "accepted", excluded_reason: null },
+    ]);
   });
 });

@@ -3,9 +3,10 @@
  * approves the ICP criteria: no version rows. Campaigns stores this snapshot with the approval and asks for it again
  * when a person approves or the campaign launches; a changed tranche or changed criteria refuses the approval.
  *
- * - The tranche is the ICP's `accepted` candidates that have an email. Its hash is a sha256 over their sorted ids and
- *   lower-case addresses, so one row more, one less or a swapped row changes it. An accepted row with no email yet
- *   (migration 003) is left out of the tranche and its hash until the finder sets one; promotion skips it the same way.
+ * - The tranche is the ICP's `accepted` candidates with a verified email (G2, `IN_TRANCHE`). Its hash is a sha256 over
+ *   their sorted ids and lower-case addresses, so one row more, one less or a swapped row changes it. An accepted row
+ *   still waiting for its email check is left out and stays `accepted`; the snapshot counts it as `awaiting`. Only the
+ *   finder's terminal outcome excludes a row (`email_not_sendable`), never the tranche or the promotion.
  * - Campaigns asks over a request/reply route (kit `PROSPECTING_ROUTE_EVENTS`). Only plugins on
  *   `PROSPECTING_ROUTE_CALLERS` are heard, and the company is the host-set `event.companyId`, never the payload.
  * - Sample rows carry no address: name, title, organisation, country, basis and fit. Every value is data.
@@ -18,11 +19,18 @@ import { NAMESPACE } from "./namespace.js";
 
 export const TRANCHE_SAMPLES = 10;
 
+/**
+ * G2: the one condition for being in a tranche. The snapshot, its hash and both promotion statements (`promote.ts`) use
+ * it, so the approver, the hash and the bind always mean the same rows. The finder writes both columns in one statement.
+ */
+export const IN_TRANCHE = "status = 'accepted' AND email IS NOT NULL AND email_status = 'verified' AND email_outcome = 'verified'";
+
 export interface TrancheSample { personName: string | null; title: string | null; orgName: string | null; orgDomain: string | null; country: string | null; basis: string; fit: number | null }
 
 export interface TrancheSnapshot {
   icp: { id: string; name: string; scope: string; status: string; criteria: IcpCriteria; criteriaHash: string };
-  tranche: { count: number; hash: string; byBasis: Record<string, number>; byCountry: Record<string, number>; clientsExcluded: number; samples: TrancheSample[] };
+  /** `count` is the verified rows (the tranche); `accepted` = `count` + `awaiting` (accepted, no verified email yet). */
+  tranche: { count: number; accepted: number; awaiting: number; hash: string; byBasis: Record<string, number>; byCountry: Record<string, number>; clientsExcluded: number; samples: TrancheSample[] };
 }
 
 /** Same rows in any order give the same hash. Pure. */
@@ -40,11 +48,14 @@ export async function trancheSnapshot(ctx: PluginContext, companyId: string, icp
   if (!icp) return null;
   const rows = await ctx.db.query<{ id: string; email: string; person_name: string | null; title: string | null; org_name: string | null; org_domain: string | null; country: string | null; basis_proposed: string; fit: number | null }>(
     `SELECT id, email, person_name, title, org_name, org_domain, country, basis_proposed, fit FROM ${NAMESPACE}.candidates
-      WHERE company_id = $1 AND icp_id = $2 AND status = 'accepted' AND email IS NOT NULL ORDER BY fit DESC NULLS LAST, id`,
+      WHERE company_id = $1 AND icp_id = $2 AND ${IN_TRANCHE} ORDER BY fit DESC NULLS LAST, id`,
     [companyId, icp.id],
   );
-  const excluded = await ctx.db.query<{ n: number }>(
-    `SELECT count(*)::int AS n FROM ${NAMESPACE}.candidates WHERE company_id = $1 AND icp_id = $2 AND status = 'excluded' AND excluded_reason = 'client'`,
+  // IS NOT TRUE, not NOT: `email_outcome` is null until the first check.
+  const others = await ctx.db.query<{ clients: number; awaiting: number }>(
+    `SELECT count(*) FILTER (WHERE status = 'excluded' AND excluded_reason = 'client')::int AS clients,
+            count(*) FILTER (WHERE status = 'accepted' AND (${IN_TRANCHE}) IS NOT TRUE)::int AS awaiting
+       FROM ${NAMESPACE}.candidates WHERE company_id = $1 AND icp_id = $2`,
     [companyId, icp.id],
   );
   const byBasis: Record<string, number> = {};
@@ -54,15 +65,18 @@ export async function trancheSnapshot(ctx: PluginContext, companyId: string, icp
     const country = r.country ?? "unknown";
     byCountry[country] = (byCountry[country] ?? 0) + 1;
   }
+  const awaiting = others[0]?.awaiting ?? 0;
   const { id, name, scope, status, criteriaHash, companyId: _c, createdBy: _b, createdAt: _a, updatedAt: _u, ...criteria } = icp;
   return {
     icp: { id, name, scope, status, criteria, criteriaHash },
     tranche: {
       count: rows.length,
+      accepted: rows.length + awaiting,
+      awaiting,
       hash: trancheHash(rows),
       byBasis,
       byCountry,
-      clientsExcluded: excluded[0]?.n ?? 0,
+      clientsExcluded: others[0]?.clients ?? 0,
       samples: rows.slice(0, TRANCHE_SAMPLES).map((r) => ({ personName: short(r.person_name), title: short(r.title), orgName: short(r.org_name), orgDomain: short(r.org_domain), country: r.country, basis: r.basis_proposed, fit: r.fit })),
     },
   };

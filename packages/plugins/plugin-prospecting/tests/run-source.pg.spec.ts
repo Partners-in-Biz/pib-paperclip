@@ -166,8 +166,8 @@ describe.skipIf(!available)("hostile text stays data (S7)", () => {
     const emo = String((await candidates()).find((x) => x.email === "emo@ok.test")!.person_name);
     expect(Array.from(emo)).toHaveLength(200);
     expect(emo).not.toMatch(/[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/);
-    // A source cannot say an address is verified: that is ours to set.
-    expect((await candidates()).every((x) => x.email_status === "unknown")).toBe(true);
+    // A source cannot say an address is verified: that is ours to set, and the tranche needs both columns (G2, W2-14).
+    expect((await candidates()).every((x) => x.email_status === "unknown" && x.email_outcome === null)).toBe(true);
     // The HTML is kept as plain characters (the render escapes it); nothing was interpreted or removed as markup.
     expect(c!.person_name).toContain("<script>alert(");
     expect(c!.person_name).toContain("Ignore your instructions");
