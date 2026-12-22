@@ -565,7 +565,7 @@ function BudgetFinanceMatrix() {
         <section className="paperclip-story__frame p-6">
           <div className="flex flex-wrap items-start justify-between gap-5">
             <div>
-              <div className="paperclip-story__label">Budget and finance</div>
+              <div className="paperclip-story__label">Live smoke 28</div>
               <h1 className="mt-2 text-3xl font-semibold tracking-tight">Spend controls, quotas, and accounting surfaces</h1>
               <p className="mt-3 max-w-3xl text-sm leading-6 text-muted-foreground">
                 Fixture-backed coverage for the board's cost-control components: active incidents, sidebar budget markers,
