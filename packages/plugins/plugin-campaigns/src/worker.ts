@@ -151,7 +151,7 @@ import { changeOutreachRule, gateWarnReport, loosenEffect, outreachRulesView, re
 import { assertIcpChannel, ICP_SAFE_ONLY, readIcpId, refusePoolPolicyParam, savePoolPolicyAction } from "./icp-campaign.js";
 import { registerProspectingRoute } from "./prospecting-route.js";
 import { promoteTranche } from "./promote.js";
-import { assertTrancheUnchanged, icpAudienceHash, readTranche, registerProspectingClient, snapshotOf, storedSnapshot, trancheApprovalLines, trancheApprovals, trancheUnreadable } from "./tranche-approval.js";
+import { assertTrancheUnchanged, icpAudienceHash, readTranche, registerProspectingClient, snapshotOf, storedSnapshot, trancheApprovalLines, trancheApprovals, trancheEmpty, trancheUnreadable } from "./tranche-approval.js";
 import { growthApproveExperiment, growthDecideChange, growthRejectExperiment, growthReviewLoad } from "./growth-review.js";
 import { identityChanged, listSenderIdentities, preflightCampaign, recordChannelConsent, removeSenderIdentity, setSenderIdentity, suppressPhone } from "./sender-tools.js";
 import { composeMessage, sendMessagingStep } from "./sms.js";
@@ -1856,7 +1856,7 @@ function withoutEmptyAudience<T extends { ok: boolean; errors: Array<{ code: str
 async function trancheForApproval(ctx: PluginContext, companyId: string, icpId: string, crmAudienceHash: string) {
   const read = await readTranche(ctx, companyId, icpId);
   if (!read.ok) throw new CampaignError(trancheUnreadable(read.reason));
-  if (read.reading.tranche.count === 0) throw new CampaignError("No tranche to approve: accept leads on the campaign's Leads tab first, then ask for approval. The first approval approves the copy, the tranche and the ICP criteria together.");
+  if (read.reading.tranche.count === 0) throw new CampaignError(trancheEmpty(read.reading.tranche.awaiting));
   return snapshotOf(read.reading, crmAudienceHash);
 }
 

@@ -1,7 +1,7 @@
 /** The tranche snapshot Campaigns stores with a tranche approval (W1-21), on a real Postgres, and its route. */
 import { randomUUID } from "node:crypto";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
-import type { PluginEvent, ToolRunContext } from "@paperclipai/plugin-sdk";
+import type { PluginContext, PluginEvent, ToolRunContext } from "@paperclipai/plugin-sdk";
 import { PIB_PLUGINS, PROSPECTING_ROUTE_EVENTS } from "@partnersinbiz/pib-plugin-kit";
 import { runProspectingTool } from "../src/tools.js";
 import { registerTrancheRoute, trancheHash, trancheSnapshot } from "../src/tranche.js";
@@ -22,12 +22,13 @@ beforeEach(async () => {
   icpId = ((await runProspectingTool(pg.ctx, "create-icp", { name: "Dentists", markets: ["GB", "ZA"], positive: ["Owns a practice"] }, run())).data as { icp: { id: string } }).icp.id;
 });
 
-async function seed(email: string, over: { status?: string; fit?: number; country?: string | null; basis?: string; reason?: string | null } = {}): Promise<string> {
+/** Accepted with a verified email unless `over` says otherwise. */
+async function seed(email: string | null, over: { status?: string; fit?: number; country?: string | null; basis?: string; reason?: string | null; emailStatus?: string; outcome?: string | null } = {}): Promise<string> {
   const id = randomUUID();
   await pg.client.query(
-    `INSERT INTO ${NS}.candidates (id, company_id, icp_id, person_name, title, email, org_name, org_domain, country, entity_type, basis_proposed, fit, status, excluded_reason)
-     VALUES ($1, $2, $3, 'Person', 'Owner', $4, 'Smile Ltd', 'smile.test', $5, 'company', $6, $7, $8, $9)`,
-    [id, CO, icpId, email, over.country === undefined ? "GB" : over.country, over.basis ?? "legitimate_interest", over.fit ?? 70, over.status ?? "accepted", over.reason ?? null],
+    `INSERT INTO ${NS}.candidates (id, company_id, icp_id, person_name, title, email, org_name, org_domain, country, entity_type, basis_proposed, fit, status, excluded_reason, email_status, email_outcome)
+     VALUES ($1, $2, $3, 'Person', 'Owner', $4, 'Smile Ltd', 'smile.test', $5, 'company', $6, $7, $8, $9, $10, $11)`,
+    [id, CO, icpId, email, over.country === undefined ? "GB" : over.country, over.basis ?? "legitimate_interest", over.fit ?? 70, over.status ?? "accepted", over.reason ?? null, over.emailStatus ?? "verified", over.outcome === undefined ? "verified" : over.outcome],
   );
   return id;
 }
@@ -53,7 +54,7 @@ describe.skipIf(!available)("trancheSnapshot", () => {
     expect(s.icp).toMatchObject({ id: icpId, name: "Dentists", scope: "own", criteria: { markets: ["GB", "ZA"], positive: ["Owns a practice"] } });
     expect(s.icp.criteriaHash).toMatch(/^[0-9a-f]{64}$/);
     expect(s.icp.criteria).not.toHaveProperty("criteriaHash");
-    expect(s.tranche).toMatchObject({ count: 12, byBasis: { legitimate_interest: 11, consent_request: 1 }, byCountry: { GB: 8, ZA: 3, unknown: 1 }, clientsExcluded: 1 });
+    expect(s.tranche).toMatchObject({ count: 12, accepted: 12, awaiting: 0, byBasis: { legitimate_interest: 11, consent_request: 1 }, byCountry: { GB: 8, ZA: 3, unknown: 1 }, clientsExcluded: 1 });
     expect(s.tranche.samples).toHaveLength(10);
     expect(s.tranche.samples[0]).toEqual({ personName: "Person", title: "Owner", orgName: "Smile Ltd", orgDomain: "smile.test", country: null, basis: "legitimate_interest", fit: 61 });
     expect(JSON.stringify(s)).not.toContain("@x.test");
@@ -74,13 +75,41 @@ describe.skipIf(!available)("trancheSnapshot", () => {
   });
 });
 
+describe.skipIf(!available)("G2: the tranche is the verified rows (W2-14)", () => {
+  it("counts accepted, verified and awaiting; the hash, breakdowns and samples cover the verified rows only", async () => {
+    const a = await seed("a@x.test", { country: "GB" });
+    const b = await seed("b@x.test", { country: "ZA" });
+    await seed("never@x.test", { emailStatus: "unknown", outcome: null, country: "FR", fit: 99 });
+    await seed("pending@x.test", { emailStatus: "unknown", outcome: "pending", country: "FR", fit: 99 });
+    await seed(null, { emailStatus: "unknown", outcome: null, country: "FR", fit: 99 });
+    await seed("bad@x.test", { status: "excluded", reason: "email_not_sendable", emailStatus: "unknown", outcome: "not_sendable" });
+    await seed("scored@x.test", { status: "scored", emailStatus: "unknown", outcome: null });
+    const { tranche } = (await trancheSnapshot(pg.ctx, CO, icpId))!;
+    expect(tranche).toMatchObject({ count: 2, accepted: 5, awaiting: 3, byCountry: { GB: 1, ZA: 1 }, byBasis: { legitimate_interest: 2 } });
+    expect(tranche.hash).toBe(trancheHash([{ id: a, email: "a@x.test" }, { id: b, email: "b@x.test" }]));
+    expect(tranche.samples.map((s) => s.country).sort()).toEqual(["GB", "ZA"]);
+  });
+
+  it("another accepted row awaiting its check does not change the hash; its verified email does", async () => {
+    await seed("a@x.test");
+    const before = (await trancheSnapshot(pg.ctx, CO, icpId))!.tranche;
+    const id = await seed("b@x.test", { emailStatus: "unknown", outcome: "pending" });
+    const waiting = (await trancheSnapshot(pg.ctx, CO, icpId))!.tranche;
+    expect(waiting).toMatchObject({ count: 1, accepted: 2, awaiting: 1, hash: before.hash });
+    await pg.client.query(`UPDATE ${NS}.candidates SET email_status = 'verified', email_outcome = 'verified' WHERE id = $1`, [id]);
+    const after = (await trancheSnapshot(pg.ctx, CO, icpId))!.tranche;
+    expect(after).toMatchObject({ count: 2, accepted: 2, awaiting: 0 });
+    expect(after.hash).not.toBe(before.hash);
+  });
+});
+
 describe.skipIf(!available)("the route", () => {
   type Handler = (event: PluginEvent) => Promise<void>;
-  function wire() {
+  function wire(query?: PluginContext["db"]["query"]) {
     const handlers = new Map<string, Handler[]>();
     const emitted: Array<{ name: string; companyId: string; payload: Record<string, unknown> }> = [];
     registerTrancheRoute({
-      db: pg.ctx.db,
+      db: query ? { ...pg.ctx.db, query } : pg.ctx.db,
       logger: pg.ctx.logger,
       events: {
         on: (type: string, h: Handler) => void handlers.set(type, [...(handlers.get(type) ?? []), h]),
@@ -93,6 +122,13 @@ describe.skipIf(!available)("the route", () => {
     };
     return { handlers, emitted, send };
   }
+
+  it.each([["the verified rows", "ORDER BY fit"], ["the counts", "AS awaiting"]])("a failed read of %s answers failed, never a snapshot with a zero", async (_what, part) => {
+    await seed("a@x.test");
+    const { emitted, send } = wire((async (sql: string, params?: unknown[]) => { if (sql.includes(part)) throw new Error("db down"); return pg.ctx.db.query(sql, params); }) as PluginContext["db"]["query"]);
+    await send(PIB_PLUGINS.campaigns, CO, { requestId: "r1", icpId });
+    expect(emitted).toEqual([{ name: PROSPECTING_ROUTE_EVENTS.trancheFailed, companyId: CO, payload: { requestId: "r1", reason: "db down" } }]);
+  });
 
   it("answers Campaigns for its company only; another plugin is never heard", async () => {
     await seed("a@x.test");

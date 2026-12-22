@@ -5,6 +5,7 @@ import type { ToolRunContext } from "@paperclipai/plugin-sdk";
 import { tombstoneHash } from "../src/erase.js";
 import { acceptTranche, leadFlags, listLeads, LeadsError, rejectLeads } from "../src/leads.js";
 import { runProspectingTool } from "../src/tools.js";
+import { trancheSnapshot } from "../src/tranche.js";
 import { embeddedAvailable, startPg, type PgHarness } from "./helpers/pg.js";
 
 const available = await embeddedAvailable();
@@ -74,6 +75,8 @@ describe.skipIf(!available)("reject and accept", () => {
     expect(result.held).toEqual([{ id: a, reason: "not_scored" }]);
     expect((await status(a)).status).toBe("rejected");
     expect((await status(b)).status).toBe("accepted");
+    // Accepting is a person's yes, not an email check: the row waits outside the tranche until its address is verified (G2).
+    expect((await trancheSnapshot(pg.ctx, CO, icpId))!.tranche).toMatchObject({ count: 0, accepted: 1, awaiting: 1 });
   });
 
   it("a reject tombstones the address (hash only) so it is not sourced again", async () => {

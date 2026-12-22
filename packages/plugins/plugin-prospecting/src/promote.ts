@@ -6,6 +6,8 @@
  * - **Bind once.** The first request for an approval moves the ICP's `accepted` rows to `promoting` in one statement,
  *   with the approval id and an idempotency key per approval and candidate. It does so only when the accepted rows still
  *   hash to the approved tranche hash (`tranche_changed` otherwise), so only the people the approver saw are promoted.
+ *   Only rows with a verified email count (G2, `IN_TRANCHE`, the same condition as the snapshot); an accepted row still
+ *   waiting for its email check is skipped and stays `accepted`.
  * - **Reconcile (S4).** Every request (the first one too) marks a `promoting` row `promoted` when the CRM projection shows
  *   a contact with its address and the ICP's outbound tag. The rest come back as `pending`, and Campaigns re-sends the
  *   same import for them: the CRM dedupes by address, so a re-send folds into the contact instead of making a second one.
@@ -21,7 +23,7 @@ import { knownProducerOf, outboundTag, producerEventName, PROSPECTING_ROUTE_CALL
 import { matchClient, readClientFacts, type ClientFacts } from "./client-match.js";
 import { getIcp } from "./icps.js";
 import { NAMESPACE } from "./namespace.js";
-import { trancheHash } from "./tranche.js";
+import { IN_TRANCHE, trancheHash } from "./tranche.js";
 
 /** At most this many pending rows per answer: Campaigns sends them as one import and asks again for the rest. */
 export const PROMOTE_BATCH = 500;
@@ -75,8 +77,7 @@ export async function promoteTranche(ctx: PluginContext, companyId: string, inpu
   let bound = await boundRows(ctx, companyId, icp.id, input.approvalId);
   if (bound.length === 0) {
     const accepted = await ctx.db.query<{ id: string; email: string | null }>(
-      // An accepted row with no email yet is not in the tranche (tranche.ts) and is never bound: it stays accepted.
-      `SELECT id, email FROM ${NAMESPACE}.candidates WHERE company_id = $1 AND icp_id = $2 AND status = 'accepted' AND email IS NOT NULL`,
+      `SELECT id, email FROM ${NAMESPACE}.candidates WHERE company_id = $1 AND icp_id = $2 AND ${IN_TRANCHE}`,
       [companyId, icp.id],
     );
     if (accepted.length === 0 || trancheHash(accepted) !== input.trancheHash) throw new PromoteError("tranche_changed");
@@ -86,7 +87,7 @@ export async function promoteTranche(ctx: PluginContext, companyId: string, inpu
     await ctx.db.execute(
       `UPDATE ${NAMESPACE}.candidates AS c SET status = 'promoting', promotion_approval = $3, promotion_key = k.key, updated_at = now()
         FROM (SELECT * FROM unnest(${textArrayParam(4)}, ${textArrayParam(5)}) AS t(id, key)) AS k
-        WHERE c.id = k.id AND c.company_id = $1 AND c.icp_id = $2 AND c.status = 'accepted' AND c.promotion_approval IS NULL AND c.email IS NOT NULL`,
+        WHERE c.id = k.id AND c.company_id = $1 AND c.icp_id = $2 AND c.promotion_approval IS NULL AND ${IN_TRANCHE}`,
       [companyId, icp.id, input.approvalId, JSON.stringify(ids), JSON.stringify(keys)],
     );
     bound = await boundRows(ctx, companyId, icp.id, input.approvalId);
