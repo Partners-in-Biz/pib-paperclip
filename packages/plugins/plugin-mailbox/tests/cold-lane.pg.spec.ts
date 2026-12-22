@@ -211,7 +211,7 @@ describe.skipIf(!available)("cold lane (real Postgres)", () => {
   });
 
   describe("what a person changes", () => {
-    it("refuses another company's account id, the default, a client's mailbox and a different address", async () => {
+    it("refuses another company's account id, the default, a client's mailbox, a send-only provider and a different address", async () => {
       await account("acc-theirs", LANE, OTHER);
       await expect(addColdMailbox(env, CO, "u-1", { address: LANE, accountId: "acc-theirs" })).rejects.toThrow(/Mailbox not found/);
       await account("acc-own", "hello@ours.co", CO, true);
@@ -219,6 +219,10 @@ describe.skipIf(!available)("cold lane (real Postgres)", () => {
       await account("acc-client", "info@client.co");
       await store.setAccountClient(CO, "acc-client", { clientKind: "company", clientRef: "c-1" });
       await expect(addColdMailbox(env, CO, "u-1", { address: "info@client.co" })).rejects.toThrow(/belongs to a client/);
+      for (const provider of ["resend", "ses"]) {
+        await store.insertAccount({ id: `acc-${provider}`, companyId: CO, provider, address: `${provider}@ours.co`, ownerUserId: null, isDefault: false });
+        await expect(addColdMailbox(env, CO, "u-1", { address: `${provider}@ours.co` })).rejects.toThrow(/send-only provider/);
+      }
       await expect(addColdMailbox(env, CO, "u-1", { address: LANE, accountId: "acc-own" })).rejects.toThrow(/another address/);
       expect(await listColdMailboxes(pg.db, CO)).toEqual([]);
       expect(log).not.toHaveBeenCalled();

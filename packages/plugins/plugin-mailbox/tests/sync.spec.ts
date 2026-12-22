@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { MAIL_EVENTS } from "@partnersinbiz/pib-plugin-kit";
 import { rememberClientProjects } from "@partnersinbiz/pib-plugin-kit";
 import { replyIssueClient, runSyncJob, syncAccount, type SyncStats } from "../src/gmail/sync.js";
+import { checkReplyThread } from "../src/done-checks.js";
 import type { MessageRow } from "../src/gmail/types.js";
 import { CO } from "./helpers/memory.js";
 import { jevAnswers } from "./helpers/fake-gmail.js";
@@ -186,6 +187,28 @@ describe("reply issues: follow-ups and client projects", () => {
       expect(t.host.comments[0]!.body).toContain("gm_acc-1_a2");
     });
   }
+
+  it("a reply to a cold lane mailbox: its task sends the agent to a person, never to a draft, and can be closed", async () => {
+    const t = await firstMail();
+    Object.assign(t.store.accounts.get("acc-1")!, { cold_lane: true, is_default: false, owner_user_id: "u-owner" });
+    mail(t, "l1");
+    await sync(t);
+    mail(t, "l2");
+    await sync(t);
+    expect(t.host.issues.size).toBe(1);
+    const task = [...t.host.issues.values()][0]!;
+    expect(task).toMatchObject({ status: "todo", assigneeAgentId: "agent-42" });
+    expect(t.host.comments).toHaveLength(1);
+    for (const text of [String(task.description), t.host.comments[0]!.body]) {
+      expect(text).not.toMatch(/create-draft|send-draft/);
+      expect(text).toMatch(/cannot draft or send from it/);
+      expect(text).toContain("assigneeUserId `u-owner`");
+    }
+    const close = (issues: unknown[]) =>
+      checkReplyThread(t.store, { id: task.id, companyId: CO, originId: task.originId } as never, { issues: { getSubtree: async () => ({ issues }) } } as never);
+    expect((await close([])).done).toBe(false);
+    expect(await close([{ id: "child", status: "todo", createdAt: new Date().toISOString(), assigneeUserId: "u-owner" }])).toEqual({ done: true });
+  });
 
   it("wakes a blocked issue without changing its status", async () => {
     const t = await firstMail();

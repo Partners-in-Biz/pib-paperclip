@@ -371,7 +371,7 @@ async function syncLocked(env: Env, loaded: LoadedConfig, account: AccountRow, r
   }
   if (account.cold_lane) {
     try {
-      await pauseForHardBounces(env, account);
+      await pauseForHardBounces(env, account, new Date(env.now()));
     } catch (error) {
       env.ctx.logger.info("Lane mailbox bounce check failed; the next sync checks again", { accountId: account.id, error: errorMessage(error) });
     }
@@ -633,11 +633,11 @@ async function createReplyIssue(env: Env, loaded: LoadedConfig, account: Account
     wake: shouldAttachFiles ? false : Boolean(assignee.assigneeAgentId),
     wakeReason: "Mail needs a reply",
   };
-  const withoutProject = () => createWorkIssue(env.ctx, { ...input, description: replyIssueDescription(row, account.address, false, sender) });
+  const withoutProject = () => createWorkIssue(env.ctx, { ...input, description: replyIssueDescription(row, account.address, false, sender, laneHandOff(account)) });
   let created: { id: string };
   if (projectId) {
     try {
-      created = await createWorkIssue(env.ctx, { ...input, description: replyIssueDescription(row, account.address, true, sender), projectId });
+      created = await createWorkIssue(env.ctx, { ...input, description: replyIssueDescription(row, account.address, true, sender, laneHandOff(account)), projectId });
     } catch (error) {
       // A stale link (an archived project) must not cost the reply.
       env.ctx.logger.info("Reply issue not created in the client's project; opening it without one", { messageId: row.id, projectId, error: errorMessage(error) });
@@ -674,7 +674,7 @@ async function createReplyIssue(env: Env, loaded: LoadedConfig, account: Account
 async function handleFollowUp(env: Env, loaded: LoadedConfig, account: AccountRow, row: MessageRow, threadId: string, assignee: () => Promise<{ assigneeAgentId?: string; assigneeUserId?: string }>): Promise<"create" | "done"> {
   if (Date.now() - receivedMs(row) > FOLLOW_UP_MAX_AGE_MS) return "done";
   // Answered already, say straight from Gmail: closing would pass the done-check, so there is nothing to do.
-  if (!unansweredMessage(await env.store.replyThread(account.company_id, threadId), account.id)) return "done";
+  if (!unansweredMessage(await env.store.replyThread(account.company_id, threadId), account.id, Boolean(account.cold_lane))) return "done";
   const issueId = await env.store.threadIssueId(account.id, threadId);
   const issue = issueId ? await env.ctx.issues.get(issueId, loaded.companyId) : null;
   if (!issue) return "create";
@@ -693,12 +693,38 @@ async function handleFollowUp(env: Env, loaded: LoadedConfig, account: AccountRo
   const skippedNote = attachOutcome?.skipped.length
     ? `\n\nAttachments not auto-attached:\n${attachOutcome.skipped.map((item) => `- ${item.filename}: ${item.reason}`).join("\n")}`
     : "";
-  await env.ctx.issues.createComment(issue.id, `${followUpComment(row, closed, sender, Boolean(issue.projectId))}${skippedNote}`, loaded.companyId);
+  await env.ctx.issues.createComment(issue.id, `${followUpComment(row, closed, sender, Boolean(issue.projectId), laneHandOff(account))}${skippedNote}`, loaded.companyId);
   if (closed || (issue.status !== "in_progress" && issue.status !== "todo")) await wakeIssueWhenIdle(env.ctx, issue.id, loaded.companyId, "New mail on this thread needs a reply");
   return "done";
 }
 
-export function followUpComment(row: MessageRow, reopened: boolean, sender?: SenderContactContext, inClientProject = false): string {
+/** Set for a cold lane mailbox: nobody can draft or send from it here, so its replies go to a person. */
+interface LaneHandOff {
+  address: string;
+  /** The person who owns or connected the mailbox, when known. */
+  userId: string | null;
+}
+
+function laneHandOff(account: AccountRow): LaneHandOff | null {
+  if (!account.cold_lane) return null;
+  const userId = [account.owner_user_id, account.connected_by_user_id].find((id) => id && !id.startsWith("agent:")) ?? null;
+  return { address: account.address, userId };
+}
+
+/** The steps on a lane mailbox's task. The done-check accepts the child issue of step 1. */
+function laneSteps(row: MessageRow, lane: LaneHandOff): string[] {
+  return [
+    `**${lane.address} is a cold lane mailbox: Mailbox cannot draft or send from it.** A person answers this mail from Gmail, signed in as that address.`,
+    "",
+    `1. Open a child issue **assigned to a person**${lane.userId ? ` (assigneeUserId \`${lane.userId}\`, whose mailbox it is)` : " (the owner, unless someone else answers this mailbox)"}. Put the sender, the subject, the date and what the mail asks for in it, with a suggested answer if you have one. Never answer from another mailbox.`,
+    `2. To read the mail: \`partnersinbiz.mailbox:get-message\` (messageId \`${row.id}\`). If you have no access to this mailbox, skip this: the person reads it in Gmail.`,
+    "3. If no reply is needed, use `correct-triage` with needsReply false instead of a child issue. Phishing or a legal threat: say so on the child issue and suggest no answer.",
+    "",
+    "**Done when** a child issue opened after this mail arrived is assigned to a person, a reply was sent from Gmail, or `correct-triage` says no reply is needed. Closing checks it.",
+  ];
+}
+
+export function followUpComment(row: MessageRow, reopened: boolean, sender?: SenderContactContext, inClientProject = false, lane: LaneHandOff | null = null): string {
   const from = row.from_addr ? `${row.from_addr.name ? `${row.from_addr.name} ` : ""}<${row.from_addr.email}>` : "unknown sender";
   return [
     `**New mail on this thread needs a reply**${reopened ? " (reopened)" : ""}.`,
@@ -708,9 +734,11 @@ export function followUpComment(row: MessageRow, reopened: boolean, sender?: Sen
     `- Received: ${row.received_at ?? row.created_at}`,
     ...senderContactLines(sender, inClientProject),
     "",
-    `1. Read it with \`partnersinbiz.mailbox:get-message\` (messageId \`${row.id}\`), then answer with \`create-draft\` (accountId \`${row.account_id}\`, replyToMessageId \`${row.id}\`), or \`correct-triage\` it if no reply is needed.`,
-    `2. If this message asks for changes, fixes, builds, or new deliverables, **you must open an assigned child issue** with the full list of requested work (use \`partnersinbiz.crm:list-client-projects\` on the contact or company to find the project; assign it to the project lead, Engineering, or the Operator to route — never leave it unassigned or skip opening it).${(row.attachments ?? []).length ? " Copy the email's attachments onto the child issue with `partnersinbiz.mailbox:attach-to-issue`." : ""}`,
-    "3. Never close this issue `done` with only a comment saying someone else should decide or escalate: if a decision is needed, call `partnersinbiz.cockpit:ask-owner` or open a child issue; if a tool fails, set status to `blocked`.",
+    ...(lane ? laneSteps(row, lane) : [
+      `1. Read it with \`partnersinbiz.mailbox:get-message\` (messageId \`${row.id}\`), then answer with \`create-draft\` (accountId \`${row.account_id}\`, replyToMessageId \`${row.id}\`), or \`correct-triage\` it if no reply is needed.`,
+      `2. If this message asks for changes, fixes, builds, or new deliverables, **you must open an assigned child issue** with the full list of requested work (use \`partnersinbiz.crm:list-client-projects\` on the contact or company to find the project; assign it to the project lead, Engineering, or the Operator to route — never leave it unassigned or skip opening it).${(row.attachments ?? []).length ? " Copy the email's attachments onto the child issue with `partnersinbiz.mailbox:attach-to-issue`." : ""}`,
+      "3. Never close this issue `done` with only a comment saying someone else should decide or escalate: if a decision is needed, call `partnersinbiz.cockpit:ask-owner` or open a child issue; if a tool fails, set status to `blocked`.",
+    ]),
   ].join("\n");
 }
 
@@ -762,7 +790,7 @@ export async function openReplyIssues(env: Env, loaded: LoadedConfig, account: A
   return opened;
 }
 
-export function replyIssueDescription(row: MessageRow, accountAddress: string, inClientProject = false, sender?: SenderContactContext): string {
+export function replyIssueDescription(row: MessageRow, accountAddress: string, inClientProject = false, sender?: SenderContactContext, lane: LaneHandOff | null = null): string {
   const t = row.triage;
   const from = row.from_addr ? `${row.from_addr.name ? `${row.from_addr.name} ` : ""}<${row.from_addr.email}>` : "unknown sender";
   return [
@@ -774,16 +802,18 @@ export function replyIssueDescription(row: MessageRow, accountAddress: string, i
     `- Received: ${row.received_at ?? row.created_at}`,
     ...senderContactLines(sender, inClientProject),
     "",
-    `1. Read it with \`partnersinbiz.mailbox:get-message\` (messageId \`${row.id}\`)${(row.attachments ?? []).length ? `; email attachments are auto-attached to this task (or copy them onto a child issue with \`partnersinbiz.mailbox:attach-to-issue\`)` : ""}.`,
-    `2. Draft the answer with \`create-draft\` (accountId \`${row.account_id}\`, replyToMessageId \`${row.id}\`) and send it with \`send-draft\` when your delegation allows sending. Log it on the client in the CRM${row.client_ref ? ` (\`${row.client_kind ?? "company"}:${row.client_ref}\`)` : ""}.`,
-    inClientProject
-      ? `3. If it asks for work beyond a reply (a fix, a build, a change list, a publish), **open a child issue** with that work and **assign it** to the project lead (or Engineering / the Operator to route — never leave a child issue unassigned). This issue is in the client's own project; use another of the client's projects only if the work belongs there (\`partnersinbiz.crm:list-client-projects\`).${(row.attachments ?? []).length ? " Copy the email's attachments onto the child issue with `partnersinbiz.mailbox:attach-to-issue`." : ""}`
-      : `3. If it asks for work beyond a reply (a fix, a build, a change list, a publish), **open a child issue** with that work in the project it belongs to and **assign it** to the project lead (or Engineering / the Operator to route — never leave a child issue unassigned): \`partnersinbiz.crm:list-client-projects\` lists a client's projects (for a contact or a company with no direct projects, it also shows projects on their other linked companies). The client shown above is a hint, so check it against what the mail is about. Platform work goes in the company's own platform project. Unsure which project: **still open the child issue** with no project, assign it to Engineering or the Operator to route, and say so on the child issue — do not guess, because the project decides the repository, and never skip opening the child issue.${(row.attachments ?? []).length ? " Copy the email's attachments onto the child issue with `partnersinbiz.mailbox:attach-to-issue`." : ""}`,
-    "4. Mark this issue done with what you drafted or sent. Never answer phishing or legal threats: ask the owner instead (`partnersinbiz.cockpit:ask-owner`). Never close `done` with only a comment asking someone else to decide or escalate — open a child issue or call `ask-owner` (which routes non-hard-stops to the deciding seat), or set `blocked` if a tool fails.",
-    "",
-    "**Done when** the thread has your reply draft or a sent reply, any requested changes/work has an assigned child issue opened after the mail arrived (with email attachments copied onto it if present, or `correct-triage` set `asksForWork: false`), or `correct-triage` says no reply is needed (needsReply false). Closing checks it.",
-    "",
-    `No access to this mailbox? \`list-mailboxes\` shows your delegation. Ask the owner once (\`partnersinbiz.cockpit:ask-owner\`) to give you access in Mailbox → Mailboxes → Give an agent access.`,
+    ...(lane ? laneSteps(row, lane) : [
+      `1. Read it with \`partnersinbiz.mailbox:get-message\` (messageId \`${row.id}\`)${(row.attachments ?? []).length ? `; email attachments are auto-attached to this task (or copy them onto a child issue with \`partnersinbiz.mailbox:attach-to-issue\`)` : ""}.`,
+      `2. Draft the answer with \`create-draft\` (accountId \`${row.account_id}\`, replyToMessageId \`${row.id}\`) and send it with \`send-draft\` when your delegation allows sending. Log it on the client in the CRM${row.client_ref ? ` (\`${row.client_kind ?? "company"}:${row.client_ref}\`)` : ""}.`,
+      inClientProject
+        ? `3. If it asks for work beyond a reply (a fix, a build, a change list, a publish), **open a child issue** with that work and **assign it** to the project lead (or Engineering / the Operator to route — never leave a child issue unassigned). This issue is in the client's own project; use another of the client's projects only if the work belongs there (\`partnersinbiz.crm:list-client-projects\`).${(row.attachments ?? []).length ? " Copy the email's attachments onto the child issue with `partnersinbiz.mailbox:attach-to-issue`." : ""}`
+        : `3. If it asks for work beyond a reply (a fix, a build, a change list, a publish), **open a child issue** with that work in the project it belongs to and **assign it** to the project lead (or Engineering / the Operator to route — never leave a child issue unassigned): \`partnersinbiz.crm:list-client-projects\` lists a client's projects (for a contact or a company with no direct projects, it also shows projects on their other linked companies). The client shown above is a hint, so check it against what the mail is about. Platform work goes in the company's own platform project. Unsure which project: **still open the child issue** with no project, assign it to Engineering or the Operator to route, and say so on the child issue — do not guess, because the project decides the repository, and never skip opening the child issue.${(row.attachments ?? []).length ? " Copy the email's attachments onto the child issue with `partnersinbiz.mailbox:attach-to-issue`." : ""}`,
+      "4. Mark this issue done with what you drafted or sent. Never answer phishing or legal threats: ask the owner instead (`partnersinbiz.cockpit:ask-owner`). Never close `done` with only a comment asking someone else to decide or escalate — open a child issue or call `ask-owner` (which routes non-hard-stops to the deciding seat), or set `blocked` if a tool fails.",
+      "",
+      "**Done when** the thread has your reply draft or a sent reply, any requested changes/work has an assigned child issue opened after the mail arrived (with email attachments copied onto it if present, or `correct-triage` set `asksForWork: false`), or `correct-triage` says no reply is needed (needsReply false). Closing checks it.",
+      "",
+      `No access to this mailbox? \`list-mailboxes\` shows your delegation. Ask the owner once (\`partnersinbiz.cockpit:ask-owner\`) to give you access in Mailbox → Mailboxes → Give an agent access.`,
+    ]),
   ].join("\n");
 }
 

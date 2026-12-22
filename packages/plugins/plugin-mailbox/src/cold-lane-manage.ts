@@ -5,6 +5,7 @@
 import { randomUUID } from "node:crypto";
 import { COLD_BOUNCE_DAYS, COLD_BOUNCE_LIMIT, COLD_MAX_CEILING, coldCapToday, getColdMailbox, laneDay, listColdMailboxes, type ColdDb, type ColdMailboxRow } from "./cold-lane.js";
 import { MailboxError } from "./domain.js";
+import { isEspProvider } from "./esp/types.js";
 import type { Env } from "./gmail/env.js";
 import type { AccountRow } from "./gmail/types.js";
 import { NAMESPACE } from "./namespace.js";
@@ -32,6 +33,7 @@ async function required(env: Env, companyId: string, id: string): Promise<ColdMa
 
 /** An ordinary account may only join the lane when nothing else sends from it. */
 function assertMayJoin(account: AccountRow): void {
+  if (isEspProvider(account.provider)) throw new MailboxError("This is a send-only provider account. The cold lane sends from Gmail mailboxes only.");
   if (account.is_default) throw new MailboxError("This is the default mailbox. Make another mailbox the default first.");
   if (account.client_ref) throw new MailboxError("This mailbox belongs to a client, so it cannot send cold mail.");
 }

@@ -642,4 +642,6 @@ Deploy: **stop-first** (new capability `activity.log.write`). No migration. Noth
 - `src/cold-lane.ts` reserves slots. The cap follows days with a send: 5 days at 10, 5 at 15, 5 at 20, then 25. 14 days without a send start it again. Sends on one mailbox are at least 5 minutes apart. No slot is given in the first 5 minutes of a lane day (00:00 to 00:05 in Johannesburg), which keeps the spacing across midnight.
 - Three hard bounces in 7 days pause the mailbox. After a person resumes it, only newer bounces count.
 - A lane mailbox is never the default account or an ordinary sender. Once it has sent cold mail it stays out of ordinary mail, even after removal.
+- A reply to a lane mailbox opens a "Reply needed" task that tells the agent to open a child issue for a person, who answers from Gmail. The done check accepts that child issue, a sent reply, or a corrected triage; a draft does not count.
+- Only Gmail accounts may join: a Resend or SES account is refused.
 - Rollback: reinstall 0.20.1. Pause or disconnect lane accounts first: 0.20.1 treats them as ordinary accounts.
