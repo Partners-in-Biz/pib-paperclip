@@ -27,6 +27,8 @@ export function ApprovalBar({ data, busy, onApprove, onSendBack }: {
   const [sendingBack, setSendingBack] = useState(false);
   const [note, setNote] = useState("");
   const failed = Boolean(campaign.launchError);
+  // An ICP campaign's first approval covers the leads only; the launch has its own (S5-07).
+  const leadsOnly = campaign.approvalKind === "tranche";
   const errors = data.preflight?.errors ?? [];
   const warnings = data.preflight?.warnings ?? [];
   const missing = approveMissing({ isClient, yesRef, yesSeen, audienceHash: audience?.hash ?? null, checkErrors: errors.length });
@@ -42,19 +44,19 @@ export function ApprovalBar({ data, busy, onApprove, onSendBack }: {
   return (
     <section aria-label="Approval" style={{ display: "grid", gridTemplateColumns: "minmax(0, 1fr)", gap: 12, padding: 14, borderRadius: 12, border: `1px solid ${tone(failed ? "bad" : "warn").border}`, background: tone(failed ? "bad" : "warn").soft, minWidth: 0 }}>
       <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
-        <strong style={{ fontSize: 14 }}>{failed ? "Approved, but it could not launch" : "Waiting for your approval"}</strong>
+        <strong style={{ fontSize: 14 }}>{leadsOnly ? "Waiting for your approval of the leads" : failed ? "Approved, but it could not launch" : campaign.approvalKind === "launch" ? "Waiting for your approval of the launch" : "Waiting for your approval"}</strong>
         {campaign.client ? <Pill tone="info" title={campaign.client.name ?? undefined}>{`For ${campaign.client.name ?? "a client"}`}</Pill> : null}
       </div>
       {failed ? (
         <p role="alert" style={{ margin: 0, fontSize: 13, lineHeight: 1.45, color: tokens.fg, overflowWrap: "anywhere" }}>
-          <strong>Why: </strong>{campaign.launchError}{isClient ? "" : " Fix that, then click Launch."}
+          <strong>Why: </strong>{campaign.launchError}{isClient ? "" : ` Fix that, then click ${leadsOnly ? "Approve the leads" : "Launch"}.`}
         </p>
       ) : null}
 
       <dl style={{ margin: 0, display: "grid", gridTemplateColumns: "minmax(80px, auto) minmax(0, 1fr)", gap: "8px 12px", fontSize: 13, lineHeight: 1.45 }}>
         <dt style={label}>Goes to</dt>
         <dd style={{ margin: 0, minWidth: 0, overflowWrap: "anywhere" }}>
-          {audience ? (
+          {leadsOnly ? "Nobody yet. This approves the accepted leads on the Leads tab; the launch has its own approval." : audience ? (
             <>
               <strong>{audience.willGet} {audience.willGet === 1 ? "person" : "people"}</strong>
               {names ? `: ${names}` : ""}
@@ -117,7 +119,7 @@ export function ApprovalBar({ data, busy, onApprove, onSendBack }: {
       ) : (
         <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
           <Button type="button" disabled={busy || missing.length > 0} title={missing.length ? `Add ${missing.join(" and ")} first` : undefined} onClick={approve}>
-            {failed && !isClient ? "Launch" : "Approve and launch"}
+            {leadsOnly ? "Approve the leads" : failed && !isClient ? "Launch" : "Approve and launch"}
           </Button>
           <Button type="button" variant="secondary" disabled={busy} onClick={() => setSendingBack(true)}>Send back</Button>
         </div>

@@ -81,6 +81,13 @@ export function assertDelivery(value: unknown): CampaignDelivery {
   return value;
 }
 
+/** A cold (ICP) campaign goes out by email through the Mailbox only (S5-07): never by hand from an issue, never by text. */
+export function assertColdDelivery(campaign: Pick<CampaignDraft, "icpId" | "delivery">): void {
+  if (campaign.icpId && campaign.delivery !== "email") {
+    throw new CampaignError(`A campaign built from an ICP must have delivery "email", and this one has "${campaign.delivery}". Set it with update-campaign (delivery email).`);
+  }
+}
+
 /** True when steps go out by themselves (email through the Mailbox; with `auto` also SMS and WhatsApp). */
 export function isAutomatic(delivery: CampaignDelivery): boolean {
   return delivery !== "issue";

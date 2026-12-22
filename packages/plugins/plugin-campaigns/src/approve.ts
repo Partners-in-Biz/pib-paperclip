@@ -6,19 +6,20 @@
  * whoever holds the approval issue (PAR-5821). The plugin's own issue update
  * is ignored by the approval handler (F3), so the launch runs once here;
  * `claimLaunch` is the second guard. An ICP campaign's approval also approves its tranche and ICP criteria
- * (W1-21, `tranche-approval.ts`): a change to either since the request refuses it.
+ * (W1-21, `tranche-approval.ts`): a change to either since the request refuses it. Its second approval, for the launch
+ * (S5-07), is refused when the criteria or the promoted leads changed.
  */
 import type { PluginContext, PluginPerformActionContext } from "@paperclipai/plugin-sdk";
 import { readCompanyRoles, type WakeActor } from "@partnersinbiz/pib-plugin-kit";
 import { approvalAudience, audienceChangedMessage, customerCount } from "./approval-audience.js";
 import { isClientCampaign } from "./brands.js";
 import { getCampaign, listSteps, setApprovalAudience, setClientYes } from "./db.js";
-import { CampaignError, type CampaignDraft } from "./domain.js";
+import { assertColdDelivery, CampaignError, type CampaignDraft } from "./domain.js";
 import { messagingSetup } from "./messaging.js";
 import { approverUserId, companyOwnerUserId } from "./owner.js";
 import { optionalString, requiredString } from "./params.js";
 import { isColdCampaign } from "./client-exclusion.js";
-import { assertTrancheUnchanged, icpAudienceHash } from "./tranche-approval.js";
+import { approvalKind, assertLaunchUnchanged, assertTrancheUnchanged, shownAudienceHash } from "./tranche-approval.js";
 
 /** The worker's own launch and refusal paths, passed in so there is one of each. */
 export interface ApprovalPaths {
@@ -69,13 +70,15 @@ async function currentAudience(ctx: PluginContext, companyId: string, campaign: 
 export async function approveAction(ctx: PluginContext, context: PluginPerformActionContext, params: Record<string, unknown>, paths: ApprovalPaths) {
   const { companyId, userId } = personOnly(context);
   const { campaign, issueId } = await openApproval(ctx, companyId, requiredString(params, "campaignId"));
+  assertColdDelivery(campaign);
   const shownHash = requiredString(params, "audienceHash");
   const audience = await currentAudience(ctx, companyId, campaign);
   await assertMayDecide(ctx, companyId, userId, campaign, audience.contactIds);
   // An ICP campaign (W1-21): the tranche and the ICP criteria must still be the ones the approval showed, and the hash
   // the page sent covers them too. Prospecting not answering refuses (S6).
-  const tranche = isColdCampaign(campaign) ? await assertTrancheUnchanged(ctx, companyId, campaign) : null;
-  const expected = tranche ? icpAudienceHash(audience.hash, tranche.tranche.hash, tranche.icp.criteriaHash) : audience.hash;
+  const cold = isColdCampaign(campaign);
+  if (cold) await (approvalKind(campaign) === "launch" ? assertLaunchUnchanged : assertTrancheUnchanged)(ctx, companyId, campaign);
+  const expected = cold ? shownAudienceHash(campaign, audience.hash) : audience.hash;
   if (expected !== shownHash) {
     const shownCount = typeof params.audienceCount === "number" ? params.audienceCount : shownHash === campaign.approvalAudienceHash ? campaign.approvalAudienceCount : null;
     throw new CampaignError(audienceChangedMessage(shownCount, audience.count));

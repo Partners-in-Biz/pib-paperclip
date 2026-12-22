@@ -39,6 +39,8 @@ export interface CampaignDetailData {
     icpId?: string | null;
     /** When a person approved this ICP campaign's tranche (W1-21); the Leads tab then offers Add to the CRM (W1-22). */
     trancheApprovedAt?: string | null;
+    /** What its current approval approves (S5-07): the leads or the launch. Null for an ordinary campaign. */
+    approvalKind?: "tranche" | "launch" | null;
     /** Off, Safe or Auto (`full`): what an agent may do here. Absent from an older worker (Safe). */
     autopilotMode?: "off" | "safe" | "full";
     delivery?: "issue" | "email" | "auto";
@@ -251,6 +253,8 @@ export function CampaignDetail({ data, actions, linkFor, now = new Date(), initi
     else if (state.key === "not-requested") {
       main = <Button type="button" disabled={actions.busy} onClick={actions.onRequestApproval}>Request approval</Button>;
       secondary.push(<Button key="step" type="button" variant="secondary" style={small} onClick={actions.onAddStep}>Add step</Button>);
+    } else if (state.key === "leads-approved") {
+      main = <Button type="button" disabled={actions.busy} onClick={actions.onRequestApproval}>Request launch approval</Button>;
     } else if (state.key === "approved") main = <Button type="button" disabled={actions.busy} onClick={actions.onLaunch}>Launch now</Button>;
     else secondary.push(<Button key="step" type="button" variant="secondary" style={small} title="Adding a step cancels the approval request; ask again after." onClick={actions.onAddStep}>Add step</Button>);
   } else if (campaign.status === "paused") {

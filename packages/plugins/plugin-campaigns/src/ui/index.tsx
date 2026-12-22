@@ -81,6 +81,8 @@ interface Campaign {
   stats: { enrolled: number; running: number; done: number };
   approvalIssueId: string | null;
   approvalStatus: string | null;
+  /** What its current approval approves (S5-07): the leads or the launch. Null for an ordinary campaign. */
+  approvalKind?: "tranche" | "launch" | null;
   delivery?: "issue" | "email" | "auto";
   winnerVariant?: "a" | "b" | null;
   launchedAt?: string | null;
@@ -478,6 +480,7 @@ function CampaignsPageBody({ context }: PluginPageProps) {
     if (campaign.state?.key === "sent-back") return null;
     if (campaign.steps.length === 0) return <Button type="button" variant="secondary" style={small} onClick={() => openAddStep(campaign.id)}>Add the first email</Button>;
     if (state.key === "not-requested") return <Button type="button" style={small} disabled={busy} onClick={() => void run(() => requestApproval({ campaignId: campaign.id }), approvalRequested)}>Request approval</Button>;
+    if (state.key === "leads-approved") return <Button type="button" variant="secondary" style={small} onClick={() => openCampaign(campaign.id)}>Open the leads</Button>;
     if (state.key === "approved") return <Button type="button" style={small} disabled={busy} onClick={() => void run(() => launch({ campaignId: campaign.id }), "Campaign launched")}>Launch now</Button>;
     if (state.key === "could-not-launch") return <Button type="button" variant="secondary" style={small} onClick={() => openCampaign(campaign.id)}>See why</Button>;
     if (campaign.state?.key === "with-reviewer") return null;

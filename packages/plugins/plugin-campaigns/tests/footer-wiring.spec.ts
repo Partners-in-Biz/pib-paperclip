@@ -126,7 +126,9 @@ describe("W1-08 gatherPreflight", () => {
     const { harness } = await boot({ store: store({ icp_id: "icp-1" }) });
     await setAddress(harness, ADDRESS);
     routeGbCount(harness, 2);
-    const { camp, steps } = await inputs(harness);
+    const { camp: draft, steps } = await inputs(harness);
+    // A cold campaign's audience is its launch plan (S5-07), never its tags.
+    const camp = { ...draft, icpSnapshot: { launch: { kind: "launch", requestedAt: "2026-12-02T00:00:00Z", criteriaHash: "a".repeat(64), promotedHash: "c".repeat(64), promoted: 2, contactIds: ["ada", "bob"] } } };
     const run = async (c = camp) => (await gatherPreflight(harness.ctx, CO, c, steps, { network: false, audience: true })).errors.map((e) => e.code);
     expect(await run()).toContain("no-li-assessment");
     expect(await run({ ...camp, liAssessment: "Interest: B2B; necessity: ..." })).not.toContain("no-li-assessment");

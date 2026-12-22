@@ -1,5 +1,14 @@
 # Campaigns changelog
 
+## 0.56.0
+
+- An ICP campaign has two approvals (S5-07, PAR-22266). The first covers the copy, the leads and the ICP criteria, and lets the leads be added to the CRM; it enrolls nobody. The second is the launch approval, asked for once no lead is pending in the CRM import. Only the launch approval enrolls, by every route: the approve button, the issue event, the catch-up job and `launch`. An approval with no kind, like every one from before this release, is an approval of the leads.
+- The launch goes to the CRM contacts added under the approved tranche and to nobody else, whatever their tags. A contact the CRM would email at another address than the verified one is left out. The approval text says how many will be enrolled and emailed.
+- Changed ICP criteria or a changed list of added leads needs a new launch approval. Editing the copy cancels the launch approval and keeps the approval of the leads.
+- A campaign built from an ICP must have `email` delivery: checked at create, edit, approval and launch, and a due step of one with another delivery is held. A contact cannot be added to one by hand.
+- The cold sending lane stays closed: nothing here sends a cold email.
+- Needs Prospecting 0.24.0, deployed first; with an older one the launch approval is refused. No migration: the launch approval is stored in `icp_snapshot`. Rollback: deploy 0.55.0.
+
 ## 0.57.1
 
 - A call limited to a person's own companies now names that person when the run is someone else's, with the way out (take the task over, or change access in Setup under People). Who is allowed or refused is unchanged (PAR-22316, kit 0.58.1).

@@ -83,9 +83,11 @@ export interface ApprovalLike {
   approvalStatus: string | null;
   launchError?: string | null;
   launchedAt?: string | null;
+  /** An ICP campaign's approval approves its leads (`tranche`) or its launch (S5-07). */
+  approvalKind?: "tranche" | "launch" | null;
 }
 
-export type ApprovalKey = "not-requested" | "waiting" | "approved" | "could-not-launch" | "launched" | "none";
+export type ApprovalKey = "leads-approved" | "not-requested" | "waiting" | "approved" | "could-not-launch" | "launched" | "none";
 
 /** Where the campaign's approval stands, from the approver's point of view. */
 export function approvalState(campaign: ApprovalLike): { key: ApprovalKey; label: string } {
@@ -94,6 +96,7 @@ export function approvalState(campaign: ApprovalLike): { key: ApprovalKey; label
   }
   if (!campaign.approvalIssueId) return { key: "not-requested", label: "Not sent for approval yet" };
   if (campaign.launchError) return { key: "could-not-launch", label: "Approved, but it could not launch" };
+  if (campaign.approvalStatus === "done" && campaign.approvalKind === "tranche") return { key: "leads-approved", label: "Leads approved, launch not approved yet" };
   if (campaign.approvalStatus === "done") return { key: "approved", label: "Approved, launching" };
   return { key: "waiting", label: "Waiting for approval" };
 }
