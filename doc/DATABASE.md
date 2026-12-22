@@ -1128,6 +1128,24 @@ it writes afterwards. `issue-access-people-structural.test.ts` fails when a writ
 task's title, description, assignee or parent appears outside its listed
 functions. Company imports leave their people to the backfill.
 
+Migration 0477 (PAR-22315 stage 1) adds `run_access_tasks.passes_on`: whether a
+run woken by this run takes the link over. Classing (`linkRunAtClassing`) sets
+it to true for the run's own wake task; a write on a task (`linkRunToTask`) sets
+it to false.
+
+| Source run | Links the new run takes over |
+|---|---|
+| Retried run, helper parent | all, each with its mark |
+| Agent run that caused the wake | only those with `passes_on` true |
+
+The current wake task of every source is taken over as true, also when that
+source was never classed. A mark is only raised, never lowered. So a run that
+writes on a restricted member's task counts him itself, but does not limit the
+runs it wakes on other tasks; a run woken for his task still carries him down
+the chain. The reader at call time (below) counts every link, whatever its mark.
+Rows from before 0477 are true and pass on as before. Rollback: revert the
+code; the column stays, unread, and new rows get the default true.
+
 The owner take-over (`POST /api/issues/:id/access-people/take-over`, stage 2)
 is the only remover. A signed-in owner calls it (an instance admin counts as
 owner, as in `assertCompanyOwner`); agents, agent keys, run tokens and board
