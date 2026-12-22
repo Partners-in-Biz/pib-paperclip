@@ -3,7 +3,7 @@
  * (client id and secret) or a system-user token; nothing here has run against Meta yet, so the first live read is a check, not a
  * formality (the Setup item says so).
  *
- * Reading: `GET /me/adaccounts`, `GET /act_<id>/campaigns`, `GET /act_<id>/insights` (campaign level, one row per day).
+ * Reading: `GET /me/adaccounts`, `GET /act_<id>/campaigns`, `GET /act_<id>/insights` (campaign and ad level, one row per day).
  * Writing (only through `execute.ts`): `POST /act_<id>/campaigns` (always PAUSED), `POST /<campaign id>` for status and budget, ad sets,
  * creatives and ads (always PAUSED), and on an approved resume `POST /<ad or ad set id>` status=ACTIVE for the campaign's paused children.
  *
@@ -15,7 +15,7 @@
 import { decimalToMinor } from "../money.js";
 import { AdsError } from "../domain.js";
 import { FORM_HEADERS, ProviderError, expiresAtFrom, formBody, int, readJson, request, str } from "./http.js";
-import type { AccountRef, AccountCaps, AdPolicyRow, AdPolicyStatus, AdsProvider, CampaignHealth, CampaignInfo, CampaignStatus, CreateAdSetRequest, CreateAdCreativeRequest, CreateAdRequest, ExchangeResult, InsightRow, ProviderAdAccount, ProviderEnv, TokenBundle } from "./types.js";
+import type { AccountRef, AccountCaps, AdInsightRow, AdPolicyRow, AdPolicyStatus, AdsProvider, CampaignHealth, CampaignInfo, CampaignStatus, CreateAdSetRequest, CreateAdCreativeRequest, CreateAdRequest, ExchangeResult, InsightRow, ProviderAdAccount, ProviderEnv, TokenBundle } from "./types.js";
 
 export const DEFAULT_META_VERSION = "v25.0";
 const DAY_MS = 86_400_000;
@@ -35,7 +35,45 @@ export const DEFAULT_CONVERSION_ACTIONS = [
   "offsite_conversion.fb_pixel_lead",
   "omni_complete_registration",
   "complete_registration",
+  // Schedule (booked calls) last, so a row that already counts something else keeps counting it.
+  "schedule_website",
+  "schedule_total",
 ];
+
+/**
+ * The action types that count as each pixel event, most exact first. Every key is in Meta's action list
+ * (https://developers.facebook.com/docs/marketing-api/reference/ads-action-stats/, `action_type`): `offsite_conversion.fb_pixel_lead`
+ * "Leads", `lead` "All offsite leads plus all On-Facebook leads", `schedule_website` "Website Appointments Scheduled", `schedule_total`
+ * "Appointments Scheduled", `offsite_conversion.fb_pixel_complete_registration` "Completed Registration", `omni_complete_registration`
+ * "Registrations Completed", `offsite_conversion.fb_pixel_purchase` and `omni_purchase` "Purchases". An event not listed here has no mapping.
+ */
+const EVENT_ACTIONS: Record<string, readonly string[]> = {
+  LEAD: ["offsite_conversion.fb_pixel_lead", "lead"],
+  SCHEDULE: ["schedule_website", "schedule_total"],
+  COMPLETE_REGISTRATION: ["offsite_conversion.fb_pixel_complete_registration", "omni_complete_registration"],
+  PURCHASE: ["offsite_conversion.fb_pixel_purchase", "omni_purchase"],
+};
+
+type ActionEntry = { action_type?: string; value?: string };
+const actionList = (value: unknown): ActionEntry[] => (Array.isArray(value) ? (value as ActionEntry[]) : []);
+const actionCount = (entry: ActionEntry): number => (Number.isFinite(Number(entry.value)) ? Number(entry.value) : 0);
+
+/**
+ * How many times one pixel event happened in an insights row: the first of its keys the row has, never a sum, and no other event.
+ * Meta reports some events in `actions` and some in `conversions`, so both are read. "no mapping" is not zero: the event cannot be judged.
+ */
+export function resultOf(row: { actions?: unknown; conversions?: unknown }, event: string): number | "no mapping" {
+  const name = event.toUpperCase();
+  if (!Object.hasOwn(EVENT_ACTIONS, name)) return "no mapping";
+  const lists = [actionList(row.actions), actionList(row.conversions)];
+  for (const type of EVENT_ACTIONS[name]!) {
+    for (const list of lists) {
+      const hit = list.find((a) => a.action_type === type);
+      if (hit) return actionCount(hit);
+    }
+  }
+  return 0;
+}
 
 function version(env: ProviderEnv): string {
   const v = env.app.apiVersion?.trim() || DEFAULT_META_VERSION;
@@ -103,18 +141,20 @@ export function campaignStatus(effective: unknown): CampaignStatus {
   return "other";
 }
 
-/** Result count and value of one insights row: the first preferred action type the row has (they overlap, so never summed). */
-export function conversionOf(row: { actions?: unknown; action_values?: unknown }, currency: string, preferred: string[]): { conversions: number; valueMinor: number } {
+/**
+ * Result count and value of one insights row: the first preferred action type the row has (they overlap, so never summed). All of
+ * `actions` is tried before `conversions`, so a row that counted an `actions` entry before `conversions` was read still counts it.
+ */
+export function conversionOf(row: { actions?: unknown; conversions?: unknown; action_values?: unknown }, currency: string, preferred: string[]): { conversions: number; valueMinor: number } {
   const order = preferred.length ? preferred : DEFAULT_CONVERSION_ACTIONS;
-  const list = (value: unknown): Array<{ action_type?: string; value?: string }> => (Array.isArray(value) ? (value as Array<{ action_type?: string; value?: string }>) : []);
-  const actions = list(row.actions);
-  const values = list(row.action_values);
-  for (const type of order) {
-    const hit = actions.find((a) => a.action_type === type);
-    if (!hit) continue;
-    const conversions = Number(hit.value ?? 0);
-    const valueText = values.find((v) => v.action_type === type)?.value;
-    return { conversions: Number.isFinite(conversions) ? conversions : 0, valueMinor: valueText ? decimalToMinor(valueText, currency) ?? 0 : 0 };
+  const values = actionList(row.action_values);
+  for (const list of [actionList(row.actions), actionList(row.conversions)]) {
+    for (const type of order) {
+      const hit = list.find((a) => a.action_type === type);
+      if (!hit) continue;
+      const valueText = values.find((v) => v.action_type === type)?.value;
+      return { conversions: actionCount(hit), valueMinor: valueText ? decimalToMinor(valueText, currency) ?? 0 : 0 };
+    }
   }
   return { conversions: 0, valueMinor: 0 };
 }
@@ -204,7 +244,7 @@ export const metaProvider: AdsProvider = {
         level: "campaign",
         time_increment: 1,
         time_range: JSON.stringify({ since: range.since, until: range.until }),
-        fields: "campaign_id,campaign_name,spend,impressions,clicks,actions,action_values,account_currency",
+        fields: "campaign_id,campaign_name,spend,impressions,clicks,actions,conversions,action_values,account_currency",
         limit: 500,
       },
       "Meta insights",
@@ -224,6 +264,40 @@ export const metaProvider: AdsProvider = {
         clicks: int(r.clicks),
         conversions,
         valueMinor,
+      });
+    }
+    return out;
+  },
+
+  async adInsights(env, token, account, range) {
+    const rows = await pages<Record<string, unknown>>(
+      env,
+      token,
+      `/${actId(account.externalId)}/insights`,
+      {
+        level: "ad",
+        time_increment: 1,
+        time_range: JSON.stringify({ since: range.since, until: range.until }),
+        fields: "campaign_id,ad_id,spend,impressions,clicks,frequency,actions,conversions,account_currency",
+        limit: 500,
+      },
+      "Meta ad insights",
+    );
+    const out: AdInsightRow[] = [];
+    for (const r of rows) {
+      const day = str(r.date_start);
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(day) || !str(r.campaign_id) || !str(r.ad_id)) continue;
+      const currency = str(r.account_currency) || account.currency;
+      out.push({
+        campaignExternalId: str(r.campaign_id),
+        adExternalId: str(r.ad_id),
+        day,
+        spendMinor: decimalToMinor(str(r.spend) || "0", currency) ?? 0,
+        impressions: int(r.impressions),
+        clicks: int(r.clicks),
+        frequency: Number(r.frequency) || 0,
+        conversions: conversionOf(r, currency, account.conversionActions ?? []).conversions,
+        raw: { actions: r.actions, conversions: r.conversions },
       });
     }
     return out;
