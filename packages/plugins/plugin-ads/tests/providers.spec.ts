@@ -541,6 +541,32 @@ describe("Google Ads: changing (only ever called from an approved proposal)", ()
     expect(JSON.parse(new URLSearchParams(seen[1]!.body).get("object_story_spec")!).link_data.caption).toBe("partnersinbiz.online");
   });
 
+  it("sends two images as asset_feed_spec: the vertical one on Stories and Reels, the square one everywhere else (PAR-22924)", async () => {
+    const { fetchImpl, seen } = scripted([[/POST .*\/act_123456\/adcreatives/, { body: { id: "cr-3" } }]]);
+    await metaProvider.createAdCreative(env(metaApp(), fetchImpl), token, accountRef, { name: "Two sizes", pageId: "111", instagramUserId: "222", imageHash: "square-1", verticalImageHash: "tall-1", link: "https://example.com/promo", headline: "Headline", body: "Body", caption: "example.com", cta: "LEARN_MORE" });
+    const sent = new URLSearchParams(seen[0]!.body);
+    expect(JSON.parse(sent.get("object_story_spec")!)).toEqual({ page_id: "111", instagram_user_id: "222" });
+    expect(JSON.parse(sent.get("asset_feed_spec")!)).toEqual({
+      ad_formats: ["SINGLE_IMAGE"],
+      optimization_type: "PLACEMENT",
+      images: [{ hash: "square-1", adlabels: [{ name: "square" }] }, { hash: "tall-1", adlabels: [{ name: "vertical" }] }],
+      bodies: [{ text: "Body" }],
+      titles: [{ text: "Headline" }],
+      link_urls: [{ website_url: "https://example.com/promo", display_url: "example.com" }],
+      call_to_action_types: ["LEARN_MORE"],
+      asset_customization_rules: [
+        { customization_spec: { publisher_platforms: ["facebook", "instagram"], facebook_positions: ["story", "facebook_reels"], instagram_positions: ["story", "reels"] }, image_label: { name: "vertical" } },
+        { customization_spec: {}, image_label: { name: "square" } },
+      ],
+    });
+  });
+
+  it("limits an ad set to named placements with Meta's position names (PAR-22924)", async () => {
+    const { fetchImpl, seen } = scripted([[/POST .*\/act_123456\/adsets/, { body: { id: "adset-1" } }]]);
+    await metaProvider.createAdSet(env(metaApp(), fetchImpl), token, accountRef, { campaignExternalId: "c1", name: "Named", lifetimeBudgetMinor: null, startDate: null, endDate: null, optimizationGoal: "LINK_CLICKS", billingEvent: "IMPRESSIONS", targeting: { countries: ["ZA"], ageMin: 18, ageMax: 65 }, placements: ["facebook_feed", "facebook_reels", "instagram_feed", "instagram_reels"], status: "PAUSED" });
+    expect(JSON.parse(new URLSearchParams(seen[0]!.body).get("targeting")!)).toMatchObject({ publisher_platforms: ["facebook", "instagram"], facebook_positions: ["feed", "facebook_reels"], instagram_positions: ["stream", "reels"] });
+  });
+
   it("maps a video creative into video_data: message = body, title = headline", async () => {
     const { fetchImpl, seen } = scripted([[/POST .*\/act_123456\/adcreatives/, { body: { id: "cr-2" } }]]);
     await metaProvider.createAdCreative(env(metaApp(), fetchImpl), token, accountRef, { name: "Video", pageId: "111", videoId: "vid-1", imageHash: "thumb-1", link: "https://example.com", headline: "Head", body: "Primary", cta: "LEARN_MORE" });

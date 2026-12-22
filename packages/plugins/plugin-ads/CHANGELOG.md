@@ -1,5 +1,9 @@
 # Ads changelog
 
+## 0.9.0
+
+- (PAR-22924): `create_ad_creative` takes an optional `verticalImageHash` (9:16, Stories and Reels; `imageHash` 1:1 everywhere else), sent to Meta as `asset_feed_spec` with placement rules. It needs `instagramUserId` and is refused with `videoId`. `create_ad_set` takes named `placements`. The approval text shows both images with their placements, and the ad set's placements. A revision now keeps an ad set's fields and a creative's `caption`. With one image and no placements the Meta requests are unchanged. Tested on mocks only, not yet against live Meta. No migration, no capability change. Rollback: deploy 0.8.0, after cancelling open proposals that have a second image or placements (the old code would drop them).
+
 ## 0.8.0
 
 - (PAR-22253): an approved `create_campaign_set` now runs: the campaign (daily budget on it), its cap row at once, the ad set with dates and no budget, each creative and ad with a `variants` row, all PAUSED, then a read-back from Meta. The step is saved on the proposal before each call and the new id after it. The first problem stops the run; nothing is retried. The read-back compares budgets, pixel, event, end time, status and each ad's copy; every mismatch is named and fails the run. When one of our own writes fails, the cap row and the brief's link are tried again right after the run and then hourly; one proposal that throws no longer stops the hourly check of the others.

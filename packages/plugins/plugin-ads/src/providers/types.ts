@@ -11,6 +11,7 @@
  * - Tokens never leave the worker and never appear in an error message.
  * - Money is integer minor units of the account's currency.
  */
+import type { Placement } from "../placements.js";
 import type { AdPlatform, AdPolicyStatus, StoredPlatform } from "../platforms.js";
 import type { GoogleAppSettings } from "./google-app.js";
 import type { GoogleVideoSettings } from "./google-video.js";
@@ -161,6 +162,8 @@ export interface CreateAdSetRequest {
     interests?: Array<{ id: string; name: string }>;
   };
   publisherPlatforms?: string[];
+  /** Named placements only. Absent: every placement of the platforms above. */
+  placements?: Placement[];
   /** Required with OFFSITE_CONVERSIONS: which pixel event the ad set optimises for. */
   promotedObject?: PromotedObject;
   /** Always "PAUSED": execute.ts passes it explicitly on every create (PAR-6684). */
@@ -172,6 +175,10 @@ export interface CreateAdCreativeRequest {
   pageId: string;
   imageHash?: string;
   videoId?: string;
+  /** A 9:16 image for Stories and Reels; `imageHash` (1:1) then serves every other placement. */
+  verticalImageHash?: string;
+  /** The Instagram account id. Required with `verticalImageHash`, sent only then. */
+  instagramUserId?: string;
   link: string;
   /** The bold line under the image (Meta `name` / video `title`). */
   headline: string;
