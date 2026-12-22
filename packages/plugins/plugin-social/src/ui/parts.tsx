@@ -3,6 +3,7 @@ import { Button, CircleAlert, Icon, Info, Pill, Select, TriangleAlert, breakAnyw
 import { PLATFORM_LABELS, isSocialPlatform } from "../platforms.js";
 import { PLATFORM_LOGO } from "./platform-logos.js";
 import { ACCOUNT_TONE, DEST_TONE, POST_TONE, toneOf } from "./series.js";
+import { lacksDestination, NO_DESTINATION_LABEL } from "../readiness.js";
 export { fmtDate, timeLabel, toLocalInput } from "./time.js";
 import { fmtDate } from "./time.js";
 import type { ClientOption, Snapshot } from "./types.js";
@@ -17,9 +18,18 @@ export function platformLabel(platform: string | null | undefined): string {
 }
 
 
-export function PostStatus({ status, problem }: { status: string; problem?: string | null }) {
+export function PostStatus({ post }: { post: { status: string; destinations?: unknown[]; problem?: string | null } }) {
+  const { status, problem } = post;
   if (problem) return <Pill tone="bad" dot>{problem}</Pill>;
-  return <Pill tone={toneOf(POST_TONE, status)} dot>{status === "review" ? "in review" : status.replace(/_/g, " ")}</Pill>;
+  const stored = <Pill tone={toneOf(POST_TONE, status)} dot>{status === "review" ? "in review" : status.replace(/_/g, " ")}</Pill>;
+  if (!lacksDestination(post)) return stored;
+  // A stored "scheduled" is never shown for a post with nowhere to go.
+  return (
+    <>
+      {status === "scheduled" ? null : stored}
+      <Pill tone="warn" dot>{NO_DESTINATION_LABEL}</Pill>
+    </>
+  );
 }
 
 /** A destination status in plain words. */

@@ -780,7 +780,8 @@ export async function countNotScheduledDue72h(ctx: PluginContext, companyId: str
   if (me) where += personalScopeClause(me, params);
   else where += scopeClause(scope, params) + orgOnlyClause();
   const rows = await ctx.db.query<{ n: string | number }>(
-    `SELECT count(*) AS n FROM ${table(ctx, "posts")} WHERE ${where} AND status IN ('draft', 'review', 'approved') AND archived_at IS NULL ` +
+    `SELECT count(*) AS n FROM ${table(ctx, "posts")} WHERE ${where} AND archived_at IS NULL AND (status IN ('draft', 'review', 'approved') ` +
+      `OR (status = 'scheduled' AND NOT EXISTS (SELECT 1 FROM ${table(ctx, "destinations")} d WHERE d.post_id = ${table(ctx, "posts")}.id))) ` +
       `AND scheduled_at > now() AND scheduled_at <= now() + interval '72 hours'`,
     params,
   );

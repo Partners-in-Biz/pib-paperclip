@@ -5,7 +5,7 @@ import { fileURLToPath } from "node:url";
 import type { PluginContext } from "@paperclipai/plugin-sdk";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import type { SocialConfig } from "../src/config.js";
-import { deleteJunkAccounts, duePostRefs, getPost, postsAwaitingHandWithoutIssue, resetFailedDestinations, scheduledPostsWithoutWork } from "../src/db.js";
+import { deleteJunkAccounts, duePostRefs, getPost, postsAwaitingHandWithoutIssue, resetFailedDestinations, scheduledPostsWithoutWork, countNotScheduledDue72h } from "../src/db.js";
 import { addManualAccountRecord, markDestinationPostedRecord, skipDestinationRecord } from "../src/manual.js";
 import { NAMESPACE } from "../src/namespace.js";
 import { publishPost } from "../src/publish.js";
@@ -156,6 +156,15 @@ describe.skipIf(!available)("manual accounts: add, publish hand-off, mark as pos
     await client.query(`UPDATE ${T("destinations")} SET status = 'failed' WHERE id = 'd1'`);
     await client.query(`UPDATE ${T("posts")} SET status = 'failed' WHERE id = 'p1'`);
     expect((await markDestinationPostedRecord(ctx, viewer, { postId: "p1", destinationId: "d1", url: "https://www.facebook.com/page/posts/1" })).status).toBe("published");
+  });
+
+  it("the Not scheduled count includes a scheduled post with no destination (PAR-22500)", async () => {
+    const { id } = await addManualAccountRecord(ctx, viewer, { platform: "tiktok", handle: "@veloxmath" });
+    await seedPost("scheduled", []);
+    await client.query(`UPDATE ${T("posts")} SET scheduled_at = now() + interval '1 hour'`);
+    expect(await countNotScheduledDue72h(ctx, "co", null)).toBe(1);
+    await client.query(`INSERT INTO ${T("destinations")} (id, company_id, post_id, account_id, status, result) VALUES ('d1', 'co', 'p1', $1, 'pending', '{}'::jsonb)`, [id]);
+    expect(await countNotScheduledDue72h(ctx, "co", null)).toBe(0);
   });
 
   it("skipping removes the account from the post: nothing is recorded as failed and the task closes", async () => {

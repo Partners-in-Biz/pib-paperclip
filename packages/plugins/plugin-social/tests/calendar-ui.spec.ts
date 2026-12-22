@@ -1,6 +1,8 @@
 /** Calendar chip states and the Posts list filter (PAR-18001). */
 import { describe, expect, it } from "vitest";
-import { calendarState } from "../src/ui/series.js";
+import { isNotScheduled } from "../src/readiness.js";
+import { calendarState, postSegments } from "../src/ui/series.js";
+import { timeLabel } from "../src/ui/time.js";
 
 const NOW = Date.parse("2026-12-10T10:00:00Z");
 const H = 3_600_000;
@@ -8,7 +10,7 @@ const at = (h: number) => new Date(NOW + h * H).toISOString();
 
 describe("calendarState", () => {
   it("only a scheduled post carries the Scheduled badge and is solid", () => {
-    expect(calendarState({ status: "scheduled", scheduledAt: at(5) }, NOW)).toMatchObject({ proposal: false, badge: "Scheduled", label: "scheduled" });
+    expect(calendarState({ status: "scheduled", scheduledAt: at(5), destinations: [{}] }, NOW)).toMatchObject({ proposal: false, badge: "Scheduled", label: "scheduled" });
     expect(calendarState({ status: "published", scheduledAt: at(-5) }, NOW)).toMatchObject({ proposal: false, badge: null });
     expect(calendarState({ status: "failed", scheduledAt: at(-5) }, NOW)).toMatchObject({ proposal: false, badge: null });
   });
@@ -26,5 +28,18 @@ describe("calendarState", () => {
       expect(s).toMatchObject({ proposal: true, tone: "bad", badge: null });
       expect(s.label).toMatch(/^missed:/);
     }
+  });
+});
+
+describe("a post with no destination (PAR-22500)", () => {
+  const post = { status: "scheduled", scheduledAt: at(5), publishedAt: null, updatedAt: null, destinations: [] };
+
+  it("never shows as scheduled, on the calendar, in the list or in the overview", () => {
+    expect(calendarState(post, NOW)).toMatchObject({ proposal: true, badge: null, label: "Not scheduled: add a destination" });
+    expect(calendarState({ ...post, scheduledAt: at(-1) }, NOW)).toMatchObject({ tone: "bad", label: "Not scheduled: add a destination" });
+    expect(isNotScheduled(post)).toBe(true);
+    expect(isNotScheduled({ ...post, destinations: [{}] })).toBe(false);
+    expect(timeLabel(post)).toMatch(/^Proposed /);
+    expect(postSegments([post])).toMatchObject([{ label: "Not scheduled: add a destination", value: 1 }]);
   });
 });

@@ -113,8 +113,9 @@ describe("social chart series (page)", () => {
     const posts = [
       post("p1", "published", [dest("d1", "published", "2026-09-26T09:00:00Z")]),
       post("p2", "partially_published", [dest("d2", "published", "2026-09-24T09:00:00Z"), dest("d3", "failed", null)]),
-      post("p3", "scheduled", [], "2026-09-27T09:00:00Z"),
-      post("p4", "scheduled", [], "2026-09-26T12:00:00Z"),
+      post("p3", "scheduled", [dest("d4", "pending", null)], "2026-09-27T09:00:00Z"),
+      post("p4", "scheduled", [dest("d5", "pending", null)], "2026-09-26T12:00:00Z"),
+      post("p5", "scheduled", [], "2026-09-26T11:00:00Z"),
     ];
     expect(recentActivity(posts, now).map((a) => [a.id, a.kind])).toEqual([["d1", "published"], ["d3", "failed"], ["d2", "published"]]);
     expect(upcoming(posts, now).map((p) => p.id)).toEqual(["p4", "p3"]);

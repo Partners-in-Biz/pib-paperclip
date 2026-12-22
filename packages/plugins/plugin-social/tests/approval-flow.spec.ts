@@ -588,3 +588,25 @@ describe("PAR-9561 T8 (Q10): the delegate does not change a post it did not crea
     await expect(detachDestination(w.ctx, OTHER, { postId: "p1", accountId: "a1" })).rejects.toThrow("delegated approvers could not be read");
   });
 });
+
+describe("detaching the last destination (PAR-22500)", () => {
+  const dest = (id: string, accountId: string) => ({ id, company_id: "co", post_id: "p1", account_id: accountId, status: "pending", attempts: 0 });
+
+  for (const status of ["scheduled", "approved"]) {
+    for (const [who, viewer] of [["a person", PERSON], ["the agent tool", SOCIAL_AGENT]] as const) {
+      it(`${who} puts a ${status} post back to draft`, async () => {
+        const w = approvalWorld({ client: null });
+        w.post.status = status;
+        await detachDestination(w.ctx, viewer, { postId: "p1", accountId: "a1" });
+        expect(w.post.status).toBe("draft");
+      });
+    }
+  }
+
+  it("keeps the status while another destination remains", async () => {
+    const w = approvalWorld({ client: null, destinations: [dest("d1", "a1"), dest("d2", "a2")] });
+    w.post.status = "scheduled";
+    await detachDestination(w.ctx, PERSON, { postId: "p1", accountId: "a1" });
+    expect(w.post.status).toBe("scheduled");
+  });
+});

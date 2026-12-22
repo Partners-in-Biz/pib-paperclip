@@ -215,7 +215,7 @@ export const SOCIAL_TOOLS: PluginToolDeclaration[] = [
   {
     name: "detach-destination",
     displayName: "Detach destination",
-    description: "Remove a pending or failed destination from a post.",
+    description: "Remove a pending or failed destination from a post. Removing the last one from a scheduled or approved post puts it back to draft.",
     parametersSchema: schema(["postId", "accountId"], { postId: POST_ID, accountId: ACCOUNT_ID }),
   },
   {

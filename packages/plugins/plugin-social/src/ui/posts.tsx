@@ -6,7 +6,7 @@ import { Thumb } from "./composer.js";
 import { MediaViewer } from "./media-viewer.js";
 import { canPostByHand, HandPost } from "./hand-post.js";
 import { Banner, Card, chipStyle, destinationLabel, DestinationStatus, ExternalLink, fmtDate, ignore, Muted, PlatformBadge, platformLabel, PostStatus, Row, scopeParams, SmallButton, timeLabel, toLocalInput } from "./parts.js";
-import { NOT_SCHEDULED } from "../readiness.js";
+import { isNotScheduled, lacksDestination } from "../readiness.js";
 import { hasProblem, calendarState, DEST_TONE, POST_TONE, toneOf } from "./series.js";
 import { AccountPicker, AskForChanges, Switch, useStoredChoice } from "./post-tools.js";
 import { PostPreview, previewAccounts } from "./preview.js";
@@ -28,6 +28,11 @@ const FILTERS = [
 /** The publish time came and a person still has to post it on a manual account. */
 const waitsForHand = (post: Post): boolean => post.destinations.some((d) => d.status === "awaiting_manual");
 
+/** A status filter chip: a post with no destination is never listed under "Scheduled". */
+const inStatus = (post: Post, status: string): boolean => post.status === status && !(status === "scheduled" && lacksDestination(post));
+
+const cardTone = (post: Post) => (post.problem ? "bad" : lacksDestination(post) ? "warn" : toneOf(POST_TONE, post.status));
+
 export function PostsTab({ posts, snapshot, run, onOpen, onNew }: { posts: Post[]; snapshot: Snapshot; run: RunAction; onOpen: (post: Post) => void; onNew: () => void }) {
   const [filter, setFilter] = useState("all");
   const [search, setSearch] = useState("");
@@ -36,7 +41,7 @@ export function PostsTab({ posts, snapshot, run, onOpen, onNew }: { posts: Post[
   // List: compact rows. Preview: each post as its platform shows it.
   const [view, setView] = useStoredChoice("pib.social.posts.view", ["list", "preview"] as const, "list");
   const q = search.trim().toLowerCase();
-  const count = (id: string) => id === "all" ? posts.length : id === "by_hand" ? posts.filter(waitsForHand).length : id === "not_scheduled" ? posts.filter((p) => NOT_SCHEDULED.has(p.status)).length : id === "problems" ? posts.filter(hasProblem).length : posts.filter((p) => p.status === id && !(id === "published" && p.problem)).length;
+  const count = (id: string) => id === "all" ? posts.length : id === "by_hand" ? posts.filter(waitsForHand).length : id === "not_scheduled" ? posts.filter(isNotScheduled).length : id === "problems" ? posts.filter(hasProblem).length : posts.filter((p) => inStatus(p, id) && !(id === "published" && p.problem)).length;
   const reviewCount = count("review");
   const runReviewsNow = () => {
     setRunningReviews(true);
@@ -53,8 +58,8 @@ export function PostsTab({ posts, snapshot, run, onOpen, onNew }: { posts: Post[
     if (filter === "problems" && !hasProblem(post)) return false;
     if (filter === "published" && (post.status !== "published" || post.problem)) return false;
     if (filter === "by_hand" && !waitsForHand(post)) return false;
-    if (filter === "not_scheduled" && !NOT_SCHEDULED.has(post.status)) return false;
-    if (!["all", "problems", "published", "by_hand", "not_scheduled"].includes(filter) && post.status !== filter) return false;
+    if (filter === "not_scheduled" && !isNotScheduled(post)) return false;
+    if (!["all", "problems", "published", "by_hand", "not_scheduled"].includes(filter) && !inStatus(post, filter)) return false;
     return !q || post.body.toLowerCase().includes(q);
   }), [posts, filter, q]);
   return (
@@ -80,10 +85,10 @@ export function PostsTab({ posts, snapshot, run, onOpen, onNew }: { posts: Post[
       ) : view === "preview" ? (
         <div style={{ display: "grid", gap: 12, gridTemplateColumns: fluidColumns(300, "auto-fill"), alignItems: "start" }}>
           {rows.map((post) => (
-            <div key={post.id} style={{ display: "grid", gap: 8, padding: 12, borderRadius: 12, border: `1px solid ${tokens.border}`, borderTop: `3px solid ${tone(post.problem ? "bad" : toneOf(POST_TONE, post.status)).solid}`, background: tokens.card, minWidth: 0 }}>
+            <div key={post.id} style={{ display: "grid", gap: 8, padding: 12, borderRadius: 12, border: `1px solid ${tokens.border}`, borderTop: `3px solid ${tone(cardTone(post)).solid}`, background: tokens.card, minWidth: 0 }}>
               <Row style={{ justifyContent: "space-between" }}>
                 <Row>
-                  <PostStatus status={post.status} problem={post.problem} />
+                  <PostStatus post={post} />
                   {waitsForHand(post) ? <Pill size="sm" tone="warn" dot>post by hand</Pill> : null}
                 </Row>
                 <SmallButton onClick={() => onOpen(post)}>Open</SmallButton>
@@ -101,11 +106,11 @@ export function PostsTab({ posts, snapshot, run, onOpen, onNew }: { posts: Post[
               key={post.id}
               type="button"
               onClick={() => onOpen(post)}
-              style={{ appearance: "none", textAlign: "left", display: "grid", gap: 6, padding: 12, borderRadius: 12, border: `1px solid ${tokens.border}`, borderLeft: `3px solid ${tone(post.problem ? "bad" : toneOf(POST_TONE, post.status)).solid}`, background: tokens.card, color: tokens.fg, cursor: "pointer", fontFamily: "inherit", minWidth: 0 }}
+              style={{ appearance: "none", textAlign: "left", display: "grid", gap: 6, padding: 12, borderRadius: 12, border: `1px solid ${tokens.border}`, borderLeft: `3px solid ${tone(cardTone(post)).solid}`, background: tokens.card, color: tokens.fg, cursor: "pointer", fontFamily: "inherit", minWidth: 0 }}
             >
               <Row style={{ justifyContent: "space-between" }}>
                 <Row>
-                  <PostStatus status={post.status} problem={post.problem} />
+                  <PostStatus post={post} />
                   {waitsForHand(post) ? <Pill size="sm" tone="warn" dot>post by hand</Pill> : null}
                   {post.source !== "manual" ? <Muted>{post.source.replace("_", " ")}</Muted> : null}
                 </Row>
@@ -213,7 +218,7 @@ export function PostDetail({ post, snapshot, run, onClose, onEdit }: { post: Pos
     <Sheet open title="Post" onClose={onClose}>
       <Row style={{ justifyContent: "space-between" }}>
         <Row>
-          <PostStatus status={post.status} problem={post.problem} />
+          <PostStatus post={post} />
           {waitsForHand(post) ? <Pill size="sm" tone="warn" dot>post by hand</Pill> : null}
         </Row>
         <Muted>{snapshot.space === "me" ? "My Social" : post.clientName ?? "Own work"}</Muted>
@@ -406,7 +411,7 @@ export function CalendarView({ posts, snapshot, onOpen }: { posts: Post[]; snaps
                     {state.badge ? <Pill size="sm" tone={state.tone}>{state.badge}</Pill> : null}
                     {post.scheduledAt ? (state.proposal ? <span>{new Date(post.scheduledAt).toLocaleTimeString(undefined, { timeZone: tz, hour: "2-digit", minute: "2-digit" })}</span> : <strong>{new Date(post.scheduledAt).toLocaleTimeString(undefined, { timeZone: tz, hour: "2-digit", minute: "2-digit" })}</strong>) : null}{" "}
                     {post.body.slice(0, 60)}
-                    <div style={{ color: state.tone === "bad" && state.proposal ? tone("bad").fg : tokens.muted }}>{state.label} · {post.destinations.map((d) => platformLabel(d.platform)).join(", ")}</div>
+                    <div style={{ color: state.tone === "bad" && state.proposal ? tone("bad").fg : tokens.muted }}>{[state.label, post.destinations.map((d) => platformLabel(d.platform)).join(", ")].filter(Boolean).join(" · ")}</div>
                   </button>
                 );
               })}

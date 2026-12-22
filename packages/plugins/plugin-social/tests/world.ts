@@ -264,6 +264,11 @@ export function approvalWorld(opts: WorldOptions = {}) {
           // For now, look for tags in overrides if they were passed
           return 1;
         }
+        if (sql.startsWith(`DELETE FROM ${T("destinations")}`) && sql.includes("post_id = $1 AND account_id = $2")) {
+          const i = destinations.findIndex((d) => d.post_id === params[0] && d.account_id === params[1]);
+          if (i >= 0) destinations.splice(i, 1);
+          return i >= 0 ? 1 : 0;
+        }
         if (sql.startsWith(`UPDATE ${T("posts")}`) && sql.includes("status = ANY(")) {
           const from = JSON.parse(String(params[5])) as string[];
           if (!from.includes(String(post.status))) return 0;
