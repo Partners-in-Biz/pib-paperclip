@@ -8,7 +8,7 @@
  */
 import { useState } from "react";
 import { Button, CircleAlert, Input, Pill, TextArea, tokens, tone } from "@partnersinbiz/pib-plugin-ui";
-import { approveMissing, namesLine, orderedSteps } from "../detail.js";
+import { approveMissing, namesLine, needsNewLaunchApproval, orderedSteps } from "../detail.js";
 import type { CampaignDetailData } from "./detail.js";
 
 export interface ApproveInput { audienceHash: string; audienceCount: number; clientYesRef?: string; clientYesSeen?: boolean }
@@ -49,7 +49,7 @@ export function ApprovalBar({ data, busy, onApprove, onSendBack }: {
       </div>
       {failed ? (
         <p role="alert" style={{ margin: 0, fontSize: 13, lineHeight: 1.45, color: tokens.fg, overflowWrap: "anywhere" }}>
-          <strong>Why: </strong>{campaign.launchError}{isClient ? "" : ` Fix that, then click ${leadsOnly ? "Approve the leads" : "Launch"}.`}
+          <strong>Why: </strong>{campaign.launchError}{isClient ? "" : needsNewLaunchApproval(campaign.launchError) ? " Click “Ask for a new launch approval” below." : ` Fix that, then click ${leadsOnly ? "Approve the leads" : "Launch"}.`}
         </p>
       ) : null}
 

@@ -5,6 +5,7 @@
  */
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { outboundTag, PIB_PLUGINS, PROSPECTING_ROUTE_EVENTS, savePreferences } from "@partnersinbiz/pib-plugin-kit";
+import { needsNewLaunchApproval } from "../src/detail.js";
 import { getCampaign } from "../src/db.js";
 import { NAMESPACE } from "../src/namespace.js";
 import { campaignsPreferences } from "../src/preferences.js";
@@ -77,7 +78,6 @@ describe.skipIf(!available)("cold launch approval (postgres)", () => {
     const campaignId = String(made.data.campaignId ?? made.data.id);
     const step = await tool("add-campaign-step", { campaignId, subject: "Hi {{first_name|there}}", body: "Hello from Smile. Reply STOP to stop these emails." });
     if (step.error) throw new Error(step.error);
-    // Nothing in the product writes the assessment yet (S5-13).
     await pg.client.query(`UPDATE ${T} SET li_assessment = 'Dentists buy check-up reminders; short, one opt-out.' WHERE id = $1`, [campaignId]);
     await setRoles(harness, { ownerUserId: "user-owner" });
 
@@ -211,6 +211,46 @@ describe.skipIf(!available)("cold launch approval (postgres)", () => {
     expect((await s.camp()).approvalIssueId).not.toBe(first);
     await s.go(route);
     expect(await s.enrolled()).toEqual(["ann", "bob", "tagged"]);
+  });
+
+  it("preflight: no empty-audience error before the launch approval; after it, the fix points to the leads", async () => {
+    const s = await setup();
+    const empty = async () => {
+      const out = await s.tool("preflight-campaign", { campaignId: s.campaignId });
+      expect(out.error).toBeUndefined();
+      return (out.data!.errors as { code: string; fix: string }[]).filter((e) => e.code === "empty-audience");
+    };
+    expect(await empty()).toEqual([]);
+    await s.leadsApproved();
+    expect(await empty()).toEqual([]);
+    await s.ask();
+    expect(await empty()).toEqual([]);
+    // Every promoted contact is gone from the CRM: nobody is left to email.
+    await pg.client.query(`DELETE FROM ${NAMESPACE}.crm_contacts WHERE id IN ('ann', 'bob')`);
+    const [error] = await empty();
+    expect(error!.fix).toContain("never to a tag or segment");
+    await expect(s.ask()).rejects.toThrow();
+  });
+
+  it("the launch approval is refused for UK leads without a legitimate-interest assessment", async () => {
+    const s = await setup();
+    await s.leadsApproved();
+    const before = (await s.camp()).approvalIssueId;
+    await pg.client.query(`UPDATE ${T} SET li_assessment = NULL WHERE id = $1`, [s.campaignId]);
+    await expect(s.ask()).rejects.toThrow(/no legitimate-interest assessment/);
+    expect((await s.camp()).approvalIssueId).toBe(before);
+  });
+
+  it("a changed list after a person marked it done: the comment points to a new launch approval", async () => {
+    lane.open = true;
+    const s = await setup();
+    await s.leadsApproved();
+    await s.ask();
+    s.now.criteria = H("c");
+    await s.go("event");
+    expect(needsNewLaunchApproval((await s.camp()).launchError)).toBe(true);
+    expect(s.said()).toContain("click **Ask for a new launch approval**");
+    expect(s.said()).not.toContain("then click **Launch**");
   });
 
   it("editing the copy cancels the launch approval and keeps the tranche approval", async () => {

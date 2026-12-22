@@ -27,6 +27,7 @@ import { CHANNEL_LABELS, isMessagingChannel, smsLength, SMS_MAX_CHARS, SMS_SEGME
 import { launchAudience, channelsUsed, type LaunchAudience } from "./audience.js";
 import { campaignMergeValues, countContactsInCountry, listSenderIdentityRows } from "./db.js";
 import { isColdCampaign } from "./client-exclusion.js";
+import { launchPlan } from "./tranche-approval.js";
 import { readCampaignPreferences, readEmailBasisGate, type EmailBasisGate } from "./preferences.js";
 import { BUILT_IN_MERGE_KEYS, MERGE_TOKEN_SOURCE, stepChannel, type CampaignDraft, type CampaignStepDraft } from "./domain.js";
 import { extractLinks, linkConfig, unsubscribeLinkProblem } from "./links.js";
@@ -67,7 +68,7 @@ export interface LinkCheck {
 }
 
 export interface PreflightFacts {
-  campaign: Pick<CampaignDraft, "name" | "delivery" | "clientKind" | "clientRef" | "clientName"> & Partial<Pick<CampaignDraft, "audienceMode" | "icpId" | "liAssessment">>;
+  campaign: Pick<CampaignDraft, "name" | "delivery" | "clientKind" | "clientRef" | "clientName"> & Partial<Pick<CampaignDraft, "audienceMode" | "icpId" | "icpSnapshot" | "liAssessment">>;
   steps: CampaignStepDraft[];
   email: EmailSender | null;
   emailHealth: SenderHealth | null;
@@ -292,7 +293,13 @@ export function evaluatePreflight(facts: PreflightFacts): PreflightResult {
     // S6: who is eligible is unknown, so nothing below can be counted.
     add("error", "rules-unreadable", "The email rules, the gate setting or the do-not-email list could not be read, so this cold campaign reaches nobody for now.", "Try again in a few minutes.");
   } else if (audience) {
-    if (audience.contacts.length === 0) add("error", "empty-audience", "The audience matches nobody: there is no one to send this campaign to.", "Change the audience (the tag or segment) so it matches at least one contact.");
+    // An ICP campaign has no audience before its launch approval is asked for (S5-07); after that it is the promoted leads.
+    const icp = isColdCampaign({ icpId: campaign.icpId ?? null });
+    if (audience.contacts.length === 0 && !(icp && !launchPlan({ icpSnapshot: campaign.icpSnapshot ?? null }))) {
+      add("error", "empty-audience", "The audience matches nobody: there is no one to send this campaign to.", icp
+        ? "It goes to the approved leads added to the CRM, at their verified address, never to a tag or segment. Check them on the Leads tab, then ask for the launch approval again."
+        : "Change the audience (the tag or segment) so it matches at least one contact.");
+    }
     for (const channel of used) {
       const reach = audience.reach[channel];
       if (channel !== "email" && reach === 0) add("error", "nobody-reachable", `Nobody in the audience can receive ${CHANNEL_LABELS[channel]}: a contact needs a mobile number and a recorded opt-in for this sender.`, "record-channel-consent for people who agreed, with the evidence");

@@ -5,7 +5,7 @@
  */
 import { useState, type ReactNode } from "react";
 import { Button, ChartColumn, CircleAlert, Clock, LayoutDashboard, Mail, Pill, Send, Tabs, TextArea, Users, formatDate, formatShortDate, tokens, tone } from "@partnersinbiz/pib-plugin-ui";
-import { approvalState, bodyPreview, modeChoices, modeOf, modeTitle, DELIVERY_DETAIL, deliveryKey, deliveryLabel, orderedSteps, showApprovalBar, type NextSend } from "../detail.js";
+import { approvalState, bodyPreview, modeChoices, modeOf, modeTitle, needsNewLaunchApproval, DELIVERY_DETAIL, deliveryKey, deliveryLabel, orderedSteps, showApprovalBar, type NextSend } from "../detail.js";
 import { ApprovalBar, type ApproveInput } from "./approval-bar.js";
 import { StatusPill } from "./overview.js";
 import { AddPeople, ClientListMembers, NewPeoplePanel, type AddPeopleApi, type NewPerson } from "./add-people.js";
@@ -295,7 +295,7 @@ export function CampaignDetail({ data, actions, linkFor, now = new Date(), initi
         ) : null}
         {state.key === "could-not-launch" && !bar ? (
           <Callout tone="bad">
-            It was approved but could not launch: {campaign.launchError}. Fix that, then approve again on {issueLink ? <a {...issueLink} style={{ color: "inherit", fontWeight: 600 }}>{issueName}</a> : issueName}.
+            It was approved but could not launch: {campaign.launchError}{needsNewLaunchApproval(campaign.launchError) ? " Click “Ask for a new launch approval” below." : <>. Fix that, then approve again on {issueLink ? <a {...issueLink} style={{ color: "inherit", fontWeight: 600 }}>{issueName}</a> : issueName}.</>}
           </Callout>
         ) : null}
         <LiveChanges campaign={campaign} changes={data.changes} numbers={numbers} actions={actions} linkFor={linkFor} />

@@ -6,6 +6,14 @@
 
 export type Delivery = "issue" | "email" | "auto";
 
+/** Ends every reason a launch approval no longer matches; the page and the approval issue key their next step on it. */
+export const ASK_LAUNCH_AGAIN = "Ask for the launch approval again (request-campaign-approval). The approval of the leads still stands.";
+
+/** Launching again fails the same way: only a new launch approval helps (S5-07). */
+export function needsNewLaunchApproval(launchError: string | null | undefined): boolean {
+  return Boolean(launchError?.includes(ASK_LAUNCH_AGAIN));
+}
+
 /** The Delivery column and the new-campaign choice. */
 export const DELIVERY_LABEL: Record<Delivery, string> = {
   issue: "Task for the agent",

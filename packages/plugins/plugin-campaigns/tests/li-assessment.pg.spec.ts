@@ -82,6 +82,9 @@ describe.skipIf(!available)("UK legitimate-interest assessment (postgres)", () =
   });
 
   it("the owner saves it: preflight passes only with it, and the activity log names who", async () => {
+    // An ICP campaign's audience is its launch plan, never a tag (S5-07).
+    const launch = { kind: "launch", requestedAt: "", criteriaHash: "a".repeat(64), promotedHash: "b".repeat(64), promoted: 1, contactIds: ["ada"] };
+    await pg.client.query(`UPDATE ${N}.campaigns SET icp_snapshot = $2::jsonb WHERE id = $1`, [campaignId, JSON.stringify({ launch })]);
     expect(await codes()).toContain("no-li-assessment");
     expect(await save(TEXT)).toMatchObject({ liAssessment: TEXT, approvalReset: false });
     expect(await codes()).not.toContain("no-li-assessment");

@@ -21,6 +21,7 @@ import type { PluginContext, PluginEvent } from "@paperclipai/plugin-sdk";
 import { PIB_PLUGINS, pluginEvent, PROSPECTING_ROUTE_EVENTS } from "@partnersinbiz/pib-plugin-kit";
 import { isOwnBrandCampaign, ownBrands } from "./brands.js";
 import { crmContactsByIds, trancheApprovalRows } from "./db.js";
+import { ASK_LAUNCH_AGAIN } from "./detail.js";
 import { campaignAddress, CampaignError, type CampaignDraft } from "./domain.js";
 
 export const PROSPECTING_WAIT_MS = 10_000;
@@ -234,12 +235,10 @@ export function stillPending(pending: number): string {
   return `${pending} approved lead${pending === 1 ? " is" : "s are"} still on the way into the CRM, so the launch cannot be approved yet. Open the campaign's Leads tab and click Add to the CRM again until none is pending, then ask for the launch approval.`;
 }
 
-const AGAIN = "Ask for the launch approval again (request-campaign-approval). The approval of the leads still stands.";
-
 /** Why a launch approval no longer matches, or null when it does. Pure. */
 export function launchChange(stored: LaunchPlan, now: LaunchPlan): string | null {
-  if (now.criteriaHash !== stored.criteriaHash) return `The ICP criteria changed since the launch approval was asked for, so this is not what the approver saw. ${AGAIN}`;
-  if (now.promotedHash !== stored.promotedHash || now.contactIds.join("\n") !== [...stored.contactIds].sort().join("\n")) return `The leads added to the CRM changed since the launch approval was asked for (${stored.contactIds.length}, now ${now.contactIds.length}). ${AGAIN}`;
+  if (now.criteriaHash !== stored.criteriaHash) return `The ICP criteria changed since the launch approval was asked for, so this is not what the approver saw. ${ASK_LAUNCH_AGAIN}`;
+  if (now.promotedHash !== stored.promotedHash || now.contactIds.join("\n") !== [...stored.contactIds].sort().join("\n")) return `The leads added to the CRM changed since the launch approval was asked for (${stored.contactIds.length}, now ${now.contactIds.length}). ${ASK_LAUNCH_AGAIN}`;
   return null;
 }
 

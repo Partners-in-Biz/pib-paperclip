@@ -6,6 +6,7 @@
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { ASK_LAUNCH_AGAIN } from "../src/detail.js";
 import { CampaignDetail, type CampaignDetailData, type DetailActions } from "../src/ui/detail.js";
 import type { AddPeopleApi } from "../src/ui/add-people.js";
 
@@ -99,8 +100,11 @@ describe("an ICP campaign's two approvals (S5-07)", () => {
     expect(button(/launch/i)).toBeUndefined();
   });
 
-  it.each([["in_review", null], ["done", "The leads added to the CRM changed since the launch approval."]])("a launch approval that is %s can be asked for again", async (status, error) => {
+  it.each([["in_review", null], ["done", `The leads added to the CRM changed since the launch approval. ${ASK_LAUNCH_AGAIN}`]])("a launch approval that is %s can be asked for again", async (status, error) => {
     const a = await shown("launch", status!, error);
+    // Launching again fails the same way, so the box must not point there.
+    expect(container.textContent).not.toMatch(/Fix that, then/);
+    if (error) expect(container.textContent).toContain("Click “Ask for a new launch approval” below.");
     await act(async () => { button(/^Ask for a new launch approval$/)!.click(); });
     expect(a.onRequestApproval).toHaveBeenCalledOnce();
     expect(a.onLaunch).not.toHaveBeenCalled();

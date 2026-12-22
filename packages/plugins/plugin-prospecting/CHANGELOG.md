@@ -3,7 +3,7 @@
 ## 0.24.0 (S5-07, PAR-22266: the promoted contacts of one approval)
 
 - A tranche request from Campaigns may name an `approvalId`. The answer then adds `promoted`: the CRM contacts added under that approval, each with its verified email, and how many are still pending. A promoted row with no contact id counts as pending. It reads only: nothing is bound or changed.
-- Deploy Prospecting first, then Campaigns 0.55.0. No migration, no new capability. Rollback: deploy 0.23.0 (Campaigns 0.55.0 then refuses the launch approval).
+- Deploy Prospecting first, then Campaigns 0.56.0. No migration, no new capability. Rollback: deploy 0.23.0 (Campaigns 0.56.0 then refuses the launch approval).
 
 ## 0.23.0 (W2-14, PAR-21568: G2, only verified email reaches the tranche and promotion)
 

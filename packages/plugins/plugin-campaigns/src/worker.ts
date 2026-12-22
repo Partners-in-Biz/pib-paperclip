@@ -129,7 +129,7 @@ import { createFeedDigest } from "./feed-digest.js";
 import { CAMPAIGNS_ACCESS_TABLE } from "./access-table.js";
 import { limitToOwnClients } from "./own-scope.js";
 import { SKILLS } from "./skills.js";
-import { firstName, nextSend } from "./detail.js";
+import { firstName, needsNewLaunchApproval, nextSend } from "./detail.js";
 import { channelsUsed, firstChannel, launchAudience, type LaunchAudience } from "./audience.js";
 import { gateApprovalLines, type LeftOutReason } from "./left-out.js";
 import { isColdCampaign, isOutboundContact } from "./client-exclusion.js";
@@ -1434,7 +1434,9 @@ async function launchOnApproval(ctx: PluginContext, companyId: string, campaign:
       await ctx.issues.update(issueId, { status: "todo", assigneeAgentId: null, assigneeUserId: userId }, companyId);
       const next = (await isClientCampaign(ctx, companyId, campaign).catch(() => true))
         ? "Open the campaign, record where the client said yes, then click **Approve and launch** there. Marking this issue done does not launch a client's campaign."
-        : "Fix that, then click **Launch** on the campaign (or mark this issue **done** again).";
+        : needsNewLaunchApproval(error.message)
+          ? "Open the campaign and click **Ask for a new launch approval**. Launching this one again fails the same way."
+          : `Fix that, then click **${isColdCampaign(campaign) && approvalKind(campaign) !== "launch" ? "Approve the leads" : "Launch"}** on the campaign (or mark this issue **done** again).`;
       await commentOn(ctx, companyId, issueId, `Approved, but the campaign could not launch: ${error.message}\n\n${next} Cancel the issue to drop the launch.`);
     } catch (updateError) {
       ctx.logger.info("Could not hand the approval back after a failed launch", { issueId, error: updateError instanceof Error ? updateError.message : String(updateError) });
@@ -1951,11 +1953,6 @@ function leftOutPeople(audience: LaunchAudience): Array<{ contactId: string; nam
 /** Launch and approval refuse an icp campaign whose rules could not be read (S6). */
 const RULES_UNREADABLE_MESSAGE = "The email rules, the gate setting or the do-not-email list could not be read just now, so this cold campaign reaches nobody and is held. Nothing was sent. Try again in a few minutes.";
 
-function withoutEmptyAudience<T extends { ok: boolean; errors: Array<{ code: string }> }>(preflight: T): T {
-  const errors = preflight.errors.filter((finding) => finding.code !== "empty-audience");
-  return { ...preflight, errors, ok: errors.length === 0 };
-}
-
 /** The tranche snapshot an ICP campaign's approval is asked for with; refuses an unreadable or empty tranche. */
 async function trancheForApproval(ctx: PluginContext, companyId: string, icpId: string, crmAudienceHash: string) {
   const read = await readTranche(ctx, companyId, icpId);
@@ -2009,10 +2006,7 @@ async function requestApproval(ctx: PluginContext, companyId: string, params: Re
   const steps = await listSteps(ctx, campaign.id);
   if (steps.length === 0) throw new CampaignError("Add at least one step (add-campaign-step) before asking for approval.");
   // The checks first: a client's campaign without its own sender, a channel that is not set up or a broken link never reaches an approver.
-  const gathered = await gatherPreflight(ctx, companyId, campaign, steps, { network: true });
-  // An ICP campaign's people are its tranche until promotion (W1-21, W1-22): an empty CRM audience is not an error here;
-  // the tranche read below refuses an empty tranche.
-  const preflight = isColdCampaign(campaign) && !launching ? withoutEmptyAudience(gathered) : gathered;
+  const preflight = await gatherPreflight(ctx, companyId, campaign, steps, { network: true });
   if (!preflight.ok) {
     throw new CampaignError(`Fix these before asking for approval (preflight-campaign shows them again):\n${preflight.errors.map((finding) => `- ${finding.message}${finding.fix ? ` (${finding.fix})` : ""}`).join("\n")}`);
   }
