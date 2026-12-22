@@ -887,7 +887,8 @@ function MailboxPageBody({ context }: PluginPageProps) {
   const accounts = snapshot?.accounts ?? [];
   // A send-only account of the email provider has no inbox, no sync and no sign-in: it is shown with its domain, not with Gmail.
   const gmailAccounts = accounts.filter((a) => a.kind !== "email-provider" && (a.status !== "manual" || a.has_credential));
-  const delegatableAccounts = accounts.filter((a) => a.kind !== "email-provider");
+  // A lane mailbox takes no delegation (PAR-22269); rows that exist still find their address in `accounts`.
+  const delegatableAccounts = accounts.filter((a) => a.kind !== "email-provider" && !a.cold_lane);
   const manageableDelegatableAccounts = delegatableAccounts.filter((a) => a.can_manage !== false);
   const canManageAccountById = useMemo(() => new Map(accounts.map((a) => [a.id, a.can_manage !== false])), [accounts]);
   const delegationCountByAccount = useMemo(() => {
@@ -1010,15 +1011,15 @@ function MailboxPageBody({ context }: PluginPageProps) {
                       ...(account.can_manage !== false
                         ? [{ label: "Sharing & auto-tasks…", onSelect: () => openSharing(account) }]
                         : []),
-                      ...(isAdmin && account.status === "connected" && !account.is_default && !account.client_ref
+                      ...(isAdmin && account.status === "connected" && !account.is_default && !account.client_ref && !account.cold_lane
                         ? [{ label: "Send all module mail from here", onSelect: () => void run(() => setDefault({ accountId: account.id }), `${account.address} now sends for all modules`) }]
                         : []),
                       ...(isAdmin && account.client_ref
                         ? [{ label: "Make it the company's mailbox again", onSelect: () => void run(() => setAccountClient({ accountId: account.id }), `${account.address} is the company's again`) }]
-                        : isAdmin && account.has_credential
+                        : isAdmin && account.has_credential && !account.cold_lane
                           ? [{ label: "Give it to a client…", onSelect: () => void openBind(account) }]
                           : []),
-                      ...(account.can_manage !== false && accountsWithDelegations.some((a) => a.id !== account.id)
+                      ...(account.can_manage !== false && !account.cold_lane && accountsWithDelegations.some((a) => a.id !== account.id)
                         ? [{ label: "Copy agent access from another mailbox…", onSelect: () => openCopyDelegations(account.id) }]
                         : []),
                       ...(account.can_manage !== false && account.status !== "disconnected" && account.has_credential

@@ -651,5 +651,5 @@ Deploy: **stop-first** (new capability `activity.log.write`). No migration. Noth
 Deploy: hot. No migration, no new capability or action.
 
 - Mailboxes tab: each lane mailbox with its status, sent today against today's cap, ramp day and pause reason, with Pause and Resume.
-- A lane mailbox is no longer offered in New draft, its mail has no Reply, Reply all or Forward, and a draft on it says why it cannot be sent.
+- A lane mailbox is no longer offered in New draft, in the agent access pickers, or for all module mail or a client. Its mail has no Reply, Reply all or Forward, and a draft on it says why it cannot be sent.
 - Rollback: reinstall 0.21.0.
