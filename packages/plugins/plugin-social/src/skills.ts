@@ -57,6 +57,7 @@ Who approves, statuses, outcomes: \`references/approvals.md\`.
 ## After scheduling
 
 - \`get-post\` shows each destination: status (pending, publishing, retrying, published, failed), attempts, next attempt, external link and last error.
+- Proof that a post is scheduled or published is the Social plugin status (scheduled / published) plus the link to the post (or the plugin's post record link while scheduled). No screenshots needed.
 - Failed destinations retry automatically after 1, 5, 15 and 60 minutes (5 attempts). The first final failure opens one issue assigned to you (or the post owner).
 - On a failure issue: read the error with \`get-post\`. Token or permission errors → the account needs a person to sign in again: the plugin opens a reconnect issue for them (if none, ask once with \`${ASK_OWNER_TOOL}\` and the Social → Accounts link), then \`retry-post\` once it is \`connected\`. Content errors (too long, wrong media) → create a corrected post for only the failed accounts and send it for review, then \`detach-destination\` those accounts from the failed post. Transient errors (timeouts, rate limits, 5xx) → \`retry-post\`.
 - Close the issue with a comment on what you did.
