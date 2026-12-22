@@ -77,6 +77,9 @@ export function approvalWorld(opts: WorldOptions = {}) {
     ? { scope_key: client ? `${client.kind}:${client.id}` : "own", require_reviewer: false, require_owner: true, require_client: false, link_expiry_days: 14, updated_by: "owner-1", updated_at: new Date(), ...opts.policy }
     : null;
   const outcomes: Array<Record<string, unknown>> = [];
+  let clock = 0;
+  /** The database's now(): never the same twice, so the order of writes can be read back. */
+  const tick = () => new Date((clock = Math.max(clock + 1, Date.now()))).toISOString();
   const links: Array<Record<string, unknown>> = [];
   const created: Array<Record<string, unknown>> = [];
   const updates: Array<{ id: string; patch: Record<string, unknown> }> = [];
@@ -273,6 +276,7 @@ export function approvalWorld(opts: WorldOptions = {}) {
           const from = JSON.parse(String(params[5])) as string[];
           if (!from.includes(String(post.status))) return 0;
           post.status = params[2];
+          if (params[2] === "draft") post.drafted_at = tick();
           if (params[3] === true) post.scheduled_at = params[4];
           return 1;
         }
@@ -307,7 +311,7 @@ export function approvalWorld(opts: WorldOptions = {}) {
           return 1;
         }
         if (sql.startsWith(`INSERT INTO ${T("review_outcomes")}`)) {
-          const row = { id: params[0], post_id: params[2], stage: params[3], outcome: params[4], round: params[5], content_hash: params[6], post_type: params[7], format: params[8], source: params[9], platforms: params[10], via: params[13], actor_user_id: params[14], actor_agent_id: params[15], actor_name: params[16], note: params[17], content_version: params[18] ?? null, created_at: new Date(Date.now() + outcomes.length).toISOString() };
+          const row = { id: params[0], post_id: params[2], stage: params[3], outcome: params[4], round: params[5], content_hash: params[6], post_type: params[7], format: params[8], source: params[9], platforms: params[10], via: params[13], actor_user_id: params[14], actor_agent_id: params[15], actor_name: params[16], note: params[17], content_version: params[18] ?? null, created_at: tick() };
           if (outcomes.some((o) => o.post_id === row.post_id && o.stage === row.stage && o.round === row.round)) return 0;
           outcomes.push(row);
           return 1;

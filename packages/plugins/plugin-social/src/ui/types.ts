@@ -55,6 +55,7 @@ export interface MediaRef {
   kind: "image" | "video";
   mime: string | null;
   altText: string | null;
+  durationS?: number | null;
 }
 
 export interface Destination {

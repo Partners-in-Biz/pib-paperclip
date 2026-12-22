@@ -56,8 +56,8 @@ describe("TikTok compose step rules", () => {
     expect(tiktokBlockers({ entry: { privacy: "SELF_ONLY" }, commercialSwitch: false, videoDurationS: 10, creator })).toEqual([]);
   });
   it("blocks commercial switch with nothing picked, and branded content with Only me", () => {
-    expect(tiktokBlockers({ entry: { privacy: "PUBLIC_TO_EVERYONE" }, commercialSwitch: true, videoDurationS: 10, creator })[0]).toMatch(/Pick Your brand/);
-    expect(tiktokBlockers({ entry: { privacy: "SELF_ONLY", brandContent: "true" }, commercialSwitch: true, videoDurationS: 10, creator })[0]).toMatch(/cannot be private/);
+    expect(tiktokBlockers({ entry: { privacy: "PUBLIC_TO_EVERYONE" }, commercialSwitch: true, videoDurationS: 10, creator })[0]).toBe("You need to indicate if your content promotes yourself, a third party, or both.");
+    expect(tiktokBlockers({ entry: { privacy: "SELF_ONLY", brandContent: "true" }, commercialSwitch: true, videoDurationS: 10, creator })[0]).toBe("Branded content visibility cannot be set to private.");
   });
   it("blocks a video over max_video_post_duration_sec", () => {
     const out = tiktokBlockers({ entry: { privacy: "SELF_ONLY" }, commercialSwitch: false, videoDurationS: 90, creator });

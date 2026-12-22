@@ -7,10 +7,11 @@ import type { PluginContext } from "@paperclipai/plugin-sdk";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { scopeKeyOf } from "../src/approval-policy.js";
 import { postFingerprint } from "../src/content-hash.js";
-import type { PostRow } from "../src/db.js";
+import { getPost, setPostOutcome, setPostStatus, type PostRow } from "../src/db.js";
 import { NAMESPACE } from "../src/namespace.js";
 import { reviewGateRefusal } from "../src/review-gate.js";
 import { outcomesForPost, recordOutcome } from "../src/review-outcomes.js";
+import { consentInLedger, consentNote } from "../src/tiktok-consent.js";
 
 const MIGRATIONS = fileURLToPath(new URL("../migrations/", import.meta.url));
 const EMBEDDED = fileURLToPath(new URL("../../../db/node_modules/embedded-postgres/dist/index.js", import.meta.url));
@@ -80,5 +81,32 @@ describe.skipIf(!available)("review gate (postgres)", () => {
     const fp = await postFingerprint(ctx, now);
     await recordOutcome(ctx, { companyId: "co", post: now, platforms: ["linkedin"], stage: "owner", outcome: "changes", contentHash: fp.hash, contentVersion: fp.version, via: "delegate", actor: { agentId: "rhea" }, note: "Hook is off." });
     expect(await reviewGateRefusal(ctx, "co", now)).toMatchObject({ unreadable: false, message: expect.stringContaining("the delegated approver asked for changes") });
+  });
+
+  it("going back to draft is stamped by the database, and a TikTok consent from before it stops counting (PAR-22506)", async () => {
+    const consent = async () => {
+      const row = (await getPost(ctx, "co", "p"))!;
+      const { hash } = await postFingerprint(ctx, row);
+      return { row, hash, counts: consentInLedger(await outcomesForPost(ctx, "co", "p"), row, hash) };
+    };
+    const click = async () => {
+      const { row, hash } = await consent();
+      await recordOutcome(ctx, { companyId: "co", post: row, platforms: ["tiktok"], stage: "owner", outcome: "approved", contentHash: hash, via: "ui", actor: { userId: "u" }, note: consentNote(row) });
+    };
+    const wait = () => client.query("SELECT pg_sleep(0.01)");
+    await click();
+    expect(await consent()).toMatchObject({ row: { drafted_at: null }, counts: true });
+    await setPostStatus(ctx, "co", "p", ["approved"], "draft");
+    expect(await consent()).toMatchObject({ row: { status: "draft", drafted_at: expect.any(Date) }, counts: false });
+    await setPostStatus(ctx, "co", "p", ["draft"], "review");
+    expect((await consent()).counts).toBe(false);
+    await wait();
+    await click();
+    expect((await consent()).counts).toBe(true);
+    await setPostStatus(ctx, "co", "p", ["review"], "approved");
+    expect((await consent()).counts).toBe(true);
+    await wait();
+    await setPostOutcome(ctx, "p", { status: "draft", error: null, publishedAt: false });
+    expect((await consent()).counts).toBe(false);
   });
 });

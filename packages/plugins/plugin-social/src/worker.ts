@@ -476,7 +476,7 @@ const ACTIONS: Record<string, ActionHandler> = {
   "social.change-notes": (ctx, v, p) => changeNotesRecord(ctx, v, p),
   "social.approve": (ctx, v, p) => {
     requireUser(v, "approve a post");
-    return transitionPost(ctx, v, requiredString(p, "postId"), "approved");
+    return transitionPost(ctx, v, requiredString(p, "postId"), "approved", optionalString(p, "tiktokConsent"));
   },
   // Who approves posts (people only: a policy delegates authority), the client's link, the client's approval recorded by hand.
   "social.approval-policy": (ctx, v, p) => getApprovalPolicyRecord(ctx, v, p),

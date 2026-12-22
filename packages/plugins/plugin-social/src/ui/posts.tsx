@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { Button, ChartLegend, EmptyState, Field, FileText, Input, Pill, Sheet, Toolbar, fluidColumns, tokens, tone } from "@partnersinbiz/pib-plugin-ui";
-import { editableViaDraft, PLATFORM_LABELS, isSocialPlatform, xReplyIntentUrl } from "../platforms.js";
+import { editableViaDraft, PLATFORM_LABELS, isSocialPlatform, xReplyIntentUrl, type PlatformOverride } from "../platforms.js";
 import { ApprovalPolicyCard, PostApproval } from "./approvals.js";
 import { Thumb } from "./composer.js";
 import { MediaViewer } from "./media-viewer.js";
@@ -10,7 +10,10 @@ import { isNotScheduled, lacksDestination } from "../readiness.js";
 import { hasProblem, calendarState, DEST_TONE, POST_TONE, toneOf } from "./series.js";
 import { AccountPicker, AskForChanges, Switch, useStoredChoice } from "./post-tools.js";
 import { PostPreview, previewAccounts } from "./preview.js";
+import { tiktokConsentText } from "../oauth/providers/tiktok-post.js";
 import { PostTarget } from "./target.js";
+import { gateTitle, tiktokChoices, tiktokGate } from "./tiktok-model.js";
+import { TikTokApproval, useTikTokCreators } from "./tiktok-parts.js";
 import type { Account, ApprovalOutcome, ApprovalStatus, Post, RunAction, Snapshot } from "./types.js";
 
 const FILTERS = [
@@ -132,6 +135,15 @@ export function PostsTab({ posts, snapshot, run, onOpen, onNew }: { posts: Post[
   );
 }
 
+/** A platform's overrides in one line; TikTok's choices in the words of its own step, not the stored values. */
+function overrideText(platform: string, entry: PlatformOverride): string {
+  const { text, title, ...rest } = entry;
+  const plain = (fields: Record<string, unknown>) => Object.entries(fields).filter(([, v]) => v !== undefined && v !== "").map(([k, v]) => `${k} = ${String(v).slice(0, 80)}`);
+  if (platform !== "tiktok") return plain({ ...entry }).join(" · ");
+  const choices = tiktokChoices(entry);
+  return [...plain({ text, title }), ...(Object.values(rest).some(Boolean) ? [`Who can view: ${choices.view}`, `Users can: ${choices.allowed}`, `Commercial label: ${choices.label}`] : [])].join(" · ");
+}
+
 export function PostDetail({ post, snapshot, run, onClose, onEdit }: { post: Post; snapshot: Snapshot; run: RunAction; onClose: () => void; onEdit: (post: Post) => void }) {
   const [problems, setProblems] = useState<string[] | null>(null);
   const [warnings, setWarnings] = useState<string[]>([]);
@@ -147,7 +159,7 @@ export function PostDetail({ post, snapshot, run, onClose, onEdit }: { post: Pos
   const isUser = Boolean(snapshot.viewer.userId);
   const proposed = (post.status === "draft" || post.status === "review") && post.scheduledAt ? post.scheduledAt : null;
   const approve = () =>
-    run("social.approve", { postId: post.id })
+    run("social.approve", { postId: post.id, ...(tiktokAccounts.length ? { tiktokConsent: tiktokConsentText(post.overrides.tiktok) } : {}) })
       .then((res) => {
         const result = res as { approval?: ApprovalOutcome; signoff?: { completed: boolean; message: string } } | null;
         // Other sign-offs are still needed (the client, the Reviewer): say so instead of "Approved".
@@ -162,6 +174,13 @@ export function PostDetail({ post, snapshot, run, onClose, onEdit }: { post: Pos
       ? approvalStatus.policy.requireReviewer && approvalStatus.signoffs.reviewer !== "approved"
       : Boolean(snapshot.approvalPolicy?.requireReviewer)
   );
+  const canApprove = isUser && (snapshot.space === "me" ? post.status === "draft" || post.status === "review" : post.status === "review" && teamApproves);
+  // TikTok's guidelines: the click that posts is given beside who posts, the choices and the consent line. Not for a manual account.
+  const tiktokAccounts = canApprove
+    ? post.destinations.filter((d) => d.platform === "tiktok" && !d.manual && d.status !== "published").map((d) => ({ id: d.accountId, name: d.accountName }))
+    : [];
+  const tiktok = useTikTokCreators(tiktokAccounts, run);
+  const tiktokBlockers = tiktokGate(tiktok.states, { entry: post.overrides.tiktok, commercialSwitch: false, videoDurationS: post.media.find((m) => m.kind === "video")?.durationS });
   const reviewerAskedChanges = approvalStatus?.signoffs.reviewer === "changes";
 
   useEffect(() => {
@@ -255,7 +274,7 @@ export function PostDetail({ post, snapshot, run, onClose, onEdit }: { post: Pos
           <strong style={{ fontSize: 12 }}>Overrides</strong>
           {Object.entries(post.overrides).map(([platform, o]) => (
             <Muted key={platform}>
-              {isSocialPlatform(platform) ? PLATFORM_LABELS[platform] : platform}: {Object.entries(o ?? {}).map(([k, v]) => `${k} = ${String(v).slice(0, 80)}`).join(" · ")}
+              {isSocialPlatform(platform) ? PLATFORM_LABELS[platform] : platform}: {overrideText(platform, o ?? {})}
             </Muted>
           ))}
         </Card>
@@ -308,6 +327,7 @@ export function PostDetail({ post, snapshot, run, onClose, onEdit }: { post: Pos
             : "Waiting for the Reviewer to pass this version before it can be approved."}
         </Muted>
       ) : null}
+      {tiktokAccounts.length ? <TikTokApproval entry={post.overrides.tiktok} states={tiktok.states} blockers={tiktokBlockers} onRetry={tiktok.retry} /> : null}
       <Row>
         {xReply ? <Button type="button" style={{ height: 28, fontSize: 12 }} onClick={() => window.open(xReply, "_blank", "noopener")}>Open reply on X</Button> : null}
         {xReply && post.status !== "draft" && post.status !== "review" ? (
@@ -319,13 +339,13 @@ export function PostDetail({ post, snapshot, run, onClose, onEdit }: { post: Pos
         ) : null}
         {post.status === "draft" || post.status === "review" || (editableViaDraft(post.status) && snapshot.canPost !== false) ? <SmallButton onClick={() => onEdit(post)}>Edit</SmallButton> : null}
         {post.status === "draft" && snapshot.space !== "me" ? <SmallButton onClick={() => act("social.review", "Sent for review")}>Send for review</SmallButton> : null}
-        {post.status === "draft" && snapshot.space === "me" ? <Button type="button" style={{ height: 28, fontSize: 12 }} disabled={post.destinations.length === 0} onClick={() => void approve()}>Approve</Button> : null}
+        {post.status === "draft" && snapshot.space === "me" ? <Button type="button" style={{ height: 28, fontSize: 12 }} disabled={post.destinations.length === 0 || tiktokBlockers.length > 0} title={gateTitle(tiktokBlockers)} onClick={() => void approve()}>Approve</Button> : null}
         {post.status === "review" && isUser && teamApproves ? (
           <Button
             type="button"
             style={{ height: 28, fontSize: 12 }}
-            disabled={needsReviewerFirst}
-            title={needsReviewerFirst ? (reviewerAskedChanges ? "The Reviewer asked for changes to this version" : "Waiting for the Reviewer to pass this version first") : undefined}
+            disabled={needsReviewerFirst || tiktokBlockers.length > 0}
+            title={needsReviewerFirst ? (reviewerAskedChanges ? "The Reviewer asked for changes to this version" : "Waiting for the Reviewer to pass this version first") : gateTitle(tiktokBlockers)}
             onClick={() => void approve()}
           >
             {proposed ? "Approve & schedule" : "Approve"}

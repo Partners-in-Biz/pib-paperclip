@@ -14,7 +14,7 @@ describe("migrations", () => {
 
   it("every statement passes the host migration guard", () => {
     const files = readdirSync(MIGRATIONS).filter((f) => f.endsWith(".sql")).sort();
-    expect(files.slice(-5)).toEqual(["021_social.sql", "022_social.sql", "023_reddit_opportunities.sql", "024_review_content_version.sql", "025_crm_services.sql"]);
+    expect(files.slice(-5)).toEqual(["022_social.sql", "023_reddit_opportunities.sql", "024_review_content_version.sql", "025_crm_services.sql", "026_post_drafted_at.sql"]);
     for (const file of files) {
       for (const statement of splitStatements(readFileSync(new URL(file, MIGRATIONS), "utf8"))) {
         expect(() => assertMigrationStatement(statement), `${file}: ${statement.slice(0, 70)}`).not.toThrow();
@@ -27,6 +27,15 @@ describe("migrations", () => {
     const flat = (text: string) => text.replace(/--.*$/gm, "").replace(/\s+/g, " ").trim();
     expect(flat(sql)).toContain(flat(outboxMigration(NAMESPACE)));
     expect(sql).toContain(`ALTER TABLE ${NAMESPACE}.posts ADD COLUMN IF NOT EXISTS schedule_issue_id text`);
+  });
+
+  it("SQL that puts posts back to draft stamps drafted_at, so an old TikTok consent stops counting (PAR-22506)", () => {
+    const src = new URL("../src/", import.meta.url);
+    const writes = readdirSync(src, { recursive: true, encoding: "utf8" })
+      .filter((f) => /\.tsx?$/.test(f))
+      .flatMap((f) => readFileSync(new URL(f, src), "utf8").match(/SET status = 'draft'[^`]*/g) ?? []);
+    expect(writes.length).toBeGreaterThan(0);
+    for (const sql of writes) expect(sql).toContain("drafted_at = now()");
   });
 
   it("adds the columns the code reads", () => {
