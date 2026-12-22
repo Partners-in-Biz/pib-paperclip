@@ -72,6 +72,6 @@ export async function clearCampaignSet(rt: AdsRuntime, input: { proposalId: stri
   const by = `user:${input.userId}`;
   if (!(await clearSetProposal(rt.ctx, rt.companyId, p.id, { by, at: rt.now().toISOString(), note: input.note?.slice(0, 400) ?? null }))) throw new AdsError("This change moved on while you were looking at it. Open it again.");
   await audit(rt.ctx, rt.companyId, { actor: by, action: "proposal.set_cleared", scopeKey: p.scope_key, subject: p.id, detail: { note: input.note?.slice(0, 200) ?? null, campaignId: setExecutionOf(p)?.created.campaignId ?? null } });
-  await note(rt.ctx, rt.companyId, p.approval_issue_id, "**Cleared.** The owner or an admin checked this campaign and cleared it. It is still paused; switching it on is a separate approved change.");
+  await note(rt.ctx, rt.companyId, p.approval_issue_id, "**Cleared.** The owner or an admin checked this campaign and cleared it. Clearing changed nothing in Meta; switching it on is a separate approved change.");
   return (await getProposal(rt.ctx, rt.companyId, p.id))!;
 }

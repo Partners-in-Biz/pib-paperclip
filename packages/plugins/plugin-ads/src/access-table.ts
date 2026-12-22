@@ -33,6 +33,8 @@ export const ACCESS_TABLE: AccessTable = Object.freeze({
   "ads.mark-done": own("edit"),
   "ads.approve": own("approve"),
   "ads.execute": own("approve"),
+  "ads.briefs": own("view"),
+  "ads.brief": own("view"),
   "ads.add-brief-source": own("edit"),
   "ads.remove-learning": own("edit"),
   "ads.discover-accounts": settings("view"),

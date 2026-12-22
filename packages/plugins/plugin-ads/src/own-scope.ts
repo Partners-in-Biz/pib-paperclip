@@ -33,6 +33,8 @@ export const OWN_SCOPE_RULES: Readonly<Record<string, Rule>> = Object.freeze({
   "ads.execute": "proposal",
   "ads.ack-alert": "alert",
   "ads.sync": "account",
+  "ads.briefs": "client-or-first",
+  "ads.brief": "brief",
   "ads.add-brief-source": "brief",
   "ads.remove-learning": "learning",
   "tool:list-ad-accounts": "client",

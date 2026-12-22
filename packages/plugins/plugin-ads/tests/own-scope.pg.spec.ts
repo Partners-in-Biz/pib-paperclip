@@ -121,6 +121,24 @@ describe.skipIf(!available)("a person limited to his own companies (enforce)", (
     }
   });
 
+  it("the Briefs tab refuses another company's brief, a guessed id, another company and own", async () => {
+    // Made with the switch off: the agent's own run has no person, so under enforce it could not.
+    limit(w, "off");
+    const brief = async (client: string) => {
+      const out = await w.harness.executeTool<{ data?: { briefId?: string }; error?: string }>("create-ad-brief", { client, title: "Spring", goal: "20 leads" }, { companyId: COMPANY, agentId: ADS_AGENT, runId: RUN, projectId: "proj-1" } as never);
+      if (!out.data?.briefId) throw new Error(`no brief: ${out.error}`);
+      return out.data.briefId;
+    };
+    const mine = await brief("company:acme");
+    const theirs = await brief("company:other");
+    limit(w);
+
+    expect(await act(w, "ads.brief", { briefId: mine })).toMatchObject({ briefId: mine });
+    for (const briefId of [theirs, "guessed-id"]) expect(refusedWith(await act(w, "ads.brief", { briefId })), briefId).toBe(NOT_AMONG_YOUR_COMPANIES);
+    expect(await act(w, "ads.briefs", { client: "company:acme" })).toMatchObject({ scopeKey: "company:acme", briefs: [{ briefId: mine }] });
+    for (const client of ["company:other", "own"]) expect(refusedWith(await act(w, "ads.briefs", { client })), client).toBe(NOT_AMONG_YOUR_COMPANIES);
+  });
+
   it("a record by id must sit in one of his scopes; a guessed id gets the same answer as another company's", async () => {
     expect((await tool(w, "get-ad-proposal", { proposalId: acmeProposal })).error).toBeUndefined();
     for (const proposalId of [otherProposal, "guessed-id"]) {

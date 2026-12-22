@@ -120,3 +120,34 @@ export async function capSubmitStep(
   await run("ads.set-campaign-cap", { accountId: campaign.accountId, campaignExternalId: campaign.campaignExternalId, capMinor: minor }, "Cap set");
   return "done";
 }
+
+/** Meta's public Ad Library, searched for a name. A person looks there; nothing is read from it by the plugin. */
+export function adLibraryUrl(search: string, country: string | undefined): string {
+  const q = new URLSearchParams({ active_status: "active", ad_type: "all", country: country ?? "ALL", q: search.trim(), search_type: "keyword_unordered" });
+  return `https://www.facebook.com/ads/library/?${q.toString()}`;
+}
+
+/** Every key the worker's `missingOf` can return, in words. */
+const MISSING_WORDS: Record<string, string> = {
+  accountId: "ad account",
+  totalBudgetMinor: "total budget",
+  startDate: "start date",
+  endDate: "end date",
+  pageId: "Facebook Page",
+  pixelId: "pixel",
+  event: "what counts as a result",
+  landingUrl: "landing page",
+  countries: "countries",
+  ageMin: "youngest age",
+  ageMax: "oldest age",
+  specialAdCategories: "special ad categories",
+  "a checked source": "a checked source",
+  draftAds: "draft ads",
+};
+export const missingWords = (key: string): string => MISSING_WORDS[key] ?? codeWords(key);
+
+/** `SUBMIT_APPLICATION` as `Submit application`: the pixel events and button types of Meta. */
+export function codeWords(code: string): string {
+  const text = code.replace(/_/g, " ").toLowerCase();
+  return text.charAt(0).toUpperCase() + text.slice(1);
+}

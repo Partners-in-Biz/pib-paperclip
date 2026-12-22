@@ -6,6 +6,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vites
 import { getBrief } from "../src/briefs-db.js";
 import { createBrief } from "../src/briefs.js";
 import { compareSet } from "../src/campaign-set-run.js";
+import { briefPage } from "../src/briefs-view.js";
 import { clearCampaignSet, setExecutionOf } from "../src/campaign-set-state.js";
 import { getCampaignCap, getProposal, table } from "../src/db.js";
 import { AdsError } from "../src/domain.js";
@@ -367,6 +368,17 @@ describe.skipIf(!available)("running a whole campaign", () => {
     expect(await state(p.id)).toMatchObject({ cleared: { by: `user:${ADMIN}` }, created: { campaignId: made[0] } });
     expect((await row(p.id)).status).toBe("failed");
     expect(await code(askResume(made[0]!))).toBe("ok");
+  });
+
+  it("the Briefs view shows a failed set with what was made, and offers the clear button to the owner or an admin only", async () => {
+    const p = await approvedSet();
+    at(3, { before: async () => { throw new ProviderError("Meta said no", { status: 400 }); } });
+    await run(p);
+    const seen = await briefPage(w.rt(), p.briefId, OWNER);
+    expect(seen.canClear).toBe(true);
+    expect(seen.failedSets).toMatchObject([{ proposalId: p.id, created: { campaignId: made[0] }, cleared: null }]);
+    expect(seen.failedSets[0]!.errors.join(" ")).toContain("Meta said no");
+    for (const userId of [MEMBER, null]) expect((await briefPage(w.rt(), p.briefId, userId)).canClear).toBe(false);
   });
 
   it("a set that is still running or went well cannot be cleared", async () => {

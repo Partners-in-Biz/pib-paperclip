@@ -74,6 +74,7 @@ import { diagnoseGoogleCampaign } from "./providers/google.js";
 import { runtimeFor, providerEnv, type AdsRuntime } from "./runtime.js";
 import { adsSetupStatus } from "./setup-status.js";
 import { sweepCaps } from "./sweeper.js";
+import { briefPage, briefsPage } from "./briefs-view.js";
 import { clearCampaignSet } from "./campaign-set-state.js";
 import { campaignCapsRecord, setCampaignCap } from "./campaign-caps.js";
 import { syncCompany } from "./sync.js";
@@ -384,6 +385,8 @@ const ACTIONS: Record<string, ActionHandler> = {
     await acknowledgeAlert(rt, { userId: requireUser(v, "acknowledges an alert") }, requiredString(p, "alertId"), optionalString(p, "note", 400) ?? "Seen.");
     return { ok: true };
   },
+  "ads.briefs": (_ctx, rt, _v, p) => briefsPage(rt, p),
+  "ads.brief": (_ctx, rt, v, p) => briefPage(rt, requiredString(p, "briefId", 100), v.userId),
   "ads.add-brief-source": (_ctx, rt, v, p) => addBriefSource(rt, { userId: requireUser(v, "adds this source") }, p),
   "ads.remove-learning": (_ctx, rt, v, p) => removeLearning(rt, { userId: requireUser(v, "removes a learning") }, requiredString(p, "learningId", 100)),
   // Hiring: a normal task spells out the agent; the plugin links it when it appears, or a person links one by hand.
