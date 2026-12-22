@@ -871,7 +871,7 @@ The host enforces capabilities in the SDK layer and refuses calls outside the gr
 - `projects.read`
 - `project.workspaces.read`
 - `issues.read`
-- `issues.read.run-bound-private` (opt-in: `issues.get` also returns the private issue a host-proven agent run is bound to, during that run's own tool call, when the run's agent may read it for the run's person; every other read stays public-only)
+- `issues.read.run-bound-private` (opt-in: `issues.get`, `issues.accessPeople` and, with `issue.attachments.read`, `issues.listAttachments` and `issues.getAttachmentContent` also answer for the private issue a host-proven agent run is bound to, during that run's own tool call, when the run's agent may read it for the run's person; every other read stays public-only)
 - `issue.comments.read`
 - `issue.documents.read`
 - `issue.relations.read`

@@ -689,3 +689,24 @@ describe("createHostClientHandlers issues.get call context", () => {
     expect(get).not.toHaveBeenCalled();
   });
 });
+
+describe("createHostClientHandlers attachment reads call context (PAR-22444)", () => {
+  it("passes the host-owned invocation scope to listAttachments and getAttachmentContent", async () => {
+    const listAttachments = vi.fn(async () => []);
+    const getAttachmentContent = vi.fn(async () => null);
+    const handlers = createHostClientHandlers({
+      pluginId: "paperclip.test",
+      capabilities: ["issue.attachments.read"],
+      services: { issues: { listAttachments, getAttachmentContent } } as unknown as HostServices,
+    });
+    const context = {
+      invocationScope: { companyId: "company-a", actingPersonId: "person-o", toolRun: { agentId: "agent-a", runId: "run-a" } },
+    };
+    const listParams = { issueId: "issue-p", companyId: "company-a" };
+    const contentParams = { attachmentId: "attachment-p", companyId: "company-a" };
+    await handlers["issues.listAttachments"](listParams, context);
+    await handlers["issues.getAttachmentContent"](contentParams, context);
+    expect(listAttachments).toHaveBeenCalledWith(listParams, context);
+    expect(getAttachmentContent).toHaveBeenCalledWith(contentParams, context);
+  });
+});
