@@ -312,7 +312,7 @@ function enclosingFunctions(masked: string, at: number): Array<{ params: string;
     if (openParen < 0) continue;
     const params = masked.slice(openParen, closeParen + 1);
     const lead = masked.slice(Math.max(0, openParen - 120), openParen);
-    const named = /(?:function\s*\*?\s*(\w+)\s*(?:<[^>]*>)?|(\w+)\s*(?::[^=]*)?=\s*(?:async\s*)?|(?:async\s+)?(\w+)\s*(?:<[^>]*>)?)\s*$/.exec(lead);
+    const named = /(?:function\s*\*?\s*(\w+)\s*(?:<[^>]*>)?|(\w+)\s*(?::[^=;]*)?=\s*(?:async\s*)?|(?:async\s+)?(\w+)\s*(?:<[^>]*>)?)\s*$/.exec(lead);
     const keyword = named && (named[1] ?? named[2] ?? named[3]);
     const name = keyword && !/^(?:if|for|while|switch|catch|return|await|async|function)$/.test(keyword) ? keyword : null;
     if (/^(?:if|for|while|switch|catch)$/.test(named?.[3] ?? "")) continue;
