@@ -71,3 +71,38 @@ describe("CampaignDetail mounts Add people", () => {
     expect(onEnrollPerson).toHaveBeenCalledWith("uma");
   });
 });
+
+describe("an ICP campaign's two approvals (S5-07)", () => {
+  const shown = async (approvalKind: "tranche" | "launch", approvalStatus: string, launchError: string | null = null) => {
+    const onRequestApproval = vi.fn();
+    const onLaunch = vi.fn();
+    await render(
+      data("draft", { icpId: "icp1", audienceTags: [], approvalIssueId: "i1", approvalStatus, approvalKind, launchError }, { approval: { issueId: "i1", identifier: "PAR-1", status: approvalStatus, withPerson: true, withAgent: false } }),
+      actions({ onRequestApproval, onLaunch }),
+    );
+    expect(container.textContent).toContain("The approved leads added to the CRM");
+    expect(container.textContent).not.toContain("All contacts");
+    return { onRequestApproval, onLaunch };
+  };
+
+  it("approved leads offer the launch approval, never a launch", async () => {
+    const a = await shown("tranche", "done");
+    expect(button(/^Launch|Approve and launch/)).toBeUndefined();
+    await act(async () => { button(/^Request launch approval$/)!.click(); });
+    expect(a.onRequestApproval).toHaveBeenCalledOnce();
+    expect(container.textContent).toContain("the leads, approved");
+  });
+
+  it("waiting for the leads: Approve the leads, and nothing about launching", async () => {
+    await shown("tranche", "in_review");
+    expect(button(/^Approve the leads$/)).toBeDefined();
+    expect(button(/launch/i)).toBeUndefined();
+  });
+
+  it.each([["in_review", null], ["done", "The leads added to the CRM changed since the launch approval."]])("a launch approval that is %s can be asked for again", async (status, error) => {
+    const a = await shown("launch", status!, error);
+    await act(async () => { button(/^Ask for a new launch approval$/)!.click(); });
+    expect(a.onRequestApproval).toHaveBeenCalledOnce();
+    expect(a.onLaunch).not.toHaveBeenCalled();
+  });
+});
