@@ -67,6 +67,25 @@ describe("scoreCreative", () => {
     expect(scoreCreative({ ...good, text: "Why do invoices arrive late?\nBook a call with us and follow us." }).parts.cta).toBe(5);
   });
 
+  it("counts \"get your/a/the\" only where it opens a line or sentence (PAR-22736)", () => {
+    const caption = [
+      "98% retention. That is the number we are proudest of on Athleet.",
+      "",
+      "Athleet is the platform we built for sports clubs. It now manages 500+ athletes across South Africa, and people stay.",
+      "",
+      "Book a 20-minute call and you get a written plan with scope and timeline within three working days: https://partnersinbiz.online/book-a-call?utm_source=linkedin&utm_medium=social&utm_campaign=jan-2027&utm_content=athleet-carousel",
+      "",
+      "#SportsTech #WebApp #SouthAfrica #SoftwareDevelopment #PartnersInBiz",
+    ].join("\n");
+    const r = scoreCreative({ ...good, text: caption });
+    expect(r.parts.cta).toBe(15);
+    expect(r.notes.join(" ")).not.toContain("asks");
+
+    const cta = (line: string) => scoreCreative({ ...good, text: line }).parts.cta;
+    for (const ask of ["Get your free guide", "Ready? Get a quote", "👉 Get the checklist"]) expect(cta(ask), ask).toBe(15);
+    for (const description of ["you get a written plan", "Clubs get the dashboard"]) expect(cta(description), description).toBe(0);
+  });
+
   it("checks alt text, the platform limit and an https landing page", () => {
     expect(scoreCreative({ ...good, media: [{ altText: " " }] }).parts.format).toBe(10);
     expect(scoreCreative({ ...good, platform: "x" , text: `${good.text} ${"a".repeat(300)}` }).parts.format).toBe(10);
