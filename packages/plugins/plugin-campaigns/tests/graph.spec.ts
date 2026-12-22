@@ -315,7 +315,7 @@ describe("replies", () => {
     const issue = (await harness.ctx.issues.get(issueId, CO))!;
     const missing = async () => {
       const result = await checkReply(harness.ctx, { id: issueId, companyId: CO, identifier: null, title: issue.title, originId: issue.originId ?? null, assigneeAgentId: "agent-camp", createdAt: new Date().toISOString() });
-      return result.done ? "" : result.missing.join(" ");
+      return result.missing?.join(" ") ?? "";
     };
     expect(await missing()).toContain("`stop-enrollment` / `suppress-address`");
     const row = store.campaign_enrollments!.find((e) => e.id === "e-ada")!;
