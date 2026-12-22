@@ -1,5 +1,9 @@
 # Campaigns changelog
 
+## 0.60.1
+
+- In a campaign built from an ICP, a reply smart sorting cannot act on (not set up, not reachable, not confident, or something else) now stops that enrollment, by email, SMS or WhatsApp. The review issue still opens and says so. Campaigns without an ICP do not change (PAR-22861). No migration. Rollback: deploy 0.60.0.
+
 ## 0.60.0
 
 - The cold lane can open (S5-14, PAR-22271). The Mailbox announces it (`mail.cold-lane.state`), and an ICP campaign launches only when that state is less than 24 hours old, open and with a transport, and `emailBasisGate` is `enforce`. A state or a gate that is missing, stale, malformed or unreadable refuses (`no_cold_lane`, `cold_gate_not_enforce`).

@@ -222,14 +222,22 @@ describe("A/B arms", () => {
 
 describe("campaign reply plans", () => {
   it("maps every reply kind", () => {
-    expect(campaignReplyPlan("interested", true)).toMatchObject({ event: "reply", stop: "this", issue: "follow-up" });
-    expect(campaignReplyPlan("question", true)).toMatchObject({ event: "reply", stop: "this", issue: "follow-up" });
-    expect(campaignReplyPlan("not_now", true)).toMatchObject({ event: "reply", stop: "this", issue: null });
-    expect(campaignReplyPlan("unsubscribe", true)).toMatchObject({ event: "unsubscribe", stop: "contact", suppress: "unsubscribe" });
-    expect(campaignReplyPlan("bounce", true)).toMatchObject({ event: "bounce", stop: "contact", suppress: "bounce" });
-    expect(campaignReplyPlan("out_of_office", true)).toMatchObject({ event: null, stop: "none", pushDays: 5 });
-    expect(campaignReplyPlan("other", true)).toMatchObject({ event: "reply", stop: "none", issue: "review" });
-    for (const kind of REPLY_KINDS) expect(campaignReplyPlan(kind, false)).toMatchObject({ event: "reply", stop: "none", suppress: null, issue: "review" });
+    expect(campaignReplyPlan("interested", true, false)).toMatchObject({ event: "reply", stop: "this", issue: "follow-up" });
+    expect(campaignReplyPlan("question", true, false)).toMatchObject({ event: "reply", stop: "this", issue: "follow-up" });
+    expect(campaignReplyPlan("not_now", true, false)).toMatchObject({ event: "reply", stop: "this", issue: null });
+    expect(campaignReplyPlan("unsubscribe", true, false)).toMatchObject({ event: "unsubscribe", stop: "contact", suppress: "unsubscribe" });
+    expect(campaignReplyPlan("bounce", true, false)).toMatchObject({ event: "bounce", stop: "contact", suppress: "bounce" });
+    expect(campaignReplyPlan("out_of_office", true, false)).toMatchObject({ event: null, stop: "none", pushDays: 5 });
+    expect(campaignReplyPlan("other", true, false)).toMatchObject({ event: "reply", stop: "none", issue: "review" });
+    for (const kind of REPLY_KINDS) expect(campaignReplyPlan(kind, false, false)).toMatchObject({ event: "reply", stop: "none", suppress: null, issue: "review" });
+  });
+
+  it("stops a cold enrollment on every unclear reply and changes nothing else", () => {
+    const stopped = { event: "reply", stop: "this", suppress: null, pushDays: null, issue: "review" };
+    for (const kind of [...REPLY_KINDS, null]) expect(campaignReplyPlan(kind, false, true)).toMatchObject(stopped);
+    expect(campaignReplyPlan(null, true, true)).toMatchObject(stopped);
+    expect(campaignReplyPlan("other", true, true)).toMatchObject(stopped);
+    for (const kind of REPLY_KINDS.filter((k) => k !== "other")) expect(campaignReplyPlan(kind, true, true)).toEqual(campaignReplyPlan(kind, true, false));
   });
 });
 
@@ -444,6 +452,41 @@ describe("campaign replies", () => {
     const [issue] = await harness.ctx.issues.list({ companyId: CO });
     expect(issue!.title).toBe("Check reply from Ada Lovelace: Re: Hi Ada");
     expect(issue!.description).toMatch(/Smart sorting is not set up/);
+  });
+
+  const unclear: Array<[string, { jev?: boolean; stub: () => unknown }]> = [
+    ["smart sorting not set up", { jev: false, stub: () => stubJev() }],
+    ["smart sorting not reachable", { stub: () => vi.stubGlobal("fetch", vi.fn(async () => { throw new Error("down"); })) }],
+    ["smart sorting not confident", { stub: () => stubJev({ choice: "interested", confidence: 0.2 }) }],
+    ["a kind it does not know", { stub: () => stubJev({ choice: "sarcasm" as ReplyKind, confidence: 0.99 }) }],
+    ["something else", { stub: () => stubJev({ choice: "other", confidence: 0.99 }) }],
+  ];
+
+  async function unclearReply(cold: boolean, { jev, stub }: (typeof unclear)[number][1]) {
+    stub();
+    const seeded = replyStore();
+    if (cold) seeded.campaigns!.find((row) => row.id === "camp-mail")!.icp_id = "icp-1";
+    const { harness, store } = await boot({ store: seeded, jev });
+    await receive(harness, mail());
+    const issues = await harness.ctx.issues.list({ companyId: CO });
+    expect(issues).toHaveLength(1);
+    expect(issues[0]!.title).toBe("Check reply from Ada Lovelace: Re: Hi Ada");
+    return { status: store.campaign_enrollments!.find((row) => row.id === "e-ada")!.status, description: issues[0]!.description! };
+  }
+
+  it.each(unclear)("a cold campaign stops the enrollment: %s", async (_name, setup) => {
+    const { status, description } = await unclearReply(true, setup);
+    expect(status).toBe("stopped");
+    expect(description).toContain("already stopped for this contact");
+    expect(description).not.toContain("leave it running");
+    expect(description).not.toContain("stop-enrollment");
+  });
+
+  it.each(unclear)("a campaign without an ICP keeps running: %s", async (_name, setup) => {
+    const { status, description } = await unclearReply(false, setup);
+    expect(status).toBe("running");
+    expect(description).toContain("leave it running");
+    expect(description).not.toContain("already stopped");
   });
 
   it("handles a repeated delivery once", async () => {
