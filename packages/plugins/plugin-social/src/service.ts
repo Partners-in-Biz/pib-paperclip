@@ -116,6 +116,7 @@ import {
   createInboxItem,
   createRssFeed,
   createTemplate,
+  liveCopies,
   needsRefreshBeforePublish,
   normalizeSubreddit,
   SocialError,
@@ -139,7 +140,6 @@ import {
 } from "./platforms.js";
 import { spaceOf } from "./space.js";
 import { ownsRow, ownsScope, type OwnClients } from "./own-clients.js";
-import { closeManualPostIssue } from "./issues.js";
 import { buildPublishRequest, retryPost } from "./publish.js";
 import { requestCreative } from "./creative.js";
 import { closePostReview, issueOpen, reviewIssueOf, routePostReview } from "./review.js";
@@ -346,7 +346,7 @@ export function requireUser(viewer: Viewer, what: string): string {
  * composer. Present while the destination is not published and its account still exists.
  */
 function handPostOut(d: DestinationRow, account: AccountRow | undefined, post: PostRow | undefined) {
-  if (!post || !account || d.status === "published" || d.status === "publishing" || !isSocialPlatform(account.platform)) return null;
+  if (!post || !account || d.status === "published" || d.status === "publishing" || d.status === "skipped" || !isSocialPlatform(account.platform)) return null;
   // Only where a person can act on it: a manual account, or a destination whose automatic publish failed.
   if (!isManual(account) && d.status !== "failed") return null;
   const request = buildPublishRequest(post, account.platform);
@@ -389,6 +389,8 @@ function destinationOut(d: DestinationRow, account: AccountRow | undefined, post
     lastError: d.last_error,
     publishedAt: iso(d.published_at),
     issueId: d.issue_id,
+    /** Who decided not to post this copy, when and why. */
+    skipped: d.status === "skipped" ? { at: iso(d.skipped_at), by: { kind: d.skipped_by_kind, id: d.skipped_by_id }, reason: d.skip_reason } : null,
     ...visibilityOf(d.status, d.result),
   };
 }
@@ -591,7 +593,7 @@ export async function updatePostRecord(ctx: PluginContext, viewer: Viewer, input
   for (const account of accounts) assertAccountScope(nextScope, account);
   if (moving) {
     // A post changes client only when nothing it already uses belongs to the old one.
-    const kept = (await destinationsForPost(ctx, post.id)).filter((d) => !accountIds || accountIds.includes(d.account_id) || d.status === "published");
+    const kept = (await destinationsForPost(ctx, post.id)).filter((d) => !accountIds || accountIds.includes(d.account_id) || d.status === "published" || d.status === "skipped");
     for (const account of await getAccountsByIds(ctx, viewer.companyId, kept.map((d) => d.account_id))) {
       if (!inScope(account, target.scope)) {
         throw new SocialError(`Remove ${account.display_name} (${scopeLabel(account)}) from this post before moving it to ${scopeLabel(target)}.`);
@@ -699,6 +701,12 @@ export async function attachDestination(ctx: PluginContext, viewer: Viewer, para
   if (post.status !== "draft" && post.status !== "review" && accounts.some((a) => a.platform === "tiktok" && !isManual(a))) {
     throw new SocialError(`A ${post.status.replace("_", " ")} post cannot take a connected TikTok account: move it back to draft, add the account and have a person approve it again.`);
   }
+  // The row of a skipped copy stays, so an attach would silently do nothing.
+  const skipped = (await destinationsForPost(ctx, post.id)).find((d) => d.status === "skipped" && accounts.some((a) => a.id === d.account_id));
+  if (skipped) {
+    const name = accounts.find((a) => a.id === skipped.account_id)!.display_name;
+    throw new SocialError(`The copy for ${name} was skipped on this post, so it cannot be attached again. Mark it as posted if it went out, or make a new post for that account.`);
+  }
   await attachAccounts(ctx, viewer, post, accounts);
   // The accounts are part of what a sign-off and a client link cover: the client saw the post going to other accounts.
   await supersedePendingLinks(ctx, viewer.companyId, post.id);
@@ -712,17 +720,16 @@ export async function detachDestination(ctx: PluginContext, viewer: Viewer, para
   }
   await assertDelegateNotEditing(ctx, viewer, post, [postDelegateScope(post)]);
   const accountId = requiredString(params, "accountId");
-  const before = await destinationsForPost(ctx, post.id);
-  const target = before.find((d) => d.account_id === accountId);
-  const removed = await deleteDestination(ctx, viewer.companyId, post.id, accountId);
-  if (!removed) throw new SocialError("Only pending or failed destinations can be removed");
-  // It waited to be posted by hand and was the last one on its task: the task has nothing left to ask.
-  if (target?.status === "awaiting_manual" && target.issue_id && !before.some((d) => d.id !== target.id && d.status === "awaiting_manual" && d.issue_id === target.issue_id)) {
-    await closeManualPostIssue(ctx, viewer.companyId, target.issue_id, "The account was removed from this post. Closing this issue.");
+  if (!(await deleteDestination(ctx, viewer.companyId, post.id, accountId))) {
+    const target = (await destinationsForPost(ctx, post.id)).find((d) => d.account_id === accountId);
+    if (target?.status === "awaiting_manual") {
+      throw new SocialError(`This copy waits to be posted by hand. Skip it with a reason instead (skip-destination, destinationId ${target.id}).`);
+    }
+    throw new SocialError("Only pending or failed destinations can be removed");
   }
   // Nothing left to publish to: the approval no longer covers what would go out. The time stays as the proposed time,
   // so the post stays on the calendar. A no-op for any other status.
-  if ((await destinationsForPost(ctx, post.id)).length === 0) {
+  if (liveCopies(await destinationsForPost(ctx, post.id)).length === 0) {
     await setPostStatus(ctx, viewer.companyId, post.id, ["scheduled", "approved"], "draft");
   }
   await supersedePendingLinks(ctx, viewer.companyId, post.id);
@@ -958,7 +965,9 @@ export async function markPostPostedRecord(ctx: PluginContext, viewer: Viewer, p
     if (changed === 0) throw new SocialError("No hand-marked destination on this post accepts this link");
     return getPostDetail(ctx, viewer, post.id);
   }
-  for (const d of destinations) {
+  const live = liveCopies(destinations);
+  if (destinations.length > 0 && live.length === 0) throw new SocialError("Every copy of this post was skipped. Mark the copy that was posted instead.");
+  for (const d of live) {
     if (d.status === "published") continue;
     await saveDestinationOutcome(ctx, d.id, {
       status: "published",
@@ -969,7 +978,7 @@ export async function markPostPostedRecord(ctx: PluginContext, viewer: Viewer, p
       result: { ok: true, manual: true, at: new Date().toISOString(), by: viewer.userId ?? null },
     });
   }
-  await setPostOutcome(ctx, post.id, { status: "published", error: null, publishedAt: true });
+  await setPostOutcome(ctx, post.id, { status: "published", error: null, publishedAt: true, unarchive: true });
   return getPostDetail(ctx, viewer, post.id);
 }
 
@@ -1690,6 +1699,7 @@ export async function postAnalyticsRecord(ctx: PluginContext, viewer: Viewer, pa
     const accounts = new Map<string, AccountRow | null>();
     for (const id of new Set(dests.map((d) => d.account_id))) accounts.set(id, await getAccount(ctx, viewer.companyId, id));
     const unmeasuredReason = (d: DestinationRow): string | null => {
+      if (d.status === "skipped") return "skipped, not posted";
       const account = accounts.get(d.account_id);
       if (!d.external_id) return "no external id (marked posted by hand without a link)";
       if (!account || account.status === "disabled" || !account.token_enc) return "account disabled or disconnected";

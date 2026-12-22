@@ -113,8 +113,11 @@ export const POST_STATUSES = [
 ] as const;
 export type PostStatus = (typeof POST_STATUSES)[number];
 
-/** `awaiting_manual`: the publish time came on a manual account; a person posts it by hand and marks it as posted. */
-export const DESTINATION_STATUSES = ["pending", "publishing", "retrying", "awaiting_manual", "published", "failed"] as const;
+/**
+ * `awaiting_manual`: the publish time came on a manual account; a person posts it by hand and marks it as posted.
+ * `skipped`: that copy will not be posted. The row keeps who, when and why, and the post settles without it.
+ */
+export const DESTINATION_STATUSES = ["pending", "publishing", "retrying", "awaiting_manual", "published", "failed", "skipped"] as const;
 export type DestinationStatus = (typeof DESTINATION_STATUSES)[number];
 
 /** Per-platform override fields. */

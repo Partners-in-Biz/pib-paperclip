@@ -20,6 +20,7 @@ import { localDayHour } from "./calendar-check.js";
 import { clientPrefix, formatClientParam, scopeOfRow } from "./clients.js";
 import { loadSocialConfig } from "./config.js";
 import { destinationsForPost, getAccountsByIds, getPost, hasDestinationSql, iso, isManual, table, type PostRow } from "./db.js";
+import { liveCopies } from "./domain.js";
 import { agentStatusActive, createIssueSafely, ORIGIN_KIND, projectIdForRow, scopeLine, socialAgent } from "./issues.js";
 import { socialPath } from "./oauth/flow.js";
 import { isSocialPlatform, PLATFORM_LABELS, PLATFORM_LIMITS } from "./platforms.js";
@@ -578,12 +579,12 @@ export const defaultReadinessDeps: ReadinessDeps = {
   async post(ctx, companyId, postId) {
     const row = await getPost(ctx, companyId, postId);
     if (!row) return null;
-    return { ...fromRow(row), noDestination: (await destinationsForPost(ctx, row.id)).length === 0 };
+    return { ...fromRow(row), noDestination: liveCopies(await destinationsForPost(ctx, row.id)).length === 0 };
   },
   async facts(ctx, companyId, postId) {
     const post = await getPost(ctx, companyId, postId);
     if (!post) return { destinationCount: 0, destinationProblems: [], mediaProblems: [], missingStages: [] };
-    const destinations = (await destinationsForPost(ctx, post.id)).filter((d) => d.status !== "published");
+    const destinations = liveCopies(await destinationsForPost(ctx, post.id)).filter((d) => d.status !== "published");
     const accounts = new Map((await getAccountsByIds(ctx, companyId, destinations.map((d) => d.account_id))).map((a) => [a.id, a]));
     const destinationProblems: string[] = [];
     const mediaProblems: string[] = [];

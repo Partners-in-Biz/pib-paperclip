@@ -25,7 +25,7 @@ import { getPolicy, getPolicyStrict, missingStages, policyOut, policySummary, st
 import { scopeOfRow } from "./clients.js";
 import { postFingerprint } from "./content-hash.js";
 import { destinationsForPost, getAccountsByIds, getPost, postMedia, setPostStatus, table, type PostRow } from "./db.js";
-import { SocialError } from "./domain.js";
+import { liveCopies, SocialError } from "./domain.js";
 import { requireCanActOnPost } from "./ownership.js";
 import { closePostReview, delegateForPost, handReviewIssue, handToDelegate, handToSocialAgent, handoffTargets, issueOpen, reviewIssueOf, routePostReview, type ReviewActor } from "./review.js";
 import { AUTO_APPROVE_STREAK, autoApprovalDecision, ownerStreak } from "./autonomy.js";
@@ -86,7 +86,7 @@ export interface ApprovalProgress {
 
 /** The platforms a post's destinations are on (the outcome keeps them for the per-type stats). */
 async function platformsOf(ctx: PluginContext, companyId: string, post: PostRow): Promise<string[]> {
-  const destinations = await destinationsForPost(ctx, post.id);
+  const destinations = liveCopies(await destinationsForPost(ctx, post.id));
   return (await getAccountsByIds(ctx, companyId, destinations.map((d) => d.account_id))).map((a) => a.platform);
 }
 
@@ -522,11 +522,11 @@ export async function reusedMedia(ctx: PluginContext, companyId: string, post: P
     params.push(post.owner_user_id);
     who += ` AND p.owner_user_id = $${params.length}`;
   }
-  const accounts = (await destinationsForPost(ctx, post.id)).map((d) => d.account_id);
+  const accounts = liveCopies(await destinationsForPost(ctx, post.id)).map((d) => d.account_id);
   if (accounts.length) {
     // The id list goes as JSON text: the host binds an array parameter element by element.
     params.push(JSON.stringify(accounts));
-    who += ` AND EXISTS (SELECT 1 FROM ${table(ctx, "destinations")} d WHERE d.post_id = p.id AND d.account_id IN (SELECT jsonb_array_elements_text($${params.length}::jsonb)))`;
+    who += ` AND EXISTS (SELECT 1 FROM ${table(ctx, "destinations")} d WHERE d.post_id = p.id AND d.status <> 'skipped' AND d.account_id IN (SELECT jsonb_array_elements_text($${params.length}::jsonb)))`;
   }
   const rows = await ctx.db.query<{ id: string; body: string; media: unknown; created_at: unknown; experiment_id: string | null }>(
     `SELECT p.id, p.body, p.media, p.created_at, p.experiment_id FROM ${table(ctx, "posts")} p
@@ -585,7 +585,7 @@ export async function recordReviewerVerdict(ctx: PluginContext, companyId: strin
   // For "pass", run the creative rubric and check media rule enforcement
   if (input.verdict === "pass") {
     const { scoreCreative } = await import("@partnersinbiz/pib-plugin-kit");
-    const destinations = await destinationsForPost(ctx, post.id);
+    const destinations = liveCopies(await destinationsForPost(ctx, post.id));
     const accounts = await getAccountsByIds(ctx, companyId, destinations.map((d) => d.account_id));
     const platforms = accounts.map((a) => a.platform).filter((p): p is "linkedin" | "instagram" | "facebook" | "x" | "email" | "web" => ["linkedin", "instagram", "facebook", "x", "email", "web"].includes(p));
 

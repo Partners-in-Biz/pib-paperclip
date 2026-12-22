@@ -8,7 +8,7 @@ import type { PluginContext } from "@paperclipai/plugin-sdk";
 import { routeWork, teamAgentId, wakeIssue, type TeamRoleKey, type WakeActor } from "@partnersinbiz/pib-plugin-kit";
 import { clientPrefix } from "./clients.js";
 import { destinationsForPost, getAccountsByIds, postMedia, table, type PostRow } from "./db.js";
-import { clip, SocialError } from "./domain.js";
+import { clip, liveCopies, SocialError } from "./domain.js";
 import { createIssueSafely, fallbackPerson, ORIGIN_KIND, projectIdForRow, scopeLine, SOCIAL_ORIGINS, socialAgent } from "./issues.js";
 import { issueOpen } from "./review.js";
 import { isSocialPlatform, PLATFORM_LABELS } from "./platforms.js";
@@ -160,7 +160,7 @@ export async function requestCreative(
     throw new SocialError("Another run is opening this creative request. Call request-creative again in a minute.");
   }
 
-  const destinations = await destinationsForPost(ctx, post.id);
+  const destinations = liveCopies(await destinationsForPost(ctx, post.id));
   const accounts = await getAccountsByIds(ctx, companyId, destinations.map((d) => d.account_id));
   const issue = await createIssueSafely(ctx, {
     companyId,

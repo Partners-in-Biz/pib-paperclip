@@ -11,7 +11,8 @@ import { resolveConnectRequests } from "./connect-requests.js";
 import {
   type DestinationRow,
   type PostRow,
-  deleteAwaitingDestination,
+  archiveSkippedPost,
+  clearPostArchived,
   destinationsForPost,
   findAccountByExternal,
   getAccountsByIds,
@@ -19,8 +20,9 @@ import {
   isManual,
   saveDestinationOutcome,
   setPostOutcome,
+  skipAwaitingDestination,
 } from "./db.js";
-import { rollupPostStatus, SocialError } from "./domain.js";
+import { liveCopies, rollupPostStatus, SocialError } from "./domain.js";
 import { closeManualPostIssue } from "./issues.js";
 import { startPlan } from "./plan-trigger.js";
 import { isSocialPlatform, manualExternalId, PLATFORM_LABELS } from "./platforms.js";
@@ -86,6 +88,7 @@ const MARKABLE_POST = new Set(["approved", "scheduled", "publishing", "partially
 /**
  * A person posted one destination by hand. `url` is the link to what they posted (optional: not every platform shows
  * one at once). The post rolls up like after a publish run, and the post-by-hand task closes when nothing waits.
+ * A skipped copy can be marked too: that corrects the skip, also on a published post or one the skip archived.
  */
 export async function markDestinationPostedRecord(ctx: PluginContext, viewer: Viewer, params: Record<string, unknown>) {
   const userId = requireUser(viewer, "mark a post as posted");
@@ -93,15 +96,17 @@ export async function markDestinationPostedRecord(ctx: PluginContext, viewer: Vi
   const destinationId = requiredString(params, "destinationId");
   const url = optionalString(params, "url") || null;
   if (url && !/^https:\/\//i.test(url)) throw new SocialError("The link must start with https://");
-  if (!MARKABLE_POST.has(post.status)) throw new SocialError(`A ${post.status} post cannot be marked as posted. Approve it first.`);
   const destinations = await destinationsForPost(ctx, post.id);
   const destination = destinations.find((d) => d.id === destinationId);
+  if (!MARKABLE_POST.has(post.status) && !(post.status === "published" && destination?.status === "skipped")) {
+    throw new SocialError(`A ${post.status} post cannot be marked as posted. Approve it first.`);
+  }
   if (!destination) throw new SocialError("That destination is not on this post");
   if (destination.status === "published") throw new SocialError("That destination is already published");
   if (destination.status === "publishing") throw new SocialError("That destination is being published right now. Try again in a minute.");
   const account = (await getAccountsByIds(ctx, viewer.companyId, [destination.account_id]))[0];
-  // An account with a publishing link publishes itself; only a failed attempt there is settled by hand.
-  if (account && !isManual(account) && destination.status !== "failed") {
+  // An account with a publishing link publishes itself; only a failed attempt or a skipped copy there is settled by hand.
+  if (account && !isManual(account) && destination.status !== "failed" && destination.status !== "skipped") {
     throw new SocialError(`${account.display_name} publishes on its own. Only a failed destination can be marked as posted by hand.`);
   }
   await saveDestinationOutcome(ctx, destination.id, {
@@ -112,42 +117,70 @@ export async function markDestinationPostedRecord(ctx: PluginContext, viewer: Vi
     lastError: null,
     result: { ok: true, manual: true, at: new Date().toISOString(), by: userId },
   });
-  return settleAfterHand(ctx, viewer, post, destination);
+  return settleAfterHand(ctx, viewer, post, destination, true);
+}
+
+/** A skip without a reason, from a person: the page has no reason field yet. Agents always give one. */
+export const NO_SKIP_REASON = "No reason given";
+const SKIP_REASON_MIN = 3;
+const SKIP_REASON_MAX = 500;
+
+function skipReason(viewer: Viewer, params: Record<string, unknown>): string {
+  const reason = optionalString(params, "reason")?.trim() ?? "";
+  if (!reason && !viewer.isAgent) return NO_SKIP_REASON;
+  if (reason.length < SKIP_REASON_MIN || reason.length > SKIP_REASON_MAX) {
+    throw new SocialError(`Say why this copy is skipped (reason, ${SKIP_REASON_MIN} to ${SKIP_REASON_MAX} characters)`);
+  }
+  return reason;
 }
 
 /**
- * A person decides not to post a destination that waits for them: the account is removed from the post. Nothing
- * failed, so nothing is recorded as a failure and a retry cannot bring it back. With no destination left the post
- * returns to `approved`, where a person can add another account or delete it.
+ * Skip one copy that waits to be posted by hand (a person or an agent). The row stays with who, when and why; nothing
+ * is posted and nothing counts as failed. Same access as detach-destination, with two differences: agents are always
+ * refused on a personal post, and a delegated approver may skip, because the post's content does not change.
  */
 export async function skipDestinationRecord(ctx: PluginContext, viewer: Viewer, params: Record<string, unknown>) {
-  const userId = requireUser(viewer, "skip a post");
   const post = await requirePost(ctx, viewer, requiredString(params, "postId"));
+  if (viewer.isAgent && post.scope === "personal") throw new SocialError("Agents cannot skip a copy of a personal post. Its owner decides that.");
+  const by = viewer.isAgent ? { kind: "agent" as const, id: viewer.agentId } : { kind: "person" as const, id: requireUser(viewer, "skip a copy") };
   const destinationId = requiredString(params, "destinationId");
+  const reason = skipReason(viewer, params);
   const destination = (await destinationsForPost(ctx, post.id)).find((d) => d.id === destinationId);
   if (!destination) throw new SocialError("That destination is not on this post");
   if (destination.status !== "awaiting_manual") throw new SocialError("Only a destination that waits to be posted by hand can be skipped");
-  if (!(await deleteAwaitingDestination(ctx, viewer.companyId, destination.id))) throw new SocialError("That destination no longer waits to be posted by hand");
-  ctx.logger.info("Hand-post skipped", { postId: post.id, accountId: destination.account_id, by: userId });
-  return settleAfterHand(ctx, viewer, post, destination);
+  if (!(await skipAwaitingDestination(ctx, { companyId: viewer.companyId, postId: post.id, destinationId, by, reason }))) {
+    throw new SocialError("That destination no longer waits to be posted by hand");
+  }
+  ctx.logger.info("Hand-post skipped", { companyId: viewer.companyId, postId: post.id, accountId: destination.account_id, by: `${by.kind}:${by.id ?? "unknown"}`, reason });
+  return settleAfterHand(ctx, viewer, post, destination, false);
 }
 
-/** Roll the post up after a person settled one destination, and close the post-by-hand task when nothing waits. */
-async function settleAfterHand(ctx: PluginContext, viewer: Viewer, post: PostRow, destination: DestinationRow) {
-  const after = await destinationsForPost(ctx, post.id);
-  if (after.length === 0) {
-    // The only destination was skipped: nothing went out and nothing failed.
-    await setPostOutcome(ctx, post.id, { status: "approved", error: null, publishedAt: false });
-    if (destination.issue_id) await closeManualPostIssue(ctx, viewer.companyId, destination.issue_id);
-    return getPostDetail(ctx, viewer, post.id);
+/**
+ * Roll the post up after one copy was settled by hand, and close the post-by-hand task when nothing waits.
+ * `marked`: a person marked it as posted, so the post is never left archived, whatever `post` said when it was read.
+ */
+async function settleAfterHand(ctx: PluginContext, viewer: Viewer, post: PostRow, destination: DestinationRow, marked: boolean) {
+  let after = await destinationsForPost(ctx, post.id);
+  if (after.length > 0 && liveCopies(after).length === 0 && !(await archiveSkippedPost(ctx, viewer.companyId, post.id))) {
+    // A person marked a copy as posted in between: settle on what is there now.
+    after = await destinationsForPost(ctx, post.id);
   }
-  const status = rollupPostStatus(after.map((d) => d.status));
-  const published = after.filter((d) => d.status === "published").length;
-  const failed = after.filter((d) => d.status === "failed").length;
-  // Before its time (approved, scheduled) the post keeps its status until the last destination is out.
-  const early = post.status === "approved" || post.status === "scheduled";
-  if (status === "published" || (!early && status !== "publishing")) {
-    await setPostOutcome(ctx, post.id, { status, error: failed ? `${failed} of ${after.length} destinations were not published` : null, publishedAt: published > 0 });
+  const live = liveCopies(after);
+  if (live.length > 0) {
+    const status = rollupPostStatus(live.map((d) => d.status));
+    const failed = live.filter((d) => d.status === "failed").length;
+    // Before its time (approved, scheduled) the post keeps its status until the last destination is out.
+    const early = post.status === "approved" || post.status === "scheduled";
+    if (status === "published" || (!early && status !== "publishing")) {
+      await setPostOutcome(ctx, post.id, {
+        status,
+        error: failed ? `${failed} of ${live.length} destinations were not published` : null,
+        publishedAt: live.some((d) => d.status === "published"),
+        unarchive: marked,
+      });
+    } else if (marked) {
+      await clearPostArchived(ctx, viewer.companyId, post.id);
+    }
   }
   if (destination.issue_id && destination.status === "awaiting_manual" && !after.some((d) => d.status === "awaiting_manual" && d.issue_id === destination.issue_id)) {
     await closeManualPostIssue(ctx, viewer.companyId, destination.issue_id);

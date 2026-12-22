@@ -100,9 +100,17 @@ export function nextDestinationState(attempts: number, outcome: AttemptOutcome, 
   return { status: "retrying", nextAttemptAt: new Date(now.getTime() + wait), final: false };
 }
 
-/** Roll the destination statuses up into the post status. */
-export function rollupPostStatus(statuses: DestinationStatus[]): PostStatus {
-  if (statuses.length === 0) return "failed";
+/** The copies that still count: a skipped copy is not posted, not failed and not waiting. */
+export function liveCopies<T extends { status: DestinationStatus }>(copies: T[]): T[] {
+  return copies.filter((copy) => copy.status !== "skipped");
+}
+
+/** Roll the destination statuses up into the post status. Skipped copies do not count. */
+export function rollupPostStatus(all: DestinationStatus[]): PostStatus {
+  if (all.length === 0) return "failed";
+  const statuses = all.filter((s) => s !== "skipped");
+  // Every copy was skipped: nothing went out and nothing failed (`archiveSkippedPost` also archives the post).
+  if (statuses.length === 0) return "approved";
   // A destination that waits for a person to post it by hand keeps the post open, like one still in flight.
   if (statuses.some((s) => s === "pending" || s === "publishing" || s === "retrying" || s === "awaiting_manual")) return "publishing";
   const published = statuses.filter((s) => s === "published").length;

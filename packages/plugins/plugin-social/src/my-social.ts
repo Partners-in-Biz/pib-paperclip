@@ -28,7 +28,7 @@ import {
   type AccountRow,
   type PostWrite,
 } from "./db.js";
-import { SocialError } from "./domain.js";
+import { liveCopies, SocialError } from "./domain.js";
 import {
   optionalString,
   postOut,
@@ -255,7 +255,7 @@ export async function myApproveAction(
   }
 
   // A post with nowhere to go is never scheduled (PAR-22500). Checked first, so a refusal leaves the draft as it is.
-  if (mode === "schedule" && (await destinationsForPost(ctx, post.id)).length === 0) {
+  if (mode === "schedule" && liveCopies(await destinationsForPost(ctx, post.id)).length === 0) {
     throw new SocialError("Pick at least one account before scheduling this post");
   }
 

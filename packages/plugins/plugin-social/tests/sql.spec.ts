@@ -14,7 +14,7 @@ describe("migrations", () => {
 
   it("every statement passes the host migration guard", () => {
     const files = readdirSync(MIGRATIONS).filter((f) => f.endsWith(".sql")).sort();
-    expect(files.slice(-5)).toEqual(["022_social.sql", "023_reddit_opportunities.sql", "024_review_content_version.sql", "025_crm_services.sql", "026_post_drafted_at.sql"]);
+    expect(files.slice(-5)).toEqual(["023_reddit_opportunities.sql", "024_review_content_version.sql", "025_crm_services.sql", "026_post_drafted_at.sql", "027_hand_post_skip.sql"]);
     for (const file of files) {
       for (const statement of splitStatements(readFileSync(new URL(file, MIGRATIONS), "utf8"))) {
         expect(() => assertMigrationStatement(statement), `${file}: ${statement.slice(0, 70)}`).not.toThrow();
@@ -143,6 +143,9 @@ describe("runtime SQL passes the host guard", () => {
       () => db.destinationsForCompany(ctx, "co"),
       () => db.insertDestination(ctx, { companyId: "co", postId: "p", accountId: "a" }),
       () => db.deleteDestination(ctx, "co", "p", "a"),
+      () => db.skipAwaitingDestination(ctx, { companyId: "co", postId: "p", destinationId: "d", by: { kind: "agent", id: "ag" }, reason: "r" }),
+      () => db.archiveSkippedPost(ctx, "co", "p"),
+      () => db.clearPostArchived(ctx, "co", "p"),
       () => db.claimDestinations(ctx, "p", "tok"),
       () => db.releaseStaleClaims(ctx),
       () => db.saveDestinationOutcome(ctx, "d", { status: "retrying", nextAttemptAt: new Date().toISOString(), externalId: null, externalUrl: null, lastError: "e", result: { ok: false } }),

@@ -160,6 +160,7 @@ export const ACCESS_TABLE: AccessTable = Object.freeze({
   "tool:update-post": ownPosts("edit"),
   "tool:attach-destination": ownPosts("edit"),
   "tool:detach-destination": ownPosts("edit"),
+  "tool:skip-destination": ownPosts("edit"),
   "tool:request-review": ownPosts("edit"),
   "tool:request-client-approval": ownPosts("edit"),
   "tool:unschedule-post": ownPosts("edit"),

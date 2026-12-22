@@ -21,7 +21,7 @@ import { activeDelegateEntry, approverOf, delegateBlockers, delegateFacts, getDe
 import { defaultPolicy, getPolicy, policySummary, type ApprovalPolicy } from "./approval-policy.js";
 import { clientPrefix, scopeOfRow } from "./clients.js";
 import { destinationsForPost, getAccountsByIds, postMedia, table, type PostRow } from "./db.js";
-import { clip } from "./domain.js";
+import { clip, liveCopies } from "./domain.js";
 import { hasConnectedTikTok } from "./tiktok-consent.js";
 import { createIssueSafely, ORIGIN_KIND, personAssignee, projectIdForRow, scopeLine, SOCIAL_ORIGINS, socialAssignee } from "./issues.js";
 import { socialPath } from "./oauth/flow.js";
@@ -236,7 +236,7 @@ export function clientApprovalTaskDescription(input: {
 }
 
 async function destinationNames(ctx: PluginContext, companyId: string, post: PostRow): Promise<string[]> {
-  const destinations = await destinationsForPost(ctx, post.id);
+  const destinations = liveCopies(await destinationsForPost(ctx, post.id));
   const accounts = await getAccountsByIds(ctx, companyId, destinations.map((d) => d.account_id));
   return accounts.map((a) => `${platformName(a.platform)} · ${a.display_name}`);
 }
