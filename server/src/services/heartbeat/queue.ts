@@ -192,6 +192,7 @@ import { allowsIssueInteractionWake, extractWakeCommentIds, isNonAssigneeWorkspa
 import {
   BLOCKED_TICKET_NO_WAKE_REASON,
   evaluateTicketHourlyRunCap,
+  isCancelledBlockersWake,
   isExecutionStageHandoffWake,
   isHumanBoardActor,
   isReviewVerdictWake,
@@ -376,6 +377,17 @@ async function listUnresolvedBlockerSummaries(
       ),
     )
     .orderBy(asc(issues.title));
+}
+
+/** PAR-22607: true when a task has unresolved blockers and every one is cancelled. */
+async function onlyCancelledBlockersHold(
+  dbOrTx: Pick<Db, "select">,
+  companyId: string,
+  issueId: string,
+  unresolvedBlockerIssueIds: string[],
+) {
+  const blockers = await listUnresolvedBlockerSummaries(dbOrTx, companyId, issueId, unresolvedBlockerIssueIds);
+  return blockers.length > 0 && blockers.every((blocker) => blocker.status === "cancelled");
 }
 
 export function shouldDeferFollowupWakeForSameIssue(input: {
@@ -1350,6 +1362,15 @@ export function createHeartbeatQueue(db: Db, dependencies: HeartbeatQueueDepende
             context,
             ISSUE_TREE_CONTROL_INTERACTION_WAKE_REASONS,
           )
+        ) &&
+        !(
+          isCancelledBlockersWake({ ...wakeRequest, wakeReason: wakeRequest?.reason }) &&
+          (await onlyCancelledBlockersHold(
+            db,
+            run.companyId,
+            issueId,
+            readiness?.unresolvedBlockerIssueIds ?? [],
+          ))
         )
       ) {
         await cancelQueuedRunForBlockedDependencies(
@@ -4991,14 +5012,29 @@ export function createHeartbeatQueue(db: Db, dependencies: HeartbeatQueueDepende
           // Human comment/mention wakes are the exception: they may run in a
           // bounded interaction mode so the assignee can answer or triage.
           // PAR-6202: only a human (board) actor gets the interaction exception.
+          // PAR-22607: so does the cancelled-blocker sweep, on a todo task that
+          // only cancelled blockers hold.
           const blockedInteractionWake =
             dependencyReadiness &&
             !dependencyReadiness.isDependencyReady &&
-            isHumanBoardActor(opts.requestedByActorType) &&
-            allowsIssueInteractionWake(
-              enrichedContextSnapshot,
-              ISSUE_TREE_CONTROL_INTERACTION_WAKE_REASONS,
-            );
+            ((isHumanBoardActor(opts.requestedByActorType) &&
+              allowsIssueInteractionWake(
+                enrichedContextSnapshot,
+                ISSUE_TREE_CONTROL_INTERACTION_WAKE_REASONS,
+              )) ||
+              (issue.status === "todo" &&
+                issue.assigneeAgentId === agentId &&
+                isCancelledBlockersWake({
+                  wakeReason: reason,
+                  requestedByActorType: opts.requestedByActorType,
+                  requestedByActorId: opts.requestedByActorId,
+                }) &&
+                (await onlyCancelledBlockersHold(
+                  tx,
+                  issue.companyId,
+                  issue.id,
+                  dependencyReadiness.unresolvedBlockerIssueIds,
+                ))));
 
           if (blockedInteractionWake) {
             enrichedContextSnapshot.dependencyBlockedInteraction = true;

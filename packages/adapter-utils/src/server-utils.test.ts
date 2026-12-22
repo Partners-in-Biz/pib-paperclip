@@ -2974,6 +2974,24 @@ describe("renderPaperclipWakePrompt", () => {
     expect(prompt).toContain("PAP-1723 Finish blocker (todo)");
   });
 
+  it("names the cancelled blockers and the three ways out", () => {
+    const prompt = renderPaperclipWakePrompt({
+      reason: "issue_cancelled_blockers",
+      issue: { id: "issue-1", identifier: "PAP-1703", title: "Held task", status: "todo" },
+      dependencyBlockedInteraction: true,
+      unresolvedBlockerIssueIds: ["blocker-1"],
+      unresolvedBlockerSummaries: [
+        { id: "blocker-1", identifier: "PAP-1723", title: "Old blocker", status: "cancelled", priority: "medium" },
+      ],
+      fallbackFetchNeeded: false,
+    });
+
+    expect(prompt).toContain("PAP-1723 Old blocker (cancelled)");
+    expect(prompt).toContain("remove the blocker link");
+    expect(prompt).toContain("replace the link with a live task, or close this task");
+    expect(prompt).not.toContain("respond or triage the human comment");
+  });
+
   it("renders loose review request instructions for execution handoffs", () => {
     const prompt = renderPaperclipWakePrompt({
       reason: "execution_review_requested",

@@ -135,6 +135,27 @@ export function isSystemUnblockOwnerWake(
   return issue.assigneeAgentId !== agentId;
 }
 
+/**
+ * PAR-22607: the cancelled-blocker sweep wakes the assignee of a `todo` task
+ * that only cancelled blockers hold. Like the wakes above, the fixed system
+ * actor cannot be sent through the agent wakeup route or a plugin. The wake
+ * queue also checks the live blockers, so an open blocker still stops the run.
+ */
+export const CANCELLED_BLOCKERS_WAKE_REASON = "issue_cancelled_blockers";
+export const CANCELLED_BLOCKERS_WAKE_ACTOR_ID = "cancelled_blocker_sweep";
+
+export function isCancelledBlockersWake(input: {
+  wakeReason?: string | null;
+  requestedByActorType?: string | null;
+  requestedByActorId?: string | null;
+}): boolean {
+  return (
+    input.wakeReason === CANCELLED_BLOCKERS_WAKE_REASON &&
+    input.requestedByActorType === "system" &&
+    input.requestedByActorId === CANCELLED_BLOCKERS_WAKE_ACTOR_ID
+  );
+}
+
 /** The first non-empty line, trimmed, starts with a verdict token (case-sensitive). */
 export function isReviewVerdictComment(body: string | null | undefined): boolean {
   const firstLine = (body ?? "").split(/\r?\n/).map((line) => line.trim()).find(Boolean);

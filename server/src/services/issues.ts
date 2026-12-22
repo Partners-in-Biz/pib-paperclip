@@ -7793,6 +7793,7 @@ export function issueService(db: Db) {
 
     if (deduped.length === 0) return;
 
+    await notifyDeliveryWork(dbOrTx, DELIVERY_QUEUES.pibBlockedIssueSweep);
     await dbOrTx.insert(issueRelations).values(
       deduped.map((blockerIssueId) => ({
         companyId,
@@ -12070,7 +12071,11 @@ export function issueService(db: Db) {
         }
         // PiB fork (PAR-5960): the long-blocked sweep sleeps while nothing is blocked;
         // a move to blocked re-arms it for when the issue reaches the sweep age.
-        if (patch.status === "blocked" && receiptExisting.status !== "blocked") {
+        // So does a change that can leave a todo task held only by cancelled blockers
+        // (PAR-22607); link changes notify in syncBlockedByIssueIds.
+        if ((patch.status !== undefined && patch.status !== receiptExisting.status &&
+              ["blocked", "todo", "done", "cancelled"].includes(patch.status)) ||
+            (patch.assigneeAgentId !== undefined && patch.assigneeAgentId !== receiptExisting.assigneeAgentId)) {
           await notifyDeliveryWork(tx, DELIVERY_QUEUES.pibBlockedIssueSweep);
         }
         if ((patch.status !== undefined && patch.status !== receiptExisting.status) ||

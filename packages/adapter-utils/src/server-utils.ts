@@ -2873,7 +2873,9 @@ function renderPaperclipWakePromptBody(
   if (normalized.dependencyBlockedInteraction) {
     lines.push("- dependency-blocked interaction: yes");
     lines.push(
-      "- execution scope: respond or triage the human comment; do not treat blocker-dependent deliverable work as unblocked",
+      normalized.reason === "issue_cancelled_blockers"
+        ? "- execution scope: every unresolved blocker of this task is cancelled, so the task can never start by itself. Do one of these now: remove the blocker link if the blocker is no longer needed (then check out the task and continue), replace the link with a live task, or close this task. You get this wake once for these blockers; do not start deliverable work while the link stays"
+        : "- execution scope: respond or triage the human comment; do not treat blocker-dependent deliverable work as unblocked",
     );
     if (normalized.unresolvedBlockerSummaries.length > 0) {
       const blockers = normalized.unresolvedBlockerSummaries
