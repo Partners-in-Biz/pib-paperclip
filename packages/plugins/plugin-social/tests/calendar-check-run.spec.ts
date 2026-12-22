@@ -6,7 +6,16 @@
 import { describe, expect, it, vi } from "vitest";
 import type { PluginContext } from "@paperclipai/plugin-sdk";
 
-const cfg = vi.hoisted(() => ({ readinessEscalation: false, cadenceThrows: false, cadence: null as unknown }));
+const cfg = vi.hoisted(() => ({ readinessEscalation: false, cadenceThrows: false, cadence: null as unknown, focus: null as null | Record<string, unknown>, focusThrows: false }));
+vi.mock("../src/growth/sql.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../src/growth/sql.js")>()),
+  sqlCoreStore: () => ({
+    findProgram: async () => {
+      if (cfg.focusThrows) throw new Error("focus read failed");
+      return { constraints: { focus: cfg.focus } };
+    },
+  }),
+}));
 vi.mock("../src/config.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../src/config.js")>()),
   loadSocialConfig: async () => ({ timezone: "Africa/Johannesburg", readinessEscalation: cfg.readinessEscalation }),
@@ -66,6 +75,8 @@ function world() {
   cfg.readinessEscalation = false;
   cfg.cadenceThrows = false;
   cfg.cadence = null;
+  cfg.focus = null;
+  cfg.focusThrows = false;
   const issues: FakeIssue[] = [];
   const comments: Array<{ issueId: string; body: string }> = [];
   const wakes: string[] = [];
@@ -185,7 +196,7 @@ describe("the digest twice a day", () => {
     expect(t.issues.find((i) => i.id === "old-own")!.status).toBe("done");
     expect(t.comments.filter((c) => c.issueId === "old-own").map((c) => c.body)).toEqual([expect.stringMatching(/^Replaced by \[PAR-4\]/)]);
     expect(t.issues.find((i) => i.id === "old-client")!.status).toBe("done");
-    expect(t.comments.find((c) => c.issueId === "old-client")!.body).toBe("The 2026-12-10 06:00 calendar check found nothing to report for this scope. Closing this issue.");
+    expect(t.comments.find((c) => c.issueId === "old-client")!.body).toBe("The 2026-12-10 06:00 calendar check found nothing new to report for this scope. Closing this issue.");
     expect(t.issues.find((i) => i.id === "other")!.status).toBe("todo");
   });
 
@@ -252,6 +263,95 @@ describe("the digest twice a day", () => {
     t.digests()[0]!.status = "done";
     expect(await t.run(7)).toMatchObject({ ran: true, opened: 0 });
     expect(t.digests()).toHaveLength(1);
+  });
+});
+
+describe("free slots alone (PAR-22664)", () => {
+  const focus = (proof: string[], setAt = "a") => ({ month: "2026-12", theme: "Missed calls", audience: "Owners", offer: "Book a call", proof, metric: "calls", setBy: "u", setAt });
+  const slots = () => {
+    const t = world();
+    t.accounts.push({ id: "acc-fb", platform: "facebook", display_name: "PIB", client_kind: null, client_ref: null, client_name: null });
+    cfg.cadence = normalizeCadence({ postsPerDay: 2, windowStart: "08:00", windowEnd: "18:00", lookaheadDays: 2 }, "u1", at(6));
+    cfg.focus = focus(["Proof one"]);
+    return t;
+  };
+  /** The first check reports the slots (no focus was reported before); the person then closes it. */
+  const seen = async () => {
+    const t = slots();
+    expect(await t.run(6)).toMatchObject({ opened: 1 });
+    t.digests()[0]!.status = "done";
+    return t;
+  };
+
+  it("an unchanged focus opens no issue, also when only its saved time differs", async () => {
+    const t = await seen();
+    cfg.focus = focus(["Proof one"], "b");
+    expect(await t.run(14)).toMatchObject({ ran: true, opened: 0 });
+    expect(await t.run(30)).toMatchObject({ ran: true, opened: 0 });
+    expect(t.digests()).toHaveLength(1);
+  });
+
+  it("leaves the open issue with the free slots open", async () => {
+    const t = slots();
+    await t.run(6);
+    expect(await t.run(14)).toMatchObject({ opened: 0, closed: 0 });
+    expect(t.digests().map((i) => i.status)).toEqual(["todo"]);
+  });
+
+  it("a changed proof list opens one", async () => {
+    const t = await seen();
+    cfg.focus = focus(["Proof one", "Proof two"]);
+    expect(await t.run(14)).toMatchObject({ opened: 1 });
+    t.digests()[1]!.status = "done";
+    expect(await t.run(30)).toMatchObject({ opened: 0 });
+  });
+
+  it("a missed post opens one", async () => {
+    const t = await seen();
+    t.addPost("a", "draft", -30, "Zetamac or Velox? Different jobs for different minds.");
+    expect(await t.run(14)).toMatchObject({ opened: 1 });
+    expect(t.digests()[1]!.title).toContain("1 missed");
+  });
+
+  it("a post not approved and due in the next 48 h opens one that lists it; later than 48 h does not", async () => {
+    const t = await seen();
+    t.addPost("f", "review", 85, "A later post that is still waiting for its review.");
+    expect(await t.run(14)).toMatchObject({ opened: 0 });
+    t.addPost("s", "approved", 40, "Your app should work with no signal at all.");
+    expect(await t.run(30)).toMatchObject({ opened: 1 });
+    expect(t.digests()[1]!.title).toContain("1 not approved, due within 48 h");
+    expect(t.digests()[1]!.description).toContain("`s-0000-p`");
+    expect(t.digests()[1]!.description).not.toContain("`f-0000-p`");
+  });
+
+  it("a scheduled post with no destination, due in the next 48 h, counts as not approved (PAR-22500)", async () => {
+    const t = await seen();
+    t.addPost("n", "scheduled", 40, "A booked time with nowhere to publish to yet.", { accounts: null });
+    expect(await t.run(30)).toMatchObject({ opened: 1 });
+    expect(t.digests()[1]!.title).toContain("1 not approved, due within 48 h");
+    expect(t.digests()[1]!.description).toContain("`n-0000-p`");
+  });
+
+  it("a focus that cannot be read counts as changed, so the slots are not hidden", async () => {
+    const t = await seen();
+    cfg.focusThrows = true;
+    expect(await t.run(14)).toMatchObject({ opened: 1 });
+  });
+
+  it("a same-opening group opens one", async () => {
+    const t = await seen();
+    t.addPost("g", "scheduled", 60, "Zetamac or Velox? Different jobs for different minds.");
+    t.addPost("h", "scheduled", 70, "Zetamac or Velox? Different jobs for different minds.");
+    expect(await t.run(14)).toMatchObject({ opened: 1 });
+    expect(t.digests()[1]!.title).toContain("1 same-opening groups");
+  });
+
+  it("a crash before the slot marker does not lose or repeat the focus report", async () => {
+    const t = slots();
+    t.w.failMarkerWrites = 1;
+    await t.run(6);
+    expect(await t.run(7)).toMatchObject({ ran: true, opened: 0, closed: 0 });
+    expect(t.digests().map((i) => i.status)).toEqual(["todo"]);
   });
 });
 
