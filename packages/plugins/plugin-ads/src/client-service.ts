@@ -1,4 +1,9 @@
-/** The gate every new piece of client ads work passes: the "ads" service must be switched on for that client in the CRM. */
+/**
+ * The gate every new piece of client ads work passes: the "ads" service must be switched on for that client in the CRM. A CRM read that fails is
+ * thrown on, so nothing is made (fail closed).
+ * A draft brief made while the service was on stays editable after it is switched off, sources included: nothing in it reaches a platform without a
+ * proposal, and a proposal passes this gate again.
+ */
 import { clientServiceRefusal, hasCrmClientService, parseClientParam } from "@partnersinbiz/pib-plugin-kit";
 import { clientName } from "./db.js";
 import { AdsError } from "./domain.js";

@@ -29,7 +29,7 @@ const creative: JsonSchema = {
 const scopeRequired = str('Whose brief: "own" for PiB\'s own ads, or "company:<id>" / "contact:<id>" for one CRM client. Always say which.');
 const briefId = str("The brief's id.");
 /** An input `null` clears. */
-const orNull = (s: JsonSchema): JsonSchema => ({ ...s, type: [s.type as string, "null"] });
+const orNull = (s: JsonSchema): JsonSchema => ({ ...s, type: [s.type as string, "null"], ...(Array.isArray(s.enum) ? { enum: [...s.enum, null] } : {}) });
 const briefFields: Record<string, JsonSchema> = {
   title: str("A short name for the brief."),
   goal: str("What the campaign must achieve, as the person said it."),

@@ -85,8 +85,27 @@ describe("who may add which link", () => {
     expect(classifyLink(new URL(link))).toBe("open");
   });
 
-  it("a shortened address is refused, and a link cannot hide in the text", () => {
-    expect(() => asAgent(checked({ link: "https://bit.ly/abc" }))).toThrow(/shortened address/);
+  it.each(["https://bit.ly/abc", "https://g.co/kgs/abc123", "https://G.CO./maps/x", "https://www.google.com/url?q=https%3A%2F%2Fg.co%2Fkgs%2Fabc123"])("%s: a shortened address is refused for everyone", (link) => {
+    for (const add of [asAgent, asPerson]) expect(() => add(checked({ link }))).toThrow(/shortened address/);
+  });
+
+  it.each(["reddit.com/r/acme says it is slow", "See old.Reddit.com for more", "hellopeter.com/acme", "(hellopeter.com)", "facebook.com/ads/library/?id=1", "maps.google.co.za has it", "google.com/maps/place/Acme", "g.co/kgs/abc", "from bit.ly", "hellopeter%2Ecom/acme", "example.com/faq"])("an address without https:// is refused in every text: %s", (text) => {
+    for (const add of [asAgent, asPerson]) {
+      for (const key of ["claim", "note"]) expect(() => add(checked({ [key]: text })), key).toThrow(/Leave web addresses out/);
+      expect(() => add(notChecked({ reason: text }))).toThrow(/Leave web addresses out/);
+    }
+  });
+
+  it.each(["Costs R1.5m and/or 24/7 support, e.g. on site.", "Buyers compare Acme.co.za with Reddit reviews.", "Slow on Hellopeter, 50% off at best.com", "Setup takes 2.5 days.It is quick."])("ordinary text is taken: %s", (text) => {
+    expect(asAgent(checked({ claim: text, note: text }))).toMatchObject({ claim: text, note: text });
+    expect(asAgent(notChecked({ reason: text })).reason).toBe(text);
+  });
+
+  it.each(["https://example.com/?ref=pinterest.com", "https://web.archive.org/web/2026/https://microsoft.com/x", "https://example.com/logo.g.cost"])("%s: a name that only ends like a shortener stays open", (link) => {
+    expect(classifyLink(new URL(link))).toBe("open");
+  });
+
+  it("a link cannot hide in the text", () => {
     for (const key of ["claim", "note"]) expect(() => asAgent(checked({ [key]: "See https://www.hellopeter.com/acme" }))).toThrow(/Leave web addresses out/);
     expect(() => asAgent(notChecked({ reason: "Blocked: www.reddit.com/r/x" }))).toThrow(/Leave web addresses out/);
   });
@@ -110,4 +129,10 @@ describe("a competitor ad", () => {
     expect(Object.keys(create.properties.sources.items.properties).sort()).toEqual(["claim", "link", "note", "reason", "seenOn", "state", "type"]);
     expect(create.properties.sources.items.additionalProperties).toBe(false);
   });
+});
+
+it("a schema-checking caller can clear the event: the enum takes null too", () => {
+  const update = ADS_TOOLS.find((tool) => tool.name === "update-ad-brief")!.parametersSchema as { properties: Record<string, { type: unknown; enum?: unknown[] }> };
+  expect(update.properties.event!.type).toEqual(["string", "null"]);
+  expect(update.properties.event!.enum).toEqual(["LEAD", "COMPLETE_REGISTRATION", "CONTACT", "SCHEDULE", "SUBMIT_APPLICATION", "PURCHASE", null]);
 });

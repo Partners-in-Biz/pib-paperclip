@@ -18,7 +18,7 @@ const SOURCE_FIELDS = ["type", "state", "claim", "note", "link", "seenOn", "reas
 export type LinkClass = "open" | "person_only" | "refused" | "short";
 
 /** Addresses that hide where they go, so nobody can tell whether the site behind them is allowed. */
-const SHORTENERS = ["bit.ly", "tinyurl.com", "t.co", "goo.gl", "share.google", "ow.ly", "is.gd", "buff.ly", "cutt.ly", "rebrand.ly", "lnkd.in", "fb.me"];
+const SHORTENERS = ["bit.ly", "tinyurl.com", "t.co", "goo.gl", "g.co", "share.google", "ow.ly", "is.gd", "buff.ly", "cutt.ly", "rebrand.ly", "lnkd.in", "fb.me"];
 const REDDIT = ["reddit.com", "redd.it", "reddit.app.link", "redditmedia.com"];
 const FACEBOOK = ["facebook.com", "fb.com"];
 
@@ -55,7 +55,7 @@ export function classifyLink(url: URL): LinkClass {
   if (isHost(host, ["maps.app.goo.gl", "g.page"]) || /^maps\.google\.[a-z.]+$/.test(host) || (host === "goo.gl" && path.startsWith("/maps"))) return "person_only";
   if (/^([a-z0-9-]+\.)*google\.[a-z]{2,3}(\.[a-z]{2})?$/.test(host) && (/^\/(maps|local)(\/|$)/.test(path) || /[?&#](lrd|ludocid)=/.test(rest) || /[?&]tbm=lcl/.test(rest))) return "person_only";
   if (/maps\.google\.|google\.[a-z.]{2,6}\/+maps|maps\.app\.goo\.gl/.test(rest)) return "person_only";
-  if (isHost(host, SHORTENERS)) return "short";
+  if (isHost(host, SHORTENERS) || SHORTENERS.some(carries)) return "short";
   return "open";
 }
 
@@ -87,11 +87,21 @@ function linkFrom(raw: string, byPerson: boolean): string {
   return url.toString();
 }
 
+/** Sites whose bare name is already an address in a text: the ones with a rule of their own, and the shorteners that can hide them. */
+const NAMED_SITES = new RegExp(`(^|[^a-z0-9-])(${[...REDDIT, "hellopeter.com", "g.page", "maps.google", ...SHORTENERS].map((d) => d.replace(/\./g, "\\.")).join("|")})(?![a-z0-9-])`);
+/** Any other address without its https://: a name with a dot, then a path ("facebook.com/ads/library"). */
+const BARE_ADDRESS = /[a-z0-9-]+\.[a-z]{2,}(:\d+)?\/[^\s]/;
+
+function hasAddress(text: string): boolean {
+  const plain = decoded(text);
+  return /https?:|www\./.test(plain) || NAMED_SITES.test(plain) || BARE_ADDRESS.test(plain);
+}
+
 /** Text of a source. A link has its own field, where the rules above are checked. */
 function plainText(p: Record<string, unknown>, key: string, max: number): string | null {
   const text = optionalString(p, key, max);
   if (!text) return null;
-  if (/https?:|www\./i.test(text)) throw new AdsError(`Leave web addresses out of ${key}; the source's address goes in link.`);
+  if (hasAddress(text)) throw new AdsError(`Leave web addresses out of ${key}; the source's address goes in link.`);
   return text;
 }
 
