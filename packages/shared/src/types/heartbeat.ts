@@ -284,6 +284,10 @@ export interface AgentWakeupSkipped {
   executionRunId: string | null;
   executionAgentId: string | null;
   executionAgentName: string | null;
+  /** Set with reason "issue_dependencies_blocked": the unresolved blockers the caller may read. */
+  unresolvedBlockerIssueIds?: string[];
+  /** Set with reason "issue_dependencies_blocked": how many unresolved blockers the caller may not read. */
+  unreadableBlockerCount?: number;
 }
 
 export type AgentWakeupResponse = HeartbeatRun | AgentWakeupSkipped;

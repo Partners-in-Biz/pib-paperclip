@@ -1750,7 +1750,59 @@ export function agentRoutes(
     return decision.allowed;
   }
 
+  /**
+   * PAR-22606: name the unresolved blockers that held a wake. A blocker the
+   * caller may not read is only counted, never identified.
+   */
+  async function describeWakeupDependencyHold(req: Request, companyId: string, issueId: string) {
+    const readiness = (await issueService(db).listDependencyReadiness(companyId, [issueId])).get(issueId);
+    if (!readiness || readiness.isDependencyReady) return null;
+
+    const rows = await db
+      .select({
+        id: issuesTable.id,
+        companyId: issuesTable.companyId,
+        projectId: issuesTable.projectId,
+        parentId: issuesTable.parentId,
+        assigneeAgentId: issuesTable.assigneeAgentId,
+        assigneeUserId: issuesTable.assigneeUserId,
+        status: issuesTable.status,
+        identifier: issuesTable.identifier,
+        title: issuesTable.title,
+      })
+      .from(issuesTable)
+      .where(and(eq(issuesTable.companyId, companyId), inArray(issuesTable.id, readiness.unresolvedBlockerIssueIds)))
+      .orderBy(issuesTable.identifier);
+    const decisions = await Promise.all(rows.map((row) => decideIssueAccessForActor(access, req.actor, row, "issue:read")));
+    const readable = rows.filter((_, index) => decisions[index]!.allowed);
+    const unreadableBlockerCount = readiness.unresolvedBlockerIssueIds.length - readable.length;
+    const pendingFinalize = new Set(readiness.pendingFinalizeBlockerIssueIds);
+
+    const sentences = ["Wakeup was skipped because this task has unresolved blockers."];
+    for (const blocker of readable) {
+      const name = blocker.identifier ?? blocker.title;
+      if (blocker.status === "cancelled") {
+        sentences.push(`${name} is cancelled: it never clears by itself, so remove or replace the blocker link.`);
+      } else if (pendingFinalize.has(blocker.id)) {
+        sentences.push(`${name} is ${blocker.status}, but its workspace is not finalized yet.`);
+      } else {
+        sentences.push(`${name} is ${blocker.status}.`);
+      }
+    }
+    if (unreadableBlockerCount > 0) {
+      sentences.push(`Blockers you cannot read: ${unreadableBlockerCount}.`);
+    }
+
+    return {
+      reason: "issue_dependencies_blocked",
+      message: sentences.join(" "),
+      unresolvedBlockerIssueIds: readable.map((blocker) => blocker.id),
+      unreadableBlockerCount,
+    };
+  }
+
   async function buildSkippedWakeupResponse(
+    req: Request,
     agent: NonNullable<Awaited<ReturnType<typeof svc.getById>>>,
     payload: Record<string, unknown> | null | undefined,
   ) {
@@ -1783,26 +1835,15 @@ export function agentRoutes(
       executionRunId: blocker.runId, executionAgentId: blocker.agentId, executionAgentName: null,
     };
 
-    if (!issue?.executionRunId) {
-      return {
-        status: "skipped" as const,
-        reason: "wakeup_skipped",
-        message: "Wakeup was skipped.",
-        issueId,
-        executionRunId: null,
-        executionAgentId: null,
-        executionAgentName: null,
-      };
-    }
-
-    const executionRun = await heartbeat.getRun(issue.executionRunId);
+    const executionRun = issue?.executionRunId ? await heartbeat.getRun(issue.executionRunId) : null;
     if (!executionRun || (executionRun.status !== "queued" && executionRun.status !== "running")) {
       return {
         status: "skipped" as const,
         reason: "wakeup_skipped",
         message: "Wakeup was skipped.",
+        ...(issue ? await describeWakeupDependencyHold(req, agent.companyId, issueId) : null),
         issueId,
-        executionRunId: issue.executionRunId,
+        executionRunId: issue?.executionRunId ?? null,
         executionAgentId: null,
         executionAgentName: null,
       };
@@ -6718,7 +6759,7 @@ export function agentRoutes(
   router.post("/agents/:id/wakeup", validate(wakeAgentSchema), async (req, res) => {
     await handleWakeupRoute(req, res, {
       source: req.body.source,
-      skippedResponse: (agent, payload) => buildSkippedWakeupResponse(agent, payload),
+      skippedResponse: (agent, payload) => buildSkippedWakeupResponse(req, agent, payload),
     });
   });
 
