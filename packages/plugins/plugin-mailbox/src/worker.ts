@@ -707,6 +707,7 @@ function accountView(account: AccountRow, viewer?: MailboxViewer) {
     status: account.status,
     connected: account.status === "connected",
     is_default: account.is_default,
+    cold_lane: Boolean(account.cold_lane),
     has_credential: Boolean(account.token_sealed),
     last_sync_at: account.last_sync_at,
     last_error: account.last_error,

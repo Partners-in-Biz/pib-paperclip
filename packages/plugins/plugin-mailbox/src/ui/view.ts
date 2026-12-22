@@ -34,6 +34,7 @@ export interface AccountLike {
   address: string;
   status: string;
   has_credential: boolean;
+  cold_lane?: boolean;
 }
 
 /** Gmail can send from this account (the worker's own test before it sends a draft). */
@@ -61,6 +62,7 @@ export function sendBlock(draft: DraftLike, accounts: AccountLike[]): string | n
   if (draft.status !== "draft") return null;
   const account = accounts.find((row) => row.id === draft.account_id) ?? null;
   const reasons: string[] = [];
+  if (account?.cold_lane) return `${account.address} is kept for the cold sending lane, so it cannot send other mail.`;
   if (!canSendFrom(account)) reasons.push(account ? `Connect Gmail for ${account.address} first` : "Connect Gmail first");
   if (draftRecipients(draft).length === 0) reasons.push(reasons.length ? "add a recipient" : "Add a recipient first");
   return reasons.length ? `${reasons.join(", and ")}.` : null;

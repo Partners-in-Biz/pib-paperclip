@@ -9,6 +9,7 @@ import { useHostLocation,
   type PluginSidebarProps,
 } from "@paperclipai/plugin-sdk/ui";
 import { rememberOAuthStart, resolvePluginUiBase } from "@partnersinbiz/pib-plugin-kit/oauth-client";
+import { ColdLanePanel } from "./cold-lane-panel.js";
 import { DraftEditor } from "./draft-editor.js";
 import { MailContext, TaskChip, type TaskLink } from "./mail-context.js";
 import { ModuleOffBanner, useModuleEnabled } from "./module-switch.js";
@@ -99,6 +100,7 @@ interface Account {
   status: "manual" | "connected" | "needs_reconnect" | "disconnected";
   is_default: boolean;
   has_credential: boolean;
+  cold_lane?: boolean;
   last_sync_at: string | null;
   last_error: string | null;
   sync_stats: { stored?: number; triaged?: number; mode?: string } | null;
@@ -1138,7 +1140,7 @@ function MailboxPageBody({ context }: PluginPageProps) {
     if (!wantsCompose || !snapshot) return;
     const to = (composeAsk.get("to") ?? "").trim();
     const subjectAsk = (composeAsk.get("subject") ?? "").trim();
-    const first = (snapshot.accounts ?? []).filter((account) => account.kind !== "email-provider" && canSendFrom(account))[0];
+    const first = (snapshot.accounts ?? []).filter((account) => account.kind !== "email-provider" && !account.cold_lane && canSendFrom(account))[0];
     if (first && !accountId) setAccountId(first.id);
     setDraftTo(to);
     if (subjectAsk) setSubject(subjectAsk);
@@ -1542,6 +1544,7 @@ function MailboxPageBody({ context }: PluginPageProps) {
       {tab === "mailboxes" ? (
         <div style={{ display: "grid", gap: 16, minWidth: 0 }}>
           {gmailSection}
+          <ColdLanePanel companyId={context.companyId} />
           {isAdmin || manageableDelegatableAccounts.length > 0 || (snapshot?.delegations ?? []).length > 0 ? (
           <SectionCard
             title="Agents with access"
@@ -1847,6 +1850,7 @@ function MailboxPageBody({ context }: PluginPageProps) {
           agentDrafted={previewDraft.drafted_by?.kind === "agent"}
           linked={previewDraft.linked === true || Boolean(taskLinkMap[previewDraft.id])}
           canSend={canSendFrom(accounts.find((row) => row.id === previewDraft.account_id) ?? null)}
+          coldLane={accounts.some((row) => row.id === previewDraft.account_id && row.cold_lane)}
           onClose={() => setPreview(null)}
           onChanged={async (text, close) => {
             await refresh();
@@ -1868,9 +1872,15 @@ function MailboxPageBody({ context }: PluginPageProps) {
             {giveButton(previewMail, "message")}
             {previewMail.gmail_thread_id ? giveButton(previewMail, "thread") : null}
             <Button type="button" variant="secondary" disabled={busy} onClick={() => void removeMail([previewMail.id])}>Delete</Button>
-            <Button type="button" variant="secondary" disabled={busy} onClick={() => void replyTo(previewMail.id, "forward")}>Forward</Button>
-            <Button type="button" variant="secondary" disabled={busy} onClick={() => void replyTo(previewMail.id, "reply_all")}>Reply all</Button>
-            <Button type="button" disabled={busy} onClick={() => void replyTo(previewMail.id, "reply")}>Reply</Button>
+            {accounts.some((row) => row.id === previewMail.account_id && row.cold_lane) ? (
+              <Muted>Cold lane mail: it cannot be answered or forwarded here.</Muted>
+            ) : (
+              <>
+                <Button type="button" variant="secondary" disabled={busy} onClick={() => void replyTo(previewMail.id, "forward")}>Forward</Button>
+                <Button type="button" variant="secondary" disabled={busy} onClick={() => void replyTo(previewMail.id, "reply_all")}>Reply all</Button>
+                <Button type="button" disabled={busy} onClick={() => void replyTo(previewMail.id, "reply")}>Reply</Button>
+              </>
+            )}
           </>
         ) : undefined}
       >
@@ -2128,7 +2138,7 @@ function MailboxPageBody({ context }: PluginPageProps) {
         <Field label="From">
           <Select value={accountId} onChange={(event) => setAccountId(event.target.value)} required>
             <option value="">Choose a mailbox…</option>
-            {accounts.filter((account) => account.kind !== "email-provider").map((account) => <option key={account.id} value={account.id}>{account.address}{canSendFrom(account) ? "" : " (not connected to Gmail)"}</option>)}
+            {accounts.filter((account) => account.kind !== "email-provider" && !account.cold_lane).map((account) => <option key={account.id} value={account.id}>{account.address}{canSendFrom(account) ? "" : " (not connected to Gmail)"}</option>)}
           </Select>
         </Field>
         <Field label="To"><Input value={draftTo} onChange={(event) => setDraftTo(event.target.value)} placeholder="name@example.com, other@example.com" /></Field>

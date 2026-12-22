@@ -36,6 +36,8 @@ interface Props {
   linked?: boolean;
   /** Gmail is connected for the mailbox, so it can send (and add a signature or files). */
   canSend: boolean;
+  /** The draft's mailbox is in the cold sending lane, so it cannot be sent. */
+  coldLane?: boolean;
   onClose: () => void;
   /** Reload the list and show a message; `close` also closes the editor. */
   onChanged: (message: string, close: boolean) => Promise<void>;
@@ -175,7 +177,7 @@ function RecipientField({ label, values, onChange, search }: { label: string; va
   );
 }
 
-export function DraftEditor({ draft, from, drafter, agentDrafted, linked: linkedProp = false, canSend, onClose, onChanged }: Props) {
+export function DraftEditor({ draft, from, drafter, agentDrafted, linked: linkedProp = false, canSend, coldLane, onClose, onChanged }: Props) {
   // The server knows every link (also one the page has not loaded yet): when it asks for a reason, the reason panel opens.
   const [askedForReason, setAskedForReason] = useState(false);
   const linked = linkedProp || askedForReason;
@@ -212,7 +214,7 @@ export function DraftEditor({ draft, from, drafter, agentDrafted, linked: linked
   const dirty =
     subject !== draft.subject || textChanged || !same(to, startTo) || !same(cc, startCc) || !same(bcc, startBcc) || useSignature !== (draft.use_signature === true) || removed.length > 0 || added.length > 0;
   const recipients = to.length + cc.length + bcc.length;
-  const blocked = !canSend ? `Connect Gmail for ${from} first.` : recipients === 0 ? "Add a recipient first." : !subject.trim() ? "Add a subject first." : null;
+  const blocked = coldLane ? `${from} is kept for the cold sending lane, so it cannot send other mail.` : !canSend ? `Connect Gmail for ${from} first.` : recipients === 0 ? "Add a recipient first." : !subject.trim() ? "Add a subject first." : null;
 
   // Show what the signature will look like as soon as the box is ticked.
   useEffect(() => {
