@@ -119,6 +119,38 @@ describe("live read receipts", () => {
     expect(otherCompanyRead).not.toHaveBeenCalled();
   });
 
+  it("refreshes task summaries at once, then at most once per window while events keep coming", async () => {
+    vi.useFakeTimers();
+    try {
+      const summaries = [...queryKeys.issues.summaries("company-1"), "viewer", ["task-1"]];
+      const list = queryKeys.issues.listByProject("company-1", "project-1");
+      const read = watch(summaries);
+      const listRead = watch(list);
+      const event = () => {
+        receipt("issue.updated", "other-viewer");
+        __liveUpdatesTestUtils.invalidateHeartbeatQueries(client, "company-1", { runId: "run-1", agentId: "agent-1", status: "running" });
+      };
+      event();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(read).toHaveBeenCalledTimes(1);
+      for (let second = 0; second < 4; second += 1) {
+        await vi.advanceTimersByTimeAsync(1_000);
+        event();
+      }
+      await vi.advanceTimersByTimeAsync(0);
+      expect(read).toHaveBeenCalledTimes(1);
+      // Other task lists keep refreshing on every event.
+      expect(listRead).toHaveBeenCalledTimes(5);
+      // The events inside the window still arrive, together, when it ends.
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(read).toHaveBeenCalledTimes(2);
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(read).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("still refreshes ordinary task mutations for every interested view", async () => {
     const list = queryKeys.issues.listByProject("company-1", "project-1");
     const dashboard = queryKeys.dashboard("company-1");

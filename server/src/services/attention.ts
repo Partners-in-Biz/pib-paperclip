@@ -1074,6 +1074,14 @@ function resolveBlockingIssue(
   return null;
 }
 
+/** Start a read now and await it later. When an earlier step throws first, this
+ * read's own failure must not surface as an unhandled rejection. */
+function started<T>(read: PromiseLike<T>): Promise<T> {
+  const promise = Promise.resolve(read);
+  promise.catch(() => undefined);
+  return promise;
+}
+
 export function attentionService(db: Db, serviceOptions: AttentionServiceOptions = {}) {
   const openDecisionLimit = Math.min(
     Math.max(Math.trunc(serviceOptions.openDecisionLimit ?? OPEN_DECISION_DEFAULT_LIMIT), 1),
@@ -1409,6 +1417,12 @@ export function attentionService(db: Db, serviceOptions: AttentionServiceOptions
 
       }
 
+      // These lookups do not depend on each other or on the sections below, so
+      // they run together. Each section still adds its items in the same order.
+      const blockedIssuesRead = started(issueService(db).list(companyId, { status: "blocked", includeBlockedBy: true, readCondition }));
+      const failedRowsRead = started(listAttentionExhaustedRuns(db, companyId));
+      const budgetIncidentsRead = started(budgetService(db).listActiveIncidents(companyId));
+
       const recoveryRows = await db
         .select()
         .from(issueRecoveryActions)
@@ -1474,7 +1488,7 @@ export function attentionService(db: Db, serviceOptions: AttentionServiceOptions
         }));
       }
 
-      const blockedIssues = await issueService(db).list(companyId, { status: "blocked", includeBlockedBy: true, readCondition });
+      const blockedIssues = await blockedIssuesRead;
       type BlockedAttentionIssue = IssueSubjectRow & {
         blockerAttention?: {
           state?: string;
@@ -1691,7 +1705,7 @@ export function attentionService(db: Db, serviceOptions: AttentionServiceOptions
         }));
       }
 
-      const failedRows = await listAttentionExhaustedRuns(db, companyId);
+      const failedRows = await failedRowsRead;
       const failedIssueIds = failedRows.map((row) => readRunIssueId(row.contextSnapshot));
       const [failedIssueMap, failedImageMap, failedRunsWithNewerRun] = await Promise.all([
         issueSummaryMap(
@@ -1760,8 +1774,7 @@ export function attentionService(db: Db, serviceOptions: AttentionServiceOptions
         }));
       }
 
-      const budgetOverview = await budgetService(db).overview(companyId);
-      for (const incident of budgetOverview.activeIncidents) {
+      for (const incident of await budgetIncidentsRead) {
         const observedPercent = budgetObservedPercent(incident.amountObserved, incident.amountLimit);
         if (incident.thresholdType !== "hard" && observedPercent < ATTENTION_BUDGET_WARNING_PERCENT) continue;
         const dedupKey = `budget:${incident.policyId}:${toIso(incident.windowStart)}:${incident.thresholdType}`;

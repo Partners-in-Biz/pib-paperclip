@@ -1,5 +1,9 @@
 # Campaigns changelog
 
+## 0.52.2
+
+- The Campaigns page opens faster. Its load asked the host for each campaign's steps, numbers, approval and merge fields one request at a time (about 130 in a row for 40 campaigns). It now reads up to eight campaigns at once, and the page-wide reads together. The page shows the same data in the same order.
+
 ## 0.52.0
 
 - The CRM copy no longer keeps a company or contact the CRM deleted (PAR-21841). Live: `canary-daf7b7d3` stayed listed after `cleanup-canary`, and picking it said "This client is not in the CRM of this company." Cause: the CRM's `company.deleted` key was fixed per company before PAR-20852, so the second delete of the re-made canary was deduped and never sent, and nothing else ever told the copy a record was gone. Kit 0.54.0: the copy drops what is missing from the CRM's live-id lists (`company.present`, `contact.present`, CRM 0.69.0, sent after each full share). Spec `tests/crm-projection-present.pg.spec.ts`. No migration, no new capability; a normal plugin reload. Heals after CRM 0.69.0 is live and its nightly share (or `crm.resync`) runs. Rollback: deploy 0.51.2.
