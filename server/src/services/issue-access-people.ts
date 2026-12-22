@@ -109,14 +109,22 @@ export async function runAccessTaskIds(
   tx: Pick<Db, "select">,
   input: { companyId: string; runId: string | null | undefined },
 ): Promise<string[]> {
+  return distinctIds((await runLinksWithMarks(tx, input)).map((link) => link.issueId));
+}
+
+/** The links of a run with their marks, then its current wake task, which always passes on. A task can be listed twice. */
+async function runLinksWithMarks(
+  tx: Pick<Db, "select">,
+  input: { companyId: string; runId: string | null | undefined },
+): Promise<Array<{ issueId: string; passesOn: boolean }>> {
   if (!input.runId) return [];
   const [run] = await tx.select().from(heartbeatRuns)
     .where(and(eq(heartbeatRuns.id, input.runId), eq(heartbeatRuns.companyId, input.companyId)));
   if (!run) return [];
-  const linked = await tx.select({ issueId: runAccessTasks.issueId }).from(runAccessTasks)
+  const linked = await tx.select({ issueId: runAccessTasks.issueId, passesOn: runAccessTasks.passesOn }).from(runAccessTasks)
     .where(and(eq(runAccessTasks.companyId, input.companyId), eq(runAccessTasks.runId, input.runId)));
   const bound = await loadRunBoundIssue(tx as Db, run);
-  return distinctIds([...linked.map((row) => row.issueId), bound?.id]);
+  return bound ? [...linked, { issueId: bound.id, passesOn: true }] : linked;
 }
 
 /**
@@ -159,7 +167,7 @@ export async function recordAgentTaskWrite(
 ): Promise<void> {
   if (!input.write) return;
   if (input.write.proven && input.write.runId) {
-    await linkRunToTask(tx, { companyId: input.companyId, runId: input.write.runId, issueId: input.issueId });
+    await linkRunToTask(tx, { companyId: input.companyId, runId: input.write.runId, issueId: input.issueId, passesOn: false });
     return;
   }
   await addUnprovenWrite(tx, input);
@@ -344,10 +352,13 @@ export async function runWorksFor(
  * still count while the run works (`runPeopleAtCall` reads them at call
  * time), but they do not spread: before, one write to a client task put that
  * client's restricted member on every task the run wrote afterwards.
+ *
+ * `passesOn` (PAR-22315): true for the run's own wake task, false for a task
+ * it writes on. See `linkRunAtClassing`.
  */
 export async function linkRunToTask(
   tx: LinkTx,
-  input: { companyId: string; runId: string; issueId: string },
+  input: { companyId: string; runId: string; issueId: string; passesOn: boolean },
 ): Promise<void> {
   const [run] = await tx.select({ id: heartbeatRuns.id }).from(heartbeatRuns)
     .where(and(eq(heartbeatRuns.id, input.runId), eq(heartbeatRuns.companyId, input.companyId)));
@@ -355,7 +366,7 @@ export async function linkRunToTask(
     await addUnprovenWrite(tx, input);
     return;
   }
-  await tx.insert(runAccessTasks).values(input).onConflictDoNothing();
+  await insertRunLinks(tx, [input]);
   const worksFor = await runWorksFor(tx, input);
   await addTaskPeople(tx, {
     companyId: input.companyId, issueId: input.issueId, source: "from_run", userIds: worksFor.userIds, fromIssueIds: worksFor.wakeTaskIds,
@@ -363,24 +374,56 @@ export async function linkRunToTask(
 }
 
 /**
- * The runs a run takes its links over from at classing: the run it retries,
- * the run that started it as a helper, and the agent run that caused its wake.
+ * Writes links of one run. A mark is only ever raised: a link that is already
+ * there turns from false to true, never back. Pass each task once, sorted by id.
+ */
+async function insertRunLinks(
+  tx: LinkTx,
+  links: Array<{ companyId: string; runId: string; issueId: string; passesOn: boolean }>,
+): Promise<void> {
+  const insert = tx.insert(runAccessTasks).values(links);
+  if (links.every((link) => !link.passesOn)) {
+    await insert.onConflictDoNothing();
+    return;
+  }
+  await insert.onConflictDoUpdate({
+    target: [runAccessTasks.runId, runAccessTasks.issueId],
+    set: { passesOn: true },
+    setWhere: sql`excluded.passes_on and not ${runAccessTasks.passesOn}`,
+  });
+}
+
+/** The runs a run continues: the run it retries and the run that started it as a helper. */
+function continuedRunIds(
+  run: { id: string; retryOfRunId: string | null },
+  context: Record<string, unknown> | null,
+): string[] {
+  return distinctIds([run.retryOfRunId, context?.retryOfRunId, context?.parentRunId]
+    .map((id) => (typeof id === "string" ? id : null))).filter((id) => id !== run.id);
+}
+
+/**
+ * The runs a run takes its links over from at classing: the runs it continues
+ * and the agent run that caused its wake.
  */
 function classingSourceRunIds(
   run: { id: string; retryOfRunId: string | null },
   context: Record<string, unknown> | null,
   cause: Awaited<ReturnType<typeof wakeCauseOfRun>>,
 ): string[] {
-  return distinctIds([
-    run.retryOfRunId, context?.retryOfRunId as string | undefined, context?.parentRunId as string | undefined,
-    cause.type === "agent" ? cause.runId : null,
-  ].map((id) => (typeof id === "string" ? id : null))).filter((id) => id !== run.id);
+  return distinctIds([...continuedRunIds(run, context), cause.type === "agent" ? cause.runId : null])
+    .filter((id) => id !== run.id);
 }
 
 /**
  * F21, run classing: in the classing transaction the run takes over the links
  * of the run it continues or retries and of the agent run that caused its
  * wake (a helper run inherits), then links its wake's task.
+ *
+ * PAR-22315: a run it continues hands over every link with its mark; the
+ * causing agent run hands over only the links that pass on, so a task that run
+ * only wrote on does not limit the runs it wakes. The current wake task of
+ * every source always passes on, also when that source was never classed.
  */
 export async function linkRunAtClassing(
   tx: LinkTx,
@@ -392,18 +435,22 @@ export async function linkRunAtClassing(
   const context = (run.contextSnapshot ?? null) as Record<string, unknown> | null;
   const cause = await wakeCauseOfRun(tx, { ...run, contextSnapshot: context });
   const sources = classingSourceRunIds(run, context, cause).filter((id) => isUuidLike(id));
-  const inheritedRaw: string[] = [];
+  const continued = new Set(continuedRunIds(run, context));
+  // One entry per task over all sources: an upsert cannot hit the same row twice.
+  const inherited = new Map<string, boolean>();
   for (const sourceRunId of sources) {
-    inheritedRaw.push(...await runAccessTaskIds(tx, { companyId: input.companyId, runId: sourceRunId }));
+    for (const link of await runLinksWithMarks(tx, { companyId: input.companyId, runId: sourceRunId })) {
+      if (!link.passesOn && !continued.has(sourceRunId)) continue;
+      inherited.set(link.issueId, link.passesOn || inherited.get(link.issueId) === true);
+    }
   }
   // Insert in canonical issueId order so FK KEY SHARE locks are acquired deterministically.
-  const inherited = distinctIds(inheritedRaw).sort();
-  if (inherited.length > 0) {
-    await tx.insert(runAccessTasks).values(inherited.map((issueId) => ({ companyId: input.companyId, runId: run.id, issueId })))
-      .onConflictDoNothing();
-  }
+  const links = [...inherited.keys()].sort().map((issueId) => ({
+    companyId: input.companyId, runId: run.id, issueId, passesOn: inherited.get(issueId)!,
+  }));
+  if (links.length > 0) await insertRunLinks(tx, links);
   const bound = await loadRunBoundIssue(tx as Db, run);
-  if (bound) await linkRunToTask(tx, { companyId: input.companyId, runId: run.id, issueId: bound.id });
+  if (bound) await linkRunToTask(tx, { companyId: input.companyId, runId: run.id, issueId: bound.id, passesOn: true });
 }
 
 /** The live people of a task, for tests and the stage 1c reader. */

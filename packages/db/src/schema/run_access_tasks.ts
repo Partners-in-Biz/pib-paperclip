@@ -1,4 +1,4 @@
-import { foreignKey, index, pgTable, timestamp, uniqueIndex, uuid } from "drizzle-orm/pg-core";
+import { boolean, foreignKey, index, pgTable, timestamp, uniqueIndex, uuid } from "drizzle-orm/pg-core";
 import { companies } from "./companies.js";
 import { heartbeatRuns } from "./heartbeat_runs.js";
 import { issues } from "./issues.js";
@@ -6,7 +6,7 @@ import { issues } from "./issues.js";
 /**
  * The tasks a run works on (PAR-16697 plan rev 4, "Target design" 2; migration
  * 0468). A run's people are the live people of these tasks at call time. Only
- * `linkRunToTask` (stage 1b) writes rows; stage 1a only reads them.
+ * `linkRunToTask` and `linkRunAtClassing` write rows.
  */
 export const runAccessTasks = pgTable(
   "run_access_tasks",
@@ -15,6 +15,12 @@ export const runAccessTasks = pgTable(
     companyId: uuid("company_id").notNull().references(() => companies.id, { onDelete: "cascade" }),
     runId: uuid("run_id").notNull().references(() => heartbeatRuns.id, { onDelete: "cascade" }),
     issueId: uuid("issue_id").notNull(),
+    /**
+     * Whether a run this run wakes takes the link over (PAR-22315, migration
+     * 0477): true for a task the run was woken for or took over, false for one
+     * it only wrote on. The default is the safe side. Only ever raised.
+     */
+    passesOn: boolean("passes_on").notNull().default(true),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   },
   (table) => ({
