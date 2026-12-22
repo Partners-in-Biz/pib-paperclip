@@ -124,6 +124,7 @@ export function formatIssueIdentifierLink(
 
 const EXECUTION_REVIEW_PARTICIPANT_RECOVERY_RETRY_REASON =
   "execution_review_participant_recovery";
+const ISSUE_MONITOR_PAUSE_DEFER_MS = 5 * 60 * 1000;
 
 // Construction only binds dependencies. Scheduler calls retain the existing queue admission gates.
 export function createHeartbeatScheduling(
@@ -654,6 +655,46 @@ export function createHeartbeatScheduling(
     }
   }
 
+  // A pause is temporary (a release pauses every agent), so a scheduled monitor
+  // waits it out: same attempt count, next check moved ahead so it neither stays
+  // due nor crowds live monitors out of the tick batch.
+  async function deferIssueMonitorIfAgentPaused(
+    claimed: IssueMonitorDispatchRow,
+    targetAgentId: string,
+    input: Pick<Parameters<typeof dispatchClaimedIssueMonitor>[1],
+      "now" | "actorType" | "actorId" | "agentId" | "runId" | "activitySource">,
+  ) {
+    const agent = await getAgent(targetAgentId);
+    if (agent?.companyId !== claimed.companyId || agent.status !== "paused") return null;
+
+    const reason = `agent_paused:${agent.pauseReason ?? "unspecified"}`;
+    const nextCheckAt = new Date(input.now.getTime() + ISSUE_MONITOR_PAUSE_DEFER_MS).toISOString();
+    const publications: ActivityPublication[] = [];
+    await db.transaction(async (tx) => {
+      await notifyDeliveryWork(tx, DELIVERY_QUEUES.issueMonitors);
+      await notifyStatusCardIssueChange(tx, claimed.companyId);
+      // Patch the stored JSON in place: the normalized policy redacts
+      // externalRef, which quota recovery still needs.
+      const deferred = await tx.update(issues).set({
+        monitorNextCheckAt: new Date(nextCheckAt),
+        monitorWakeRequestedAt: null,
+        executionPolicy: sql`jsonb_set(${issues.executionPolicy}, '{monitor,nextCheckAt}', to_jsonb(${nextCheckAt}::text))`,
+        executionState: sql`jsonb_set(${issues.executionState}, '{monitor,nextCheckAt}', to_jsonb(${nextCheckAt}::text))`,
+        updatedAt: input.now,
+      }).where(issueMonitorClaimCondition(claimed)).returning({ id: issues.id });
+      if (deferred.length === 0) return;
+      await logActivity(tx as unknown as Db, {
+        companyId: claimed.companyId, actorType: input.actorType, actorId: input.actorId,
+        agentId: input.agentId, runId: input.runId, action: "issue.monitor_deferred",
+        entityType: "issue", entityId: claimed.id,
+        details: { nextCheckAt, checkedAt: input.now.toISOString(),
+          attemptCount: claimed.monitorAttemptCount ?? 0, reason, source: input.activitySource },
+      }, publications);
+    });
+    for (const publication of publications) publishActivity(publication);
+    return { outcome: "skipped" as const, reason };
+  }
+
   async function dispatchClaimedIssueMonitor(
     claimed: IssueMonitorDispatchRow,
     input: {
@@ -722,6 +763,13 @@ export function createHeartbeatScheduling(
             "The previous reviewer run reached provider quota. Resume this execution-review stage now that the quota wait has elapsed.",
         }
       : {};
+
+    // Before the limit check: a timeout that passes during a pause must still
+    // get its recovery wake, which a paused agent could not receive.
+    if (input.clearOnClientError) {
+      const deferred = await deferIssueMonitorIfAgentPaused(claimed, targetAgentId, input);
+      if (deferred) return deferred;
+    }
 
     if (clearReason) {
       return clearIssueMonitorAndRecover({
@@ -888,6 +936,9 @@ export function createHeartbeatScheduling(
     } catch (err) {
       if (err instanceof HttpError && err.status >= 400 && err.status < 500) {
         if (input.clearOnClientError) {
+          // The agent may have been paused after the check above.
+          const deferred = await deferIssueMonitorIfAgentPaused(claimed, targetAgentId, input);
+          if (deferred) return deferred;
           await db.transaction(async tx => {
             await notifyIssueReviewState(tx, { companyId: claimed.companyId, issueId: claimed.id });
             await tx

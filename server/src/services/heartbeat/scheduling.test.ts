@@ -214,6 +214,21 @@ describe.skipIf(!postgres.supported)("heartbeat scheduling database boundary", (
     expect(await readIssue(f.issue.id)).toMatchObject({ monitorNextCheckAt: null });
   });
 
+  it("defers a monitor when the agent is paused after the check but before the wake", async () => {
+    const f = await fixture();
+    f.deps.enqueueWakeup.mockImplementationOnce(async () => {
+      await db.update(agents).set({ status: "paused", pauseReason: "maintenance" }).where(eq(agents.id, f.agent.id));
+      throw conflict("Agent is paused");
+    });
+    expect(await f.scheduler.tickTimers(now)).toEqual({ checked: 1, enqueued: 0, skipped: 1 });
+    expect(f.deps.enqueueWakeup).toHaveBeenCalledOnce();
+    expect(await readIssue(f.issue.id)).toMatchObject({
+      monitorNextCheckAt: new Date(now.getTime() + 5 * 60_000), monitorWakeRequestedAt: null, monitorAttemptCount: 0,
+    });
+    const actions = await db.select({ action: activityLog.action }).from(activityLog).where(eq(activityLog.entityId, f.issue.id));
+    expect(actions).toEqual([{ action: "issue.monitor_deferred" }]);
+  });
+
   it("lets a human check a blocked task without resuming automatic checks", async () => {
     const f = await fixture();
     await db.update(issues).set({ status: "blocked" }).where(eq(issues.id, f.issue.id));

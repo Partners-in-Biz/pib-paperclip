@@ -170,7 +170,7 @@ describeEmbeddedPostgres("issue monitor scheduler", () => {
   });
 
   async function seedFixture(input?: {
-    agentStatus?: "active" | "paused";
+    agentStatus?: "active" | "paused" | "terminated";
     issueStatus?: "in_progress" | "in_review";
     monitorAttemptCount?: number;
     monitor?: Record<string, unknown>;
@@ -514,7 +514,7 @@ describeEmbeddedPostgres("issue monitor scheduler", () => {
     expect(await db.select().from(issueRecoveryActions)).toMatchObject([{ ownerType: "board", evidence: { runId: sourceRunId } }]);
   });
 
-  it("wakes a cross-agent review participant for provider quota monitors", async () => {
+  async function seedQuotaReviewFixture() {
     const sourceRunId = randomUUID();
     const { companyId, issueId, agentId: assigneeAgentId } = await seedFixture({
       issueStatus: "in_review",
@@ -568,6 +568,11 @@ describeEmbeddedPostgres("issue monitor scheduler", () => {
       contextSnapshot: { issueId },
       resultJson: { executionRecovery: { kind: "bootstrap", providerWorkStarted: false } },
     });
+    return { sourceRunId, companyId, issueId, participantAgentId };
+  }
+
+  it("wakes a cross-agent review participant for provider quota monitors", async () => {
+    const { sourceRunId, participantAgentId } = await seedQuotaReviewFixture();
     const heartbeat = heartbeatService(db);
     const tickAt = new Date("2026-04-11T12:31:00.000Z");
     const result = await heartbeat.tickTimers(tickAt);
@@ -670,8 +675,84 @@ describeEmbeddedPostgres("issue monitor scheduler", () => {
     expect(await db.select().from(heartbeatRuns).where(eq(heartbeatRuns.agentId, agentId))).toHaveLength(0);
   });
 
+  async function readMonitor(issueId: string) {
+    const [issue] = await db.select().from(issues).where(eq(issues.id, issueId));
+    const deferrals = await db.select().from(activityLog).where(eq(activityLog.entityId, issueId))
+      .then((rows) => rows.filter((row) => row.action === "issue.monitor_deferred"));
+    return { issue: issue!, deferrals };
+  }
+
+  it.each(["maintenance", "manual"] as const)("defers a due monitor during a %s pause and fires it once after unpause", async (pauseReason) => {
+    const { issueId, agentId, companyId } = await seedFixture({
+      agentStatus: "paused",
+      monitorAttemptCount: 2,
+      monitor: { serviceName: "Deploy provider", externalRef: "deploy-123", maxAttempts: 5 },
+    });
+    await db.update(agents).set({ pauseReason }).where(eq(agents.id, agentId));
+    const heartbeat = heartbeatService(db);
+    const tickAt = new Date("2026-04-11T12:31:00.000Z");
+    const deferredTo = new Date("2026-04-11T12:36:00.000Z");
+
+    expect((await heartbeat.tickTimers(tickAt)).skipped).toBe(1);
+
+    const { issue, deferrals } = await readMonitor(issueId);
+    expect(issue).toMatchObject({
+      monitorNextCheckAt: deferredTo, monitorWakeRequestedAt: null, monitorAttemptCount: 2, monitorNotes: "Check deploy",
+    });
+    expect(issue.executionPolicy).toMatchObject({ monitor: {
+      nextCheckAt: deferredTo.toISOString(), serviceName: "Deploy provider", externalRef: "deploy-123", maxAttempts: 5,
+    } });
+    expect(issue.executionState).toMatchObject({ monitor: {
+      status: "scheduled", nextCheckAt: deferredTo.toISOString(), externalRef: "deploy-123", attemptCount: 2,
+    } });
+    expect(deferrals).toMatchObject([{ details: { reason: `agent_paused:${pauseReason}`, attemptCount: 2 } }]);
+    expect(await heartbeat.nextIssueMonitorAt()).toBe(deferredTo.getTime());
+    expect(await db.select().from(agentWakeupRequests).where(eq(agentWakeupRequests.companyId, companyId))).toHaveLength(0);
+
+    await db.update(agents).set({ status: "active", pauseReason: null }).where(eq(agents.id, agentId));
+    expect((await heartbeat.tickTimers(deferredTo)).enqueued).toBe(1);
+    expect((await heartbeat.tickTimers(new Date("2026-04-11T12:42:00.000Z"))).enqueued).toBe(0);
+    await waitForHeartbeatIdle();
+    const wakes = await db.select().from(agentWakeupRequests).where(eq(agentWakeupRequests.companyId, companyId));
+    expect(wakes.filter((wake) => wake.reason === "issue_monitor_due")).toHaveLength(1);
+    expect((await readMonitor(issueId)).issue).toMatchObject({ monitorNextCheckAt: null, monitorAttemptCount: 3 });
+  });
+
+  it("defers a provider quota monitor while the review participant is paused", async () => {
+    const { issueId, participantAgentId, sourceRunId } = await seedQuotaReviewFixture();
+    await db.update(agents).set({ status: "paused", pauseReason: "maintenance" }).where(eq(agents.id, participantAgentId));
+
+    await heartbeatService(db).tickTimers(new Date("2026-04-11T12:31:00.000Z"));
+
+    const { issue, deferrals } = await readMonitor(issueId);
+    expect(issue.monitorNextCheckAt).toEqual(new Date("2026-04-11T12:36:00.000Z"));
+    expect(issue.executionPolicy).toMatchObject({ monitor: { externalRef: sourceRunId } });
+    expect(deferrals).toMatchObject([{ details: { reason: "agent_paused:maintenance" } }]);
+    expect(await db.select().from(heartbeatRuns).where(eq(heartbeatRuns.retryOfRunId, sourceRunId))).toHaveLength(0);
+  });
+
+  it("recovers a monitor that timed out during a pause once the agent is unpaused", async () => {
+    const { issueId, agentId } = await seedFixture({
+      agentStatus: "paused",
+      monitor: { timeoutAt: "2026-04-11T12:33:00.000Z", recoveryPolicy: "wake_owner" },
+    });
+    const heartbeat = heartbeatService(db);
+    await heartbeat.tickTimers(new Date("2026-04-11T12:31:00.000Z"));
+    await heartbeat.tickTimers(new Date("2026-04-11T12:36:00.000Z"));
+    expect((await readMonitor(issueId)).issue.monitorNextCheckAt).toEqual(new Date("2026-04-11T12:41:00.000Z"));
+
+    await db.update(agents).set({ status: "active" }).where(eq(agents.id, agentId));
+    await heartbeat.tickTimers(new Date("2026-04-11T12:41:00.000Z"));
+
+    expect(parseIssueExecutionState((await readMonitor(issueId)).issue.executionState)?.monitor).toMatchObject({
+      status: "cleared", clearReason: "timeout_exceeded",
+    });
+    const wakes = await db.select().from(agentWakeupRequests).where(eq(agentWakeupRequests.agentId, agentId));
+    expect(wakes.map((wake) => wake.reason)).toContain("issue_monitor_recovery");
+  });
+
   it("clears due monitors that cannot be dispatched and records a skip", async () => {
-    const { issueId } = await seedFixture({ agentStatus: "paused" });
+    const { issueId } = await seedFixture({ agentStatus: "terminated" });
     const heartbeat = heartbeatService(db);
     const tickAt = new Date("2026-04-11T12:31:00.000Z");
 
