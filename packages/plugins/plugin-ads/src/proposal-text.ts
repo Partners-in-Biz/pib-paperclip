@@ -89,7 +89,7 @@ export function numberLines(p: ProposalRow, currency: string, where: "page" | "i
   } else if (p.kind === "create_ad_creative") {
     lines.push(`Creative: **${String(x.name)}** on ${String(x.accountName)} (${String(x.platform)})`);
     lines.push(`Page: ${String(x.pageId)}`);
-    lines.push(`Media: ${String(x.imageHash) ? `image ${String(x.imageHash)}` : `video ${String(x.videoId)}`}`);
+    lines.push(`Media: ${x.videoId ? `video ${String(x.videoId)}, thumbnail image ${String(x.imageHash)}` : `image ${String(x.imageHash)}`}`);
     lines.push(`Headline: "${String(x.headline)}"`);
     lines.push(`Body: "${String(x.body)}"`);
     lines.push(`CTA: ${String(x.cta)}`);

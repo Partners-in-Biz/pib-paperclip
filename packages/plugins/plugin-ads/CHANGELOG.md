@@ -1,5 +1,9 @@
 # Ads changelog
 
+## 0.7.1
+
+- src-only (PAR-22505): a Meta video creative needs a thumbnail. `create_ad_creative` now requires `imageHash` (the image, or the video's thumbnail sent with `videoId`) and `video_data` carries it as `image_hash`; a video proposal without one is refused at intake. A video creative approved before this release fails with a plain message: propose it again. The approval text no longer shows a video creative as "image null". Not yet proven by a live Meta write. No migration, no capability change. Rollback: deploy 0.7.0.
+
 ## 0.7.0
 
 - (PAR-22252): new proposal kind `create_campaign_set`: one approval for a whole Meta campaign (one ad set, 1 to 6 image ads), built from a brief and checked again before a run. The image check and the duplicate-name check read the ad account live. Running it comes in the next version; until then a run is refused before anything is sent. An unknown proposal kind now throws in every check instead of passing. Migration 015 only widens the kind check. No capability change. Rollback: deploy the version before; the migration may stay, but first cancel any open `create_campaign_set` proposal, which older code cannot show.

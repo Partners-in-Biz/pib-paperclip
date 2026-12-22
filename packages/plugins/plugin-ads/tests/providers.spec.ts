@@ -525,14 +525,20 @@ describe("Google Ads: changing (only ever called from an approved proposal)", ()
 
   it("maps a video creative into video_data: message = body, title = headline", async () => {
     const { fetchImpl, seen } = scripted([[/POST .*\/act_123456\/adcreatives/, { body: { id: "cr-2" } }]]);
-    await metaProvider.createAdCreative(env(metaApp(), fetchImpl), token, accountRef, { name: "Video", pageId: "111", videoId: "vid-1", link: "https://example.com", headline: "Head", body: "Primary", cta: "LEARN_MORE" });
+    await metaProvider.createAdCreative(env(metaApp(), fetchImpl), token, accountRef, { name: "Video", pageId: "111", videoId: "vid-1", imageHash: "thumb-1", link: "https://example.com", headline: "Head", body: "Primary", cta: "LEARN_MORE" });
     const sent = new URLSearchParams(seen[0]!.body);
     expect(sent.has("creative")).toBe(false);
     expect(sent.get("name")).toBe("Video");
     const story = JSON.parse(sent.get("object_story_spec")!);
     expect(story.page_id).toBe("111");
     expect(story.link_data).toBeUndefined();
-    expect(story.video_data).toEqual({ video_id: "vid-1", message: "Primary", title: "Head", call_to_action: { type: "LEARN_MORE", value: { link: "https://example.com" } } });
+    expect(story.video_data).toEqual({ video_id: "vid-1", message: "Primary", title: "Head", call_to_action: { type: "LEARN_MORE", value: { link: "https://example.com" } }, image_hash: "thumb-1" });
+  });
+
+  it("refuses a video creative without a thumbnail, before any request (PAR-22505)", async () => {
+    const { fetchImpl, seen } = scripted([]);
+    await expect(metaProvider.createAdCreative(env(metaApp(), fetchImpl), token, accountRef, { name: "Video", pageId: "111", videoId: "vid-1", link: "https://example.com", headline: "Head", body: "Primary", cta: "LEARN_MORE" })).rejects.toThrow(/thumbnail/);
+    expect(seen).toHaveLength(0);
   });
 
   it("switches the campaign's paused ads, then its paused ad sets, ACTIVE, leaving active and archived ones alone", async () => {

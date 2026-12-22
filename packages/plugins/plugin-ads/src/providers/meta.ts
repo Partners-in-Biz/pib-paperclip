@@ -463,6 +463,8 @@ export const metaProvider: AdsProvider = {
   async createAdCreative(env, token, account, request) {
     // Meta: `message` is the primary text above the media, `name` (link) / `title` (video) the headline under it. The caption (display URL) is
     // sent only from its own field (PAR-20655).
+    // A video creative approved before the thumbnail was required (PAR-22505) stops here, before Meta.
+    if (request.videoId && !request.imageHash) throw new AdsError("A video creative needs a thumbnail image (imageHash). Propose it again with one.");
     const cta = { type: request.cta, value: { link: request.link } };
     const storySpec = request.videoId
       ? {
@@ -472,7 +474,7 @@ export const metaProvider: AdsProvider = {
             title: request.headline,
             ...(request.caption ? { link_description: request.caption } : {}),
             call_to_action: cta,
-            ...(request.imageHash ? { image_hash: request.imageHash } : {}),
+            image_hash: request.imageHash,
           },
         }
       : {

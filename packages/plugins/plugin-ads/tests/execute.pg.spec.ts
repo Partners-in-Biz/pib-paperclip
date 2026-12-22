@@ -430,6 +430,10 @@ describe.skipIf(!available)("an approved Meta chain that delivers", () => {
     expect(ad.params).toMatchObject({ adset_id: "as-77", status: "PAUSED" });
     expect(JSON.parse(ad.params.creative!)).toEqual({ creative_id: "cr-77" });
     expect([adOn.params.status, adSetOn.params.status, campaignOn.params.status]).toEqual(["ACTIVE", "ACTIVE", "ACTIVE"]);
+
+    // A video creative goes the same way and carries its thumbnail (PAR-22505).
+    await run(CREATE_AD_CREATIVE(accountId, { videoId: "vid-9", imageHash: "thumb-9" }));
+    expect(JSON.parse(posts.at(-1)!.params.object_story_spec!).video_data).toMatchObject({ video_id: "vid-9", image_hash: "thumb-9" });
   });
 });
 
@@ -488,9 +492,9 @@ describe.skipIf(!available)("running ad creatives and ads", () => {
     expect(w.mock.writes).toEqual([{ op: "create_ad", accountExternalId: "555-666-7777", name: "Q4 ad", adSetExternalId: "77", creativeExternalId: "", videoAd, status: "paused" }]);
   });
 
-  it("validates creative input: exactly one of image or video, non-https link, headline and body lengths", async () => {
-    expect(await refusal(propose(w, CREATE_AD_CREATIVE(accountId, { imageHash: "hash", videoId: "vid123" })))).toMatchObject({ message: expect.stringContaining("exactly one") });
-    expect(await refusal(propose(w, CREATE_AD_CREATIVE(accountId, { imageHash: null, videoId: null })))).toMatchObject({ message: expect.stringContaining("exactly one") });
+  it("validates creative input: a video needs its thumbnail, non-https link, headline and body lengths", async () => {
+    expect(await refusal(propose(w, CREATE_AD_CREATIVE(accountId, { imageHash: null, videoId: "vid123" })))).toMatchObject({ message: expect.stringContaining("A video creative needs a thumbnail") });
+    expect(await refusal(propose(w, CREATE_AD_CREATIVE(accountId, { imageHash: null, videoId: null })))).toMatchObject({ message: expect.stringContaining("Supply imageHash") });
     expect(await refusal(propose(w, CREATE_AD_CREATIVE(accountId, { link: "http://insecure.com" })))).toMatchObject({ message: expect.stringContaining("https") });
     expect(await refusal(propose(w, CREATE_AD_CREATIVE(accountId, { headline: "" })))).toMatchObject({ message: expect.stringContaining("headline") });
   });
