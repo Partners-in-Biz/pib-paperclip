@@ -1,4 +1,4 @@
-import { causingRunIdsOfContext, stampWakeCausingActor, wakeCausingActorFromStoredWake } from "./causing-actor.js";
+import { causingRunIdsOfContext, readWakeCause, setOtherCausingRunIds, stampWakeCausingActor, wakeCausingActorFromStoredWake } from "./causing-actor.js";
 import {
   MEMBER_AGENT_NOT_LISTED_MESSAGE, MEMBER_RESTRICTED_AGENT_NOT_LISTED, MemberAgentNotListedError, runPersonMayUseAgent,
 } from "./member-agent-list.js";
@@ -5709,6 +5709,21 @@ export function createHeartbeatQueue(db: Db, dependencies: HeartbeatQueueDepende
             adoptedCommentIds = await undeliveredLegacyUserCommentIds(tx as unknown as Db,
               agent.companyId, issueId, agentId, adoptedCommentIds);
           }
+          const newRunContext: Record<string, unknown> = adoptedComments.length
+            ? withQueuedCommentIdsInRunContext(
+                enrichedContextSnapshot,
+                adoptedCommentIds,
+                adoptedComments.map((wake) => wake.id),
+              )
+            : enrichedContextSnapshot;
+          // PAR-22389: adopting a deferred wake is a fold, so its causing runs stay on the run.
+          if (adoptedComments.length) {
+            setOtherCausingRunIds(newRunContext, readWakeCause(newRunContext), [
+              ...causingRunIdsOfContext(newRunContext),
+              ...adoptedComments.flatMap((wake) =>
+                causingRunIdsOfContext(parseObject(parseObject(wake.payload)[DEFERRED_WAKE_CONTEXT_KEY]))),
+            ]);
+          }
           await notifyChatRunMilestones(tx, { companyId: agent.companyId, issueId: issueId ?? undefined });
           const newRun = await tx
             .insert(heartbeatRuns)
@@ -5726,13 +5741,7 @@ export function createHeartbeatQueue(db: Db, dependencies: HeartbeatQueueDepende
               retryOfRunId: failedChatRetry
                 ? durableRequest!.failedRunRetry!.failedRunId
                 : opts.failedRunId ?? automaticParentRunId,
-              contextSnapshot: adoptedComments.length
-                ? withQueuedCommentIdsInRunContext(
-                    enrichedContextSnapshot,
-                    adoptedCommentIds,
-                    adoptedComments.map((wake) => wake.id),
-                  )
-                : enrichedContextSnapshot,
+              contextSnapshot: newRunContext,
               sessionIdBefore: explicitContinuation ? null : sessionBefore,
               continuationAttempt,
               ...(reconciledSourceRunId

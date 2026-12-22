@@ -269,12 +269,51 @@ describe("coalesced wake cause", () => {
   });
 });
 
-// PAR-22389: a replay that names only the wake cause would lose the other causing runs.
-it("passes the causing runs on wherever the queue replays a stored wake", () => {
-  const source = readFileSync(new URL("./queue.ts", import.meta.url), "utf8");
-  const replays = [...source.matchAll(/causingActor: wakeCausingActorFromStoredWake\(\w+, (\w+)\),\n(.*)\n/g)];
-  expect(replays).toHaveLength(source.match(/wakeCausingActorFromStoredWake\(/g)!.length);
-  for (const [, context, nextLine] of replays) {
-    expect(nextLine!.trim()).toBe(`replayedCausingRunIds: causingRunIdsOfContext(${context}),`);
+// PAR-22389: a replay that does not name the stored causing runs loses them.
+describe("replays of a stored wake", () => {
+  /** Every `enqueueWakeup(` / `wakeup(` call of a source text, with its top-level arguments. */
+  function wakeCalls(source: string) {
+    return [...source.matchAll(/(?<!function )\b(?:enqueueWakeup|wakeup)\(/g)].map((match) => {
+      const start = match.index! + match[0].length;
+      const args: string[] = [];
+      let depth = 1;
+      let from = start;
+      let index = start;
+      for (; index < source.length && depth > 0; index += 1) {
+        const char = source[index]!;
+        if ("([{".includes(char)) depth += 1;
+        else if (")]}".includes(char)) depth -= 1;
+        if ((char === "," && depth === 1) || depth === 0) {
+          args.push(source.slice(from, index).trim());
+          from = index + 1;
+        }
+      }
+      return { line: source.slice(0, start).split("\n").length, args: args.filter(Boolean) };
+    });
   }
+
+  // A replay hands the stored wake's id over as the third argument, or reads the stored wake or its context.
+  function isReplay(call: { args: string[] }) {
+    return /\bcausingActor\b/.test(call.args[1] ?? "") &&
+      (call.args.length > 2 || /wakeCausingActorFromStoredWake\(|_paperclipWakeContext|DEFERRED_WAKE_CONTEXT_KEY/.test(call.args[1]!));
+  }
+
+  it("tells a replay from a new wake", () => {
+    const [fresh, byId, byContext] = wakeCalls(`
+      await enqueueWakeup(a, { causingActor: actor, payload: { issueId } });
+      await enqueueWakeup(a, { causingActor: actor, payload: { issueId } }, wake.id);
+      await wakeup(a, { causingActor: actor, contextSnapshot: { ...parse(payload._paperclipWakeContext) } });
+    `);
+    expect([fresh, byId, byContext].map((call) => isReplay(call!))).toEqual([false, true, true]);
+  });
+
+  it("pass its causing runs on everywhere in the server", () => {
+    const root = fileURLToPath(new URL("../../", import.meta.url));
+    const replays = readdirSync(root, { recursive: true, encoding: "utf8" })
+      .filter((file) => file.endsWith(".ts") && !file.endsWith(".test.ts") && !file.includes("__tests__"))
+      .flatMap((file) => wakeCalls(readFileSync(path.join(root, file), "utf8")).filter(isReplay)
+        .map((call) => ({ at: `${file}:${call.line}`, options: call.args[1]! })));
+    expect(replays.length).toBeGreaterThanOrEqual(7);
+    expect(replays.filter(({ options }) => !/replayedCausingRunIds: causingRunIdsOfContext\(/.test(options)).map(({ at }) => at)).toEqual([]);
+  });
 });

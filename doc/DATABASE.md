@@ -1141,8 +1141,9 @@ it to false.
 
 When wakes fold into one run, the run context keeps one wake cause (`wakeCause`)
 and lists the other causing runs in `wakeOtherCausingRunIds` (PAR-22389). Only
-the server writes that key; a caller's value is stripped, and a replayed stored
-wake keeps it. Classing and the reader at call time count those runs as causing
+the server writes that key; a caller's value is stripped. A replay of a stored
+wake passes the stored runs on (`replayedCausingRunIds`), and a new run that
+adopts deferred comment wakes takes over theirs. Classing and the reader at call time count those runs as causing
 runs. `runWorksFor` does not read them, so their people limit the run but are
 not put on the tasks it writes on.
 
