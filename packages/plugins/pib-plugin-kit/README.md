@@ -202,6 +202,8 @@ Core keeps sending the run's person in `onBehalfOfUserId` for older kits, also f
 
 `MailSendRequested.cold?: boolean`: a step of a campaign built from an ICP, or mail to a contact tagged `outbound:*`. The Mailbox (0.15.0) never sends a cold request through the email provider (Resend, Amazon SES: their terms forbid cold mail) or the default account, under any `prefer`, and never falls back; with no cold lane yet it fails for good, unless the company is in dry run (mock outbox). Campaigns 0.43.0 sets it. **Release order:** kit, Mailbox, then Campaigns.
 
+`mail.cold-lane.state` (`MAIL_EVENTS.coldLaneState`, kit 0.59.0, Mailbox 0.24.0): `ColdLaneState` says whether the cold lane is open, its transport and the health of its domains. Read it with `readColdLaneState` (null for anything malformed) and decide with `coldLaneIsOpen`: closed when missing, older than 24 hours, dated in the future or without a transport.
+
 ## Prospecting joins the PiB plugins (0.43.0, PAR-20827)
 
 `PIB_PLUGINS.prospecting` (`partnersinbiz.prospecting`) is new, so it is also in `GUARDED_PLUGINS` (17), `PLUGIN_AREAS` (`prospecting`) and the Cockpit and Setup listener lists. Setup holds a company's `enforce` switch until Prospecting confirms the access revision, so the kit bump, Setup and Prospecting 0.1.0 go out in one release (W1-02 finding). New permission resources `prospecting.leads` and `prospecting.settings` are in no preset. `CAMPAIGNS_ROUTE_CALLERS` (`[prospecting]`) and `CAMPAIGNS_ROUTE_EVENTS` are the allow-list and event names of Campaigns' request/reply routes; nothing subscribes until Campaigns W1-14.

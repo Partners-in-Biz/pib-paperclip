@@ -22,11 +22,12 @@
  * - each channel is configured; who can actually receive each channel.
  */
 import type { PluginContext } from "@paperclipai/plugin-sdk";
-import { CLAIM_TERMS, isModuleEnabled, PIB_PLUGINS, safeFetch, scoreCreative, CREATIVE_PASS_SCORE } from "@partnersinbiz/pib-plugin-kit";
+import { CLAIM_TERMS, isModuleEnabled, PIB_PLUGINS, safeFetch, scoreCreative, coldLaneIsOpen, CREATIVE_PASS_SCORE, type ColdLaneState } from "@partnersinbiz/pib-plugin-kit";
 import { CHANNEL_LABELS, isMessagingChannel, smsLength, SMS_MAX_CHARS, SMS_SEGMENT_WARN, hasOptOutInstruction, withOptOutLine, WHATSAPP_SESSION_MAX, WHATSAPP_TEMPLATE_MAX, type Channel, type MessagingChannel } from "./channels.js";
 import { launchAudience, channelsUsed, type LaunchAudience } from "./audience.js";
 import { campaignMergeValues, countContactsInCountry, listSenderIdentityRows } from "./db.js";
 import { isColdCampaign } from "./client-exclusion.js";
+import { readColdLane } from "./cold-lane.js";
 import { launchPlan } from "./tranche-approval.js";
 import { readCampaignPreferences, readEmailBasisGate, type EmailBasisGate } from "./preferences.js";
 import { BUILT_IN_MERGE_KEYS, MERGE_TOKEN_SOURCE, stepChannel, type CampaignDraft, type CampaignStepDraft } from "./domain.js";
@@ -93,6 +94,10 @@ export interface PreflightFacts {
   emailGate?: EmailBasisGate | null;
   /** W1-08: how many of the eligible contacts are in the UK (country GB). Null: the read failed. Missing: not gathered. */
   gbContacts?: number | null;
+  /** S5-14: the cold lane as the Mailbox last announced it, for a cold campaign. Null: missing or unreadable. Missing: not gathered. */
+  coldLane?: ColdLaneState | null;
+  /** This check decides a launch that is happening now, so a lane not proven open is an error. */
+  launching?: boolean;
 }
 
 /** W1-08: the footer must name our address when the gate is on or the campaign is cold (icp). */
@@ -175,6 +180,24 @@ export function evaluatePreflight(facts: PreflightFacts): PreflightResult {
   if (facts.gbContacts !== undefined && isColdCampaign({ icpId: campaign.icpId ?? null }) && !(campaign.liAssessment ?? "").trim()) {
     if (facts.gbContacts === null) add("error", "li-assessment-unknown", "Could not check whether UK contacts are in the audience, so the legitimate-interest assessment cannot be waived.", "try again");
     else if (facts.gbContacts > 0) add("error", "no-li-assessment", `${facts.gbContacts} UK contact${facts.gbContacts === 1 ? " is" : "s are"} in the audience and the campaign has no legitimate-interest assessment (UK cold email to named staff is personal data).`, "write the legitimate-interest assessment on the campaign");
+  }
+
+  // S5-14: a cold email leaves from a lane mailbox, so it is the lane's domains that must be healthy, not the campaign sender's.
+  const coldEmail = isColdCampaign({ icpId: campaign.icpId ?? null }) && used.includes("email");
+  if (coldEmail && facts.coldLane !== undefined) {
+    const lane = facts.coldLane;
+    const open = coldLaneIsOpen(lane);
+    const fixDomain = "Fix the lane domain's DNS records (SPF, DKIM, DMARC) and check it again in the Mailbox.";
+    // The leads are approved before the lane exists, so it blocks only from the launch approval on.
+    const level: FindingLevel = facts.launching || launchPlan({ icpSnapshot: campaign.icpSnapshot ?? null }) ? "error" : "warning";
+    if (!open) add(facts.launching ? "error" : "warning", "cold-lane-closed", `The cold sending lane is closed (no_cold_lane): ${lane?.reason ?? "the Mailbox has not reported an open one in the last 24 hours"}. The launch is refused until it is open, and a launch approval asked for now enrolls nobody.`);
+    else if (lane?.domains.length === 0) add(level, "cold-domain-unknown", "The Mailbox named no sending domain for the cold lane, so its health is not known.", fixDomain);
+    for (const domain of lane?.domains ?? []) {
+      const why = domain.reasons.length > 0 ? `: ${domain.reasons.slice(0, 3).join(" ")}` : ".";
+      if (domain.status === "bad") add(level, "cold-domain-bad", `The cold lane's domain ${domain.domain} is not set up to send${why}`, fixDomain);
+      else if (domain.status === "unknown" || domain.stale) add(level, "cold-domain-unknown", `The health of the cold lane's domain ${domain.domain} is not known, or was checked too long ago.`, fixDomain);
+      else if (domain.status === "warn") add("warning", "cold-domain-warn", `The cold lane's domain ${domain.domain} has a problem${why}`);
+    }
   }
 
   if (steps.length === 0) add("error", "no-steps", "The campaign has no steps.", "add-campaign-step");
@@ -261,7 +284,9 @@ export function evaluatePreflight(facts: PreflightFacts): PreflightResult {
       sentAs = `${facts.email.fromName ? `${facts.email.fromName} ` : ""}${from ? `<${from}>` : "(the Mailbox's default account)"}${facts.email.replyTo ? `, replies to ${facts.email.replyTo}` : ""}`.trim();
       if (!facts.email.replyTo && isClient) add("warning", "no-reply-to", "No reply-to is set, so replies go to the sending address. If that is a send-only address on the client's sending domain nobody reads it and replies are lost: set a reply-to somebody reads.");
       const health = facts.emailHealth;
-      if (!health || health.status === "unknown") {
+      if (coldEmail) {
+        // The lane's domains were checked above; the campaign sender's own domain sends none of it.
+      } else if (!health || health.status === "unknown") {
         add("warning", "domain-unknown", `The sender's domain health (SPF, DKIM, DMARC) has not been reported by the Mailbox, so it is not known whether this email will reach inboxes${from ? ` from ${from.split("@")[1] ?? "this domain"}` : ""}.`);
       } else if (health.status === "bad") {
         add("error", "domain-bad", `The sender's domain is not set up to send: ${health.detail}`, "Fix the DNS records (SPF, DKIM, DMARC) for the sending domain, then check again.");
@@ -417,6 +442,8 @@ export interface GatherOptions {
   network?: boolean;
   /** Also count who can receive each channel. */
   audience?: boolean;
+  /** The launch itself is asking: a cold lane that is not proven open is an error. */
+  launching?: boolean;
 }
 
 export async function gatherPreflight(ctx: PluginContext, companyId: string, campaign: CampaignDraft, steps: CampaignStepDraft[], options: GatherOptions = {}): Promise<PreflightResult> {
@@ -451,6 +478,8 @@ export async function gatherPreflight(ctx: PluginContext, companyId: string, cam
     postalAddress,
     emailGate,
     gbContacts,
+    coldLane: cold ? await readColdLane(ctx, companyId) : undefined,
+    launching: options.launching,
     liveLinks: options.network ? await checkLinks(ctx, steps.flatMap((step) => extractLinks(`${step.body} ${step.htmlBody ?? ""}`))) : null,
   };
   const result = evaluatePreflight(facts);

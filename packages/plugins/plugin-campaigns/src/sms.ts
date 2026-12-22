@@ -56,6 +56,7 @@ import {
   type CampaignStepDraft,
   type EnrollmentDraft,
 } from "./domain.js";
+import { isOutboundContact } from "./client-exclusion.js";
 import { failStep, personalVars } from "./mail.js";
 import { renderGaps } from "./merge.js";
 import { firstHeldLog, messagingSetup, providerPaused, readinessOf, recordProviderResult, type MessagingSetup, type OutboundMessage, type SendOutcome } from "./messaging.js";
@@ -227,6 +228,11 @@ export async function sendMessagingStep(ctx: PluginContext, input: MessagingStep
     return "held";
   }
   const contact = await resolveRecipient(ctx, companyId, enrollment.contactId);
+  // S5-14: a cold lead is contacted by its icp campaign only, which sends email only.
+  if (contact && isOutboundContact(contact.tags ?? [])) {
+    ctx.logger.warn("Campaign message stopped: the contact is a cold lead (outbound:*)", { campaignId: campaign.id, enrollmentId: enrollment.id });
+    return stopEnrollmentHere(ctx, enrollment);
+  }
   const phone = campaignPhone(contact?.phones, setup.config.defaultCountry);
   if (!contact || !phone) return skipStep(ctx, { enrollment, steps, step }, "no mobile number on the contact");
   const sender = await resolveMessageSender(ctx, companyId, campaign, channel, setup);

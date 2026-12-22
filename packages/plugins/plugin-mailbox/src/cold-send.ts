@@ -72,7 +72,7 @@ function mockTransport(companyId: string): ColdTransport {
 }
 
 /** Only the mock exists, and only for a dry-run company. Null: a live cold send, which is refused. */
-async function coldTransport(env: Env, companyId: string): Promise<ColdTransport | null> {
+export async function coldTransport(env: Env, companyId: string): Promise<ColdTransport | null> {
   return (await readDryRun(env.ctx, companyId)).dryRun ? mockTransport(companyId) : null;
 }
 

@@ -665,3 +665,10 @@ Deploy: **stop-first** (additive migration `017_cold_campaign_start.sql`). A liv
 - From is the lane mailbox and a Reply-To is dropped. The Retry button is refused for cold mail.
 - The lane is the company's own: a cold request whose context names a client is refused for good, before anything is reserved.
 - Rollback: reinstall 0.22.0. The new column stays and is empty for the rows that version writes.
+
+## 0.24.0: cold lane state
+
+- `src/cold-lane-state.ts` announces `mail.cold-lane.state` (kit `ColdLaneState`): `open` is true only with a transport for the company (today: the dry-run mock) and at least one active lane mailbox. `domains` holds the last check of each lane domain.
+- Sent on every lane change, dry-run switch and domain check, and hourly. Campaigns treats a state older than 24 hours, or none, as closed.
+- The event opens nothing in the Mailbox: `src/cold-send.ts` reads the transport and the mailbox again for each email.
+- Rollback: reinstall 0.23.1.

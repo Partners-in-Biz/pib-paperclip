@@ -60,6 +60,7 @@ import { canManageAccount, canSeeAccount, visibleAccountIds, type MailboxViewer 
 import { espReadiness, espWebhookUrl, gmailRedirectUri, loadMailboxConfig, oauthRoutingEnabled, parseSelectors, r2Configured, validateMailboxConfig, type LoadedConfig } from "./config.js";
 import { attachToIssue, getAttachment, listMailboxes } from "./agent-mail.js";
 import { COLD_LANE_REFUSED } from "./cold-lane.js";
+import { announceColdLane } from "./cold-lane-state.js";
 import { addColdMailbox, coldLaneView, pauseColdMailbox, removeColdMailbox, resumeColdMailbox, setColdCeiling } from "./cold-lane-manage.js";
 import { clientProjectIds, resolveClientProjectId } from "@partnersinbiz/pib-plugin-kit";
 import type { ClientScope } from "@partnersinbiz/pib-plugin-kit/client-ref";
@@ -187,7 +188,12 @@ const plugin = definePlugin({
     g.action("mailbox.preferences-save", (params, context) => preferencesSave(ctx, context, (params.patch ?? {}) as Record<string, PreferenceValue | null>));
     // Dry run (PAR-10592): read by anyone who sees the Mailbox; switched by the company owner only (setDryRun refuses agents).
     g.action("mailbox.dry-run-load", async (_params, context) => readDryRun(ctx, requiredCompany(context)));
-    g.action("mailbox.dry-run-save", (params, context) => setDryRun(ctx, context, params, Date.now()));
+    g.action("mailbox.dry-run-save", async (params, context) => {
+      const setting = await setDryRun(ctx, context, params, Date.now());
+      // Dry run is what gives the cold lane a transport.
+      await announceColdLane(requireEnv(), requiredCompany(context));
+      return setting;
+    });
     g.action("mailbox.sync-skills", async (_params, context) => ({ results: await skillSync?.force(requiredCompany(context)) }));
     g.action("mailbox.create-draft", async (params, context, check) => {
       const companyId = requiredCompany(context);
@@ -1242,6 +1248,8 @@ async function checkSenderDomain(companyId: string, params: Record<string, unkno
       throw new MailboxError(`${MAX_WATCHED_DOMAINS} domains are already watched. Check this one with watch false, or ask the owner to clean up.`);
     }
     report = await checkAndStore(env2, companyId, target, { selectors });
+    // A launch held back by a lane domain is told to check it again: do not make it wait for the hourly announcement.
+    await announceColdLane(requireEnv(), companyId);
   }
   const espRow = await s.getEspDomain(companyId, domain);
   const guide = espRow ? espOnboarding(espRow, report, accounts[0]?.address ?? null) : onboardingGuide(domain, report, { gmail: target.gmail || target.mailboxes.length === 0, reportsMailbox: accounts[0]?.address ?? null });
@@ -1344,6 +1352,7 @@ async function runAllDomainChecks(ctx: PluginContext): Promise<void> {
       if (!loaded.config.domainChecks) continue;
       const summary = await runDomainChecks(domainEnv(), companyId, { selectors: selectorsFor(loaded.config.dkimSelectors, undefined) });
       if (summary.checked > 0) ctx.logger.info("Sender domains checked", { companyId, ...summary });
+      await announceColdLane(requireEnv(), companyId);
     } catch (error) {
       ctx.logger.info("Sender domain checks skipped", { companyId, error: errorMessage(error) });
     }
@@ -1390,6 +1399,8 @@ async function hourlyHousekeeping(ctx: PluginContext): Promise<void> {
   }
   for (const companyId of await jobCompanyIds(ctx, await knownCompanies(ctx))) {
     try {
+      // Before the settings check: a dry-run company may have a lane and no saved settings.
+      if (await isModuleEnabled(ctx, companyId, PLUGIN_ID)) await announceColdLane(requireEnv(), companyId);
       if (!(await configSaved(ctx, companyId))) continue;
       await scrubPrivateMail(ctx, companyId);
       // Once per UTC day: mail text older than 30 days goes (a dry run unless the company settings say retention.dryRun false).

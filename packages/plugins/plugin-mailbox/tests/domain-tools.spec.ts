@@ -1,4 +1,5 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import { MAIL_EVENTS, readColdLaneState } from "@partnersinbiz/pib-plugin-kit";
 import { createTestHarness } from "@paperclipai/plugin-sdk/testing";
 import manifest from "../src/manifest.js";
 import { NAMESPACE } from "../src/namespace.js";
@@ -15,9 +16,9 @@ type Row = Record<string, unknown>;
  * A harness whose database keeps the few tables these tools use (all statements pass the
  * host guard) and whose `ctx.http.fetch` answers DNS over HTTPS from a records table.
  */
-async function boot(records: Record<string, string[]>, tables: { accounts?: Row[]; domain_checks?: Row[]; crm_companies?: Row[]; client_mail_maps?: Row[] } = {}) {
+async function boot(records: Record<string, string[]>, tables: { accounts?: Row[]; domain_checks?: Row[]; crm_companies?: Row[]; client_mail_maps?: Row[]; cold_mailboxes?: Row[] } = {}) {
   const harness = createTestHarness({ manifest, config: { publicBaseUrl: "https://paperclip.example.com", encryptionKey: "x".repeat(20) } });
-  const data = { accounts: [] as Row[], domain_checks: [] as Row[], crm_companies: [] as Row[], client_mail_maps: [] as Row[], ...tables };
+  const data = { accounts: [] as Row[], domain_checks: [] as Row[], crm_companies: [] as Row[], client_mail_maps: [] as Row[], cold_mailboxes: [] as Row[], ...tables };
   const executed: Array<{ sql: string; params: unknown[] }> = [];
   const db = {
     namespace: NAMESPACE,
@@ -30,6 +31,7 @@ async function boot(records: Record<string, string[]>, tables: { accounts?: Row[
       if (sql.includes(`FROM ${NAMESPACE}.crm_companies WHERE company_id = $1 AND id = $2`)) return data.crm_companies.filter((r) => r.id === params[1]);
       if (sql.includes(`FROM ${NAMESPACE}.client_mail_maps WHERE company_id = $1 ORDER BY created_at`)) return data.client_mail_maps;
       if (sql.includes(`FROM ${NAMESPACE}.client_mail_maps WHERE company_id = $1 AND id = $2`)) return data.client_mail_maps.filter((r) => r.id === params[1]);
+      if (sql.includes(`FROM ${NAMESPACE}.cold_mailboxes WHERE company_id = $1`)) return data.cold_mailboxes;
       return [];
     },
     async execute(sql: string, params: unknown[] = []) {
@@ -61,6 +63,39 @@ const RECENT = new Date(Date.now() - 2 * 86_400_000).toISOString();
 const account = (address: string, over: Row = {}): Row => ({ id: "acc-1", company_id: CO, provider: "gmail", address, status: "connected", token_sealed: "sealed", is_default: true, client_kind: null, client_ref: null, from_name: null, connected_at: RECENT, created_at: RECENT, ...over });
 
 describe("check-sender-domain", () => {
+  describe("announces the cold lane (PAR-22271)", () => {
+    const lane = async (cold_mailboxes: Row[] = [{ id: "box-1", company_id: CO, address: "a@partnersinbiz.online", status: "active" }]) => {
+      const booted = await boot(PIB_DNS_AFTER, { cold_mailboxes });
+      const emit = vi.spyOn(booted.harness.ctx.events, "emit");
+      const announced = () => emit.mock.calls.filter(([name]) => name === MAIL_EVENTS.coldLaneState).map(([, companyId, payload]) => ({ companyId, domains: readColdLaneState(payload)!.domains }));
+      return { ...booted, announced };
+    };
+    const fresh = (status: unknown, checkedAt: unknown) => [{ companyId: CO, domains: [expect.objectContaining({ domain: "partnersinbiz.online", status, checkedAt, stale: false })] }];
+
+    it("as soon as the tool stored the check, with its new result", async () => {
+      const { run, announced } = await lane();
+      const { data } = await run("check-sender-domain", { domain: "partnersinbiz.online" });
+      expect(data!.status).not.toBe("unknown");
+      expect(announced()).toEqual(fresh(data!.status, data!.checkedAt));
+    });
+
+    it("as soon as the page's Check button stored it", async () => {
+      const { harness, announced } = await lane();
+      const report = await harness.performAction<{ status: string; checkedAt: string }>("mailbox.check-domain", { domain: "partnersinbiz.online" }, { companyId: CO, actor: { type: "user", userId: "user-peet" } } as never);
+      expect(announced()).toEqual(fresh(report.status, report.checkedAt));
+    });
+
+    it("not for a lookup that keeps nothing, nor for a company without a lane mailbox", async () => {
+      const lookup = await lane();
+      await lookup.run("check-sender-domain", { domain: "vendor.com" });
+      expect(lookup.announced()).toEqual([]);
+      const none = await lane([]);
+      await none.run("check-sender-domain", { domain: "client.co.za", watch: true });
+      expect(none.data.domain_checks).toHaveLength(1);
+      expect(none.announced()).toEqual([]);
+    });
+  });
+
   it("reads a new client's domain through the host's guarded fetch, keeps it, and returns the exact records to add", async () => {
     const { run, data, executed, doh } = await boot({ "MX newclient.co.za": ["1 smtp.google.com."] });
     const result = await run("check-sender-domain", { domain: "NewClient.co.za", watch: true, clientKind: "company", clientRef: "crm-1" });

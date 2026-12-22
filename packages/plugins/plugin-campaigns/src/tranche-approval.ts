@@ -134,7 +134,7 @@ export async function trancheApprovals(ctx: PluginContext, companyId: string): P
 
 export type ApprovalKind = "tranche" | "launch";
 
-/** What a launch approval covers (`icp_snapshot.launch`). Contact ids only: no address is stored here. */
+/** What a launch approval covers (`icp_snapshot.launch`). Contact ids and hashes only: no address is stored here. */
 export interface LaunchPlan {
   kind: "launch";
   /** The launch approval's issue. Absent while it is being asked for. */
@@ -147,6 +147,10 @@ export interface LaunchPlan {
   promoted: number;
   /** The promoted contacts the CRM would email at that verified address: the audience, before opt-outs and rules. */
   contactIds: string[];
+  /** Per contact, `addressHash` of its verified address: every step goes there or nowhere (S5-14). Empty on an older approval. */
+  addressHashes: Record<string, string>;
+  /** The cold lane was open when the approval was asked for. An approval asked for while it was closed never enrolls (S5-14). */
+  laneOpen: boolean;
 }
 
 export interface PromotedContact { contactId: string; email: string }
@@ -156,6 +160,16 @@ export interface PromotedReading { reading: TrancheReading; pending: number; con
 export function trancheApprovalId(campaign: Pick<CampaignDraft, "icpId" | "icpSnapshot">): string | null {
   const raw = campaign.icpSnapshot;
   return raw?.approvedAt && typeof raw.approvalIssueId === "string" && raw.approvalIssueId && storedSnapshot(campaign) ? raw.approvalIssueId : null;
+}
+
+/** Pure. */
+export function addressHash(contactId: string, email: string): string {
+  return createHash("sha256").update(`${contactId}\t${email.trim().toLowerCase()}`).digest("hex");
+}
+
+function hashes(value: unknown): Record<string, string> {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return {};
+  return Object.fromEntries(Object.entries(value).filter((entry): entry is [string, string] => typeof entry[1] === "string" && HASH.test(entry[1])));
 }
 
 /** The stored launch plan, or null when there is none or it is not one. Pure. */
@@ -170,7 +184,7 @@ export function launchPlan(campaign: Pick<CampaignDraft, "icpSnapshot">): Launch
   const contactIds = v.contactIds.filter((id): id is string => typeof id === "string" && id !== "");
   if (contactIds.length !== v.contactIds.length) return null;
   const approvalIssueId = str(v.approvalIssueId, 100);
-  return { kind: "launch", ...(approvalIssueId ? { approvalIssueId } : {}), requestedAt: str(v.requestedAt, 40) ?? "", criteriaHash, promotedHash, promoted, contactIds };
+  return { kind: "launch", ...(approvalIssueId ? { approvalIssueId } : {}), requestedAt: str(v.requestedAt, 40) ?? "", criteriaHash, promotedHash, promoted, contactIds, addressHashes: hashes(v.addressHashes), laneOpen: v.laneOpen === true };
 }
 
 /** What the campaign's current approval approves. Only `launch` may enroll; anything unclear is `tranche`. Pure. */
@@ -217,18 +231,17 @@ export async function readPromoted(ctx: Pick<PluginContext, "events">, companyId
  * The plan for the promoted contacts as they are now. A contact the CRM would email at another address than the verified
  * one it was promoted with (PAR-21568), or that is not in the CRM copy, is left out.
  */
-export async function planLaunch(ctx: PluginContext, companyId: string, now: PromotedReading, at = new Date()): Promise<LaunchPlan> {
+export async function planLaunch(ctx: PluginContext, companyId: string, now: PromotedReading, laneOpen: boolean, at = new Date()): Promise<LaunchPlan> {
   const verified = new Map<string, Set<string>>();
   for (const c of now.contacts) verified.set(c.contactId, (verified.get(c.contactId) ?? new Set<string>()).add(c.email));
   const found = verified.size > 0 ? await crmContactsByIds(ctx, companyId, [...verified.keys()]) : [];
-  const contactIds = found
-    .filter((contact) => {
-      const address = campaignAddress(contact.emails);
-      return Boolean(address) && verified.get(contact.id)?.has(address!.toLowerCase()) === true;
-    })
-    .map((contact) => contact.id)
-    .sort();
-  return { kind: "launch", requestedAt: at.toISOString(), criteriaHash: now.reading.icp.criteriaHash, promotedHash: promotedHash(now.contacts), promoted: verified.size, contactIds };
+  const addressHashes: Record<string, string> = {};
+  for (const contact of found) {
+    const address = campaignAddress(contact.emails);
+    if (address && verified.get(contact.id)?.has(address.toLowerCase())) addressHashes[contact.id] = addressHash(contact.id, address);
+  }
+  const contactIds = Object.keys(addressHashes).sort();
+  return { kind: "launch", requestedAt: at.toISOString(), criteriaHash: now.reading.icp.criteriaHash, promotedHash: promotedHash(now.contacts), promoted: verified.size, contactIds, addressHashes, laneOpen };
 }
 
 export function stillPending(pending: number): string {
@@ -237,8 +250,10 @@ export function stillPending(pending: number): string {
 
 /** Why a launch approval no longer matches, or null when it does. Pure. */
 export function launchChange(stored: LaunchPlan, now: LaunchPlan): string | null {
+  if (now.laneOpen && !stored.laneOpen) return `This launch approval was asked for while the cold sending lane was closed (no_cold_lane), so it enrolls nobody. ${ASK_LAUNCH_AGAIN}`;
   if (now.criteriaHash !== stored.criteriaHash) return `The ICP criteria changed since the launch approval was asked for, so this is not what the approver saw. ${ASK_LAUNCH_AGAIN}`;
   if (now.promotedHash !== stored.promotedHash || now.contactIds.join("\n") !== [...stored.contactIds].sort().join("\n")) return `The leads added to the CRM changed since the launch approval was asked for (${stored.contactIds.length}, now ${now.contactIds.length}). ${ASK_LAUNCH_AGAIN}`;
+  if (stored.contactIds.some((id) => stored.addressHashes[id] !== now.addressHashes[id])) return `The verified address of a lead changed since the launch approval was asked for. ${ASK_LAUNCH_AGAIN}`;
   return null;
 }
 
@@ -251,7 +266,7 @@ export async function assertLaunchUnchanged(ctx: PluginContext, companyId: strin
   if (!campaign.icpId || !stored || !trancheId || approvalKind(campaign) !== "launch") throw new CampaignError(NO_LAUNCH_APPROVAL);
   const now = await readPromoted(ctx, companyId, campaign.icpId, trancheId);
   if (now.pending > 0) throw new CampaignError(stillPending(now.pending));
-  const change = launchChange(stored, await planLaunch(ctx, companyId, now));
+  const change = launchChange(stored, await planLaunch(ctx, companyId, now, true));
   if (change) throw new CampaignError(change);
   return stored;
 }

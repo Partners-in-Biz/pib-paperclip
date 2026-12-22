@@ -10,7 +10,7 @@ export type LeftOutReason = "suppressed" | "domain_suppressed" | "not_reachable"
 export const LEFT_OUT_REASONS: readonly LeftOutReason[] = ["rules_unreadable", "client", "no_cold_lane", "cold_gate_not_enforce", "suppressed", "domain_suppressed", "not_reachable", "country_blocked", "unknown_country", "needs_consent", "no_basis"];
 
 export const LEFT_OUT_LABELS: Record<LeftOutReason, string> = {
-  no_cold_lane: "sourced for cold outreach (no cold lane yet)",
+  no_cold_lane: "sourced for cold outreach (only a campaign built from an ICP may contact them)",
   cold_gate_not_enforce: "sourced for cold outreach (email gate not on enforce)",
   suppressed: "unsubscribed or bounced",
   domain_suppressed: "domain on the do-not-contact list",

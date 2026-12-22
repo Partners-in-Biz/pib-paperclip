@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { PluginApiRequestInput } from "@paperclipai/plugin-sdk";
 import { createTestHarness } from "@paperclipai/plugin-sdk/testing";
-import { MAIL_EVENTS, PIB_PLUGINS, pluginEvent } from "@partnersinbiz/pib-plugin-kit";
+import { MAIL_EVENTS, PIB_PLUGINS, pluginEvent, readColdLaneState } from "@partnersinbiz/pib-plugin-kit";
 import { resetEnsureMemo } from "../src/delegations.js";
 import { DOMAIN_HEALTH_EVENT } from "../src/domain-health.js";
 import { connectStart, oauthComplete } from "../src/gmail/oauth.js";
@@ -151,7 +151,7 @@ describe("the Setup items", () => {
 });
 
 describe("the daily domain job and the hourly housekeeping", () => {
-  async function boot(config: Record<string, unknown> = {}) {
+  async function boot(config: Record<string, unknown> = {}, coldMailboxes: unknown[] = []) {
     const harness = createTestHarness({ manifest, config: { publicBaseUrl: "https://paperclip.example.com", encryptionKey: "x".repeat(20), ...config } });
     harness.seed({ companies: [{ id: CO, name: "Co", issuePrefix: "CO" } as never] });
     const written: Array<{ sql: string; params: unknown[] }> = [];
@@ -163,6 +163,7 @@ describe("the daily domain job and the hourly housekeeping", () => {
         validateParams(sql, params);
         if (sql.includes(`SELECT DISTINCT company_id FROM ${NAMESPACE}.accounts`)) return [{ company_id: CO }];
         if (sql.includes(`FROM ${NAMESPACE}.accounts WHERE company_id = $1 ORDER BY address`)) return [account];
+        if (sql.includes(`FROM ${NAMESPACE}.cold_mailboxes WHERE company_id = $1`)) return coldMailboxes;
         return [];
       },
       async execute(sql: string, params: unknown[] = []) {
@@ -186,6 +187,56 @@ describe("the daily domain job and the hourly housekeeping", () => {
     const [, , , result] = insert.params;
     expect(JSON.parse(String(result))).toMatchObject({ status: "bad", spf: { state: "missing" }, dkim: { found: ["default", "resend"] } });
     expect(emit.mock.calls.filter(([name]) => name === DOMAIN_HEALTH_EVENT)).toHaveLength(1);
+  });
+
+  describe("the cold lane is announced (PAR-22271)", () => {
+    const BOX = { id: "box-1", company_id: CO, address: "a@partnersinbiz.online", status: "active" };
+    const announced = (emit: Awaited<ReturnType<typeof boot>>["emit"]) =>
+      emit.mock.calls.filter(([name]) => name === MAIL_EVENTS.coldLaneState).map(([, companyId, payload]) => {
+        const { open, transport, domains } = readColdLaneState(payload)!;
+        return { companyId, open, transport, domains: domains.map((d) => d.domain) };
+      });
+    const switchDryRun = (harness: Awaited<ReturnType<typeof boot>>["harness"], dryRun: boolean) =>
+      harness.performAction("mailbox.dry-run-save", { dryRun }, { companyId: CO, actor: { type: "user", userId: "local-board" } } as never);
+    const OPEN = { companyId: CO, open: true, transport: "mock", domains: ["partnersinbiz.online"] };
+
+    it("when the dry run is switched on and off", async () => {
+      const { harness, emit } = await boot({}, [BOX]);
+      await switchDryRun(harness, true);
+      expect(announced(emit)).toEqual([OPEN]);
+      await switchDryRun(harness, false);
+      expect(announced(emit)).toEqual([OPEN, { ...OPEN, open: false, transport: null }]);
+    });
+
+    it("by the daily domain job, after the checks", async () => {
+      const { harness, emit } = await boot({}, [BOX]);
+      await switchDryRun(harness, true);
+      emit.mockClear();
+      await harness.runJob("check-domain-health");
+      expect(announced(emit)).toEqual([OPEN]);
+      const names = emit.mock.calls.map(([name]) => name);
+      expect(names).toContain(DOMAIN_HEALTH_EVENT);
+      expect(names.indexOf(MAIL_EVENTS.coldLaneState)).toBeGreaterThan(names.lastIndexOf(DOMAIN_HEALTH_EVENT));
+    });
+
+    it("every hour, also for a dry-run company with no saved settings", async () => {
+      const { harness, emit } = await boot({}, [BOX]);
+      await switchDryRun(harness, true);
+      emit.mockClear();
+      vi.spyOn(harness.ctx.config, "get").mockResolvedValue({});
+      await harness.runJob("setup-status");
+      expect(announced(emit)).toEqual([OPEN]);
+      // Control: the steps that need saved settings were skipped.
+      expect(harness.logs.filter((l) => l.message === "Client message scrub ran")).toEqual([]);
+    });
+
+    it("never for a company without a lane mailbox", async () => {
+      const { harness, emit } = await boot();
+      await switchDryRun(harness, true);
+      await harness.runJob("check-domain-health");
+      await harness.runJob("setup-status");
+      expect(announced(emit)).toEqual([]);
+    });
   });
 
   it("does nothing for a company that switched the checks off", async () => {

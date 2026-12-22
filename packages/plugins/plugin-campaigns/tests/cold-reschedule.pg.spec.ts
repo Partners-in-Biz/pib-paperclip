@@ -11,6 +11,7 @@ import { addSuppression } from "../src/db.js";
 import manifest from "../src/manifest.js";
 import plugin from "../src/worker.js";
 import { NAMESPACE as N } from "../src/namespace.js";
+import { launchSnapshot } from "./helpers/cold-lane.js";
 import { embeddedAvailable, startPg, type PgHarness } from "./helpers/pg.js";
 
 const available = await embeddedAvailable();
@@ -87,13 +88,20 @@ describe.skipIf(!available)("cold steps (postgres)", () => {
        VALUES ($1, $2, 'Gill Bates', $3::text[], '{}', 'lead', $4::text[], '{}', now(), $5, 'company', 'legitimate_interest')`,
       [id, CO, extra.emails ?? [`${id}@firm.example`], extra.tags ?? [], extra.country ?? "GB"],
     );
-  const enroll = (id: string, campaign: string, contact: string, position = 1, dueAt = "now() - interval '1 minute'") =>
-    q(`INSERT INTO ${N}.campaign_enrollments (id, company_id, campaign_id, contact_id, status, step_position, variant, next_due_at) VALUES ($1, $2, $3, $4, 'running', $5, 'a', ${dueAt})`, [id, CO, campaign, contact, position]);
+  /** Per campaign, the leads its launch approval covers: everyone enrolled, at the address they have then. */
+  let approved: Record<string, Record<string, string>>;
+  const enroll = async (id: string, campaign: string, contact: string, position = 1, dueAt = "now() - interval '1 minute'") => {
+    const [person] = (await q(`SELECT emails[1] AS email FROM ${N}.crm_contacts WHERE id = $1`, [contact])) as unknown as Array<{ email: string | null }>;
+    if (person?.email) (approved[campaign] ??= {})[contact] = person.email;
+    await q(`UPDATE ${N}.campaigns SET icp_snapshot = $2::jsonb WHERE id = $1 AND icp_id IS NOT NULL`, [campaign, JSON.stringify(launchSnapshot(approved[campaign] ?? {}))]);
+    await q(`INSERT INTO ${N}.campaign_enrollments (id, company_id, campaign_id, contact_id, status, step_position, variant, next_due_at) VALUES ($1, $2, $3, $4, 'running', $5, 'a', ${dueAt})`, [id, CO, campaign, contact, position]);
+  };
   const addSent = (id: string, campaign: string, position = 1) =>
     q(`INSERT INTO ${N}.campaign_step_events (id, company_id, campaign_id, enrollment_id, step_position, event_type, variant, meta) VALUES ($1, $2, $3, $4, $5, 'sent', 'a', '{}')`, [`ev-${id}`, CO, campaign, id, position]);
 
   beforeEach(async () => {
     await h.reset();
+    approved = {};
     requests = [];
     mailbox = () => null;
     crash = null;
@@ -448,10 +456,9 @@ describe.skipIf(!available)("cold steps (postgres)", () => {
       await handed();
     });
     it("a request made cold stays cold when the contact has left the CRM", async () => {
-      await plain();
-      await q(`UPDATE ${N}.crm_contacts SET tags = ARRAY['outbound:x']`);
       await due();
       expect(requests[0]!.cold).toBe(true);
+      await plain();
       await q(`DELETE FROM ${N}.crm_contacts`);
       await answer(result(KEY, { status: "failed", permanent: true, error: "Refused" }));
       await stopped(/Refused/);
@@ -471,10 +478,10 @@ describe.skipIf(!available)("cold steps (postgres)", () => {
     };
 
     it("after a step was put off: it stops, no issue", async () => {
-      await outbound();
       mailbox = (p) => wait(p.key);
       await due();
       expect(requests).toHaveLength(1);
+      await outbound();
       await leave();
       await makeDue();
       await due();
@@ -489,17 +496,17 @@ describe.skipIf(!available)("cold steps (postgres)", () => {
       await stopped(/no longer in the CRM/);
     });
     it("attempts used up on a cold request: it stops, no issue", async () => {
-      await outbound();
       await due();
+      await outbound();
       await leave();
       await q(`UPDATE ${N}.outbox SET attempts = 20, next_attempt_at = now()`);
       await sweep();
       await stopped(/No answer/);
     });
     it("a late sent for the step that was put off still moves it on", async () => {
-      await outbound();
       mailbox = (p) => wait(p.key);
       await due();
+      await outbound();
       await leave();
       await answer(sent(KEY));
       expect(await row()).toMatchObject({ status: "running", step_position: 2 });

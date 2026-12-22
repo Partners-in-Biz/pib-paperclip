@@ -1,7 +1,7 @@
 /**
- * W1-25 (PAR-20832, plan PAR-20807 rev 3, 4.3 and 9; proof B1): every step of an icp campaign, and any step to a
- * contact tagged `outbound:*`, asks the Mailbox with `cold: true`, so the Mailbox never sends it through Resend/SES
- * or the default account. A manual campaign to an untagged contact carries no `cold`.
+ * W1-25 (PAR-20832, plan PAR-20807 rev 3, 4.3 and 9; proof B1): every step of an icp campaign asks the Mailbox
+ * with `cold: true`, so the Mailbox never sends it through Resend/SES or the default account. A contact tagged
+ * `outbound:*` in any other campaign is not asked for at all (S5-14). A manual campaign to an untagged contact carries no `cold`.
  */
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createTestHarness } from "@paperclipai/plugin-sdk/testing";
@@ -10,6 +10,7 @@ import plugin from "../src/worker.js";
 import { NAMESPACE } from "../src/namespace.js";
 import { clearJevCache } from "../src/jev.js";
 import { createFakeDb, type Route, type Row, type Store } from "./helpers/fake-db.js";
+import { launchSnapshot } from "./helpers/cold-lane.js";
 import { SWEEP_ROUTES } from "./helpers/harness.js";
 
 const CO = "co-1";
@@ -121,23 +122,30 @@ async function payloadFor(campaignExtra: Row, contactExtra: Row = {}) {
 
 describe("cold flag on the step payload (W1-25)", () => {
   it("an icp campaign's step payload carries cold: true and stays marketing", async () => {
-    const payload = await payloadFor({ icp_id: "icp-1" });
+    const payload = await payloadFor({ icp_id: "icp-1", icp_snapshot: launchSnapshot({ ada: "ada@acme.test" }) });
     expect(payload).toMatchObject({ key: "campaigns:step:e1:1", cold: true, marketing: true, context: { kind: "campaign_step", id: "e1" } });
   });
 
   it("a later step of an icp campaign carries it too", async () => {
     stubJev();
     const store = seed();
-    store.campaigns = [campaign("camp-mail", { icp_id: "icp-1" })];
+    store.campaigns = [campaign("camp-mail", { icp_id: "icp-1", icp_snapshot: launchSnapshot({ ada: "ada@acme.test" }) })];
     store.campaign_enrollments = [enrollment("e1", "camp-mail", "ada", { step_position: 2, next_due_at: PAST })];
     const { harness } = await boot({ store });
     await harness.runJob("open-due-steps");
     expect(store.outbox![0]!.payload).toMatchObject({ key: "campaigns:step:e1:2", cold: true });
   });
 
-  it("a manual campaign to a contact tagged outbound:* carries cold: true", async () => {
-    const payload = await payloadFor({}, { tags: ["Outbound:explee-w1"] });
-    expect(payload).toMatchObject({ cold: true, marketing: true });
+  it("a manual campaign to a contact tagged outbound:* asks for nothing and stops the enrollment (S5-14)", async () => {
+    stubJev();
+    const store = seed();
+    store.crm_contacts = [contact("ada", "Ada Lovelace", ["ada@acme.test"], { tags: ["Outbound:explee-w1"] })];
+    store.campaign_enrollments = [enrollment("e1", "camp-mail", "ada", { next_due_at: PAST })];
+    const { harness } = await boot({ store });
+    await harness.runJob("open-due-steps");
+    expect(store.outbox).toEqual([]);
+    expect(store.campaign_enrollments[0]).toMatchObject({ status: "stopped", next_due_at: null });
+    expect(store.campaign_step_events![0]).toMatchObject({ event_type: "failed" });
   });
 
   it("a manual campaign to an untagged contact carries no cold (positive control)", async () => {
