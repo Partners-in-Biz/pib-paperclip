@@ -1,4 +1,4 @@
-import { and, asc, eq, inArray, isNotNull, isNull, lt, notExists, or, sql } from "drizzle-orm";
+import { and, asc, eq, inArray, isNotNull, isNull, lt, notExists, or, sql, type SQL } from "drizzle-orm";
 import {
   agentWakeupRequests,
   heartbeatRuns,
@@ -388,6 +388,16 @@ export const USER_COMMENT_WITHOUT_WAKE = "user_comment_without_wake";
 /** A user comment younger than this may still be getting its normal wake. */
 const COMMENT_WAKE_GRACE_MS = 30_000;
 
+/** Whether comment `c`'s task has a run `r` that meets `condition`. A run names
+ * its task in its context or in `native_issue_id`. Each name gets its own
+ * lookup: one lookup with an `or` across the two cannot use either index, so
+ * PostgreSQL read every run of the company for every comment (about 30 s). */
+const taskRunExistsSql = (condition: SQL) => sql`(
+        exists (select 1 from heartbeat_runs r where r.company_id = c.company_id
+          and r.context_snapshot->>'issueId' = c.issue_id::text and ${condition})
+        or exists (select 1 from heartbeat_runs r where r.company_id = c.company_id
+          and r.native_issue_id = c.issue_id and ${condition}))`;
+
 export const USER_COMMENT_DROPPED_BY_STALE_RUN = "user_comment_dropped_by_stale_continuation";
 
 /** Invariant 4, the durable half of the stale-continuation rule (chaos
@@ -417,13 +427,9 @@ async function checkStaleDroppedComments(db: Db, now: Date, limit: number): Prom
         and open_wake.status not in ('cancelled', 'skipped', 'failed', 'coalesced')
         and (open_wake.payload->>'commentId' = c.id::text
           or coalesce(open_wake.payload#>'{_paperclipWakeContext,wakeCommentIds}', '[]'::jsonb) ? c.id::text))
-      and exists (select 1 from heartbeat_runs closing where closing.company_id = c.company_id
-        and closing.agent_id = i.assignee_agent_id and closing.status = 'succeeded'
-        and (closing.context_snapshot->>'issueId' = c.issue_id::text or closing.native_issue_id = c.issue_id)
-        and closing.started_at < c.created_at and closing.finished_at >= c.created_at)
-      and not exists (select 1 from heartbeat_runs r where r.company_id = c.company_id
-        and (r.context_snapshot->>'issueId' = c.issue_id::text or r.native_issue_id = c.issue_id)
-        and r.status in ('queued', 'running', 'scheduled_retry'))
+      and ${taskRunExistsSql(sql`r.agent_id = i.assignee_agent_id and r.status = 'succeeded'
+        and r.started_at < c.created_at and r.finished_at >= c.created_at`)}
+      and not ${taskRunExistsSql(sql`r.status in ('queued', 'running', 'scheduled_retry')`)}
     order by c.created_at limit ${Math.min(limit, MAX_RECORDS_PER_KIND)}`);
   // Consumption is per comment: a later run counts only if it received this
   // comment (its own wake input, or a retry's task history), never ordinary
@@ -454,11 +460,9 @@ async function checkUserCommentsWithoutWake(db: Db, now: Date, limit: number): P
       and c.created_at >= ${since}::timestamptz
       and i.assignee_agent_id is not null and i.conversation_agent_id is null
       and i.status in ('todo', 'in_progress') and i.execution_run_id is null
-      and exists (select 1 from heartbeat_runs prior where prior.company_id = c.company_id
-        and (prior.context_snapshot->>'issueId' = c.issue_id::text or prior.native_issue_id = c.issue_id))
-      and not exists (select 1 from heartbeat_runs r where r.company_id = c.company_id
-        and (r.context_snapshot->>'issueId' = c.issue_id::text or r.native_issue_id = c.issue_id)
-        and (r.status in ('queued', 'running', 'scheduled_retry') or coalesce(r.started_at, r.created_at) >= c.created_at))
+      and ${taskRunExistsSql(sql`true`)}
+      and not ${taskRunExistsSql(sql`(r.status in ('queued', 'running', 'scheduled_retry')
+        or coalesce(r.started_at, r.created_at) >= c.created_at)`)}
       and not exists (select 1 from agent_wakeup_requests w where w.company_id = c.company_id
         and w.payload->>'issueId' = c.issue_id::text
         and (w.payload->>'commentId' = c.id::text

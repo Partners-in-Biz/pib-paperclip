@@ -1,4 +1,5 @@
 import { and, desc, eq, inArray, isNull, ne, sql } from "drizzle-orm";
+import { unionAll } from "drizzle-orm/pg-core";
 import {
   heartbeatRuns,
   issues,
@@ -20,6 +21,7 @@ import { readTaskDrain } from "./task-admission.js";
 import { getStartupRecoveryState } from "../startup-recovery-state.js";
 import { hasPendingRunCleanup } from "./execution-blocker.js";
 const MAX_PREDECESSOR_CLEANUP_CHECKS = 16;
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const text = (v: unknown) => (typeof v === "string" ? v : null);
 const executionRunColumns = {
   id: heartbeatRuns.id,
@@ -56,6 +58,34 @@ type Recovery = Pick<
   Partial<
     Pick<typeof issueRecoveryActions.$inferSelect, "status" | "evidence">
   >;
+
+/** Each agent's latest settled run on each of these tasks. A run names its task
+ * in `native_issue_id`, or in its context when that is empty. Each name is its
+ * own indexed read: one read on `coalesce(...)` of the two has no index, so
+ * PostgreSQL read every run of these agents (about 2 s per task list). */
+export async function latestSettledRunsByAgentIssue(db: Db, companyId: string, agentIds: string[], issueIds: string[]) {
+  const contextIssueId = sql<string>`${heartbeatRuns.contextSnapshot}->>'issueId'`;
+  // The native column is a UUID: any other task key can only match the context.
+  const nativeIssueIds = issueIds.filter(id => UUID.test(id));
+  const settled = and(
+    eq(heartbeatRuns.companyId, companyId),
+    inArray(heartbeatRuns.agentId, agentIds),
+    inArray(heartbeatRuns.status, ["succeeded", "failed", "cancelled", "timed_out"]),
+  );
+  const columns = { id: heartbeatRuns.id, agentId: heartbeatRuns.agentId, createdAt: heartbeatRuns.createdAt };
+  const candidates = unionAll(
+    db.select({ ...columns, issueId: sql<string>`${heartbeatRuns.nativeIssueId}::text`.as("settled_issue_id") })
+      .from(heartbeatRuns)
+      .where(and(settled, nativeIssueIds.length ? inArray(heartbeatRuns.nativeIssueId, nativeIssueIds) : sql`false`)),
+    db.select({ ...columns, issueId: contextIssueId.as("settled_issue_id") })
+      .from(heartbeatRuns)
+      .where(and(settled, isNull(heartbeatRuns.nativeIssueId), inArray(contextIssueId, issueIds))),
+  ).as("settled_run_candidates");
+  return db.selectDistinctOn([candidates.agentId, candidates.issueId],
+    { id: candidates.id, agentId: candidates.agentId, issueId: candidates.issueId })
+    .from(candidates)
+    .orderBy(candidates.agentId, candidates.issueId, desc(candidates.createdAt));
+}
 
 /** Batched reads; list consumers do not perform per-task polling. */
 export async function executionProjectionsForRuns(
@@ -192,7 +222,6 @@ export async function executionProjectionsForRuns(
   const issueIdOf = (run: Run) => run.nativeIssueId ?? text(run.contextSnapshot?.issueId);
   const queuedIssueIds = [...new Set(queuedRuns.map(issueIdOf).filter((id): id is string => !!id))];
   if (queuedIssueIds.length) {
-    const issueKey = sql<string>`coalesce(${heartbeatRuns.nativeIssueId}::text, ${heartbeatRuns.contextSnapshot}->>'issueId')`;
     // Two set-based reads for the whole batch, then one bounded, parallel
     // admission check per distinct predecessor.
     const [owners, latestSettled] = await Promise.all([
@@ -200,16 +229,7 @@ export async function executionProjectionsForRuns(
         .select({ id: issues.id, executionRunId: issues.executionRunId })
         .from(issues)
         .where(and(eq(issues.companyId, companyId), inArray(issues.id, queuedIssueIds)))),
-      read(async () => db
-        .selectDistinctOn([heartbeatRuns.agentId, issueKey], { id: heartbeatRuns.id, agentId: heartbeatRuns.agentId, issueId: issueKey })
-        .from(heartbeatRuns)
-        .where(and(
-          eq(heartbeatRuns.companyId, companyId),
-          inArray(heartbeatRuns.agentId, [...new Set(queuedRuns.map(run => run.agentId))]),
-          inArray(issueKey, queuedIssueIds),
-          inArray(heartbeatRuns.status, ["succeeded", "failed", "cancelled", "timed_out"]),
-        ))
-        .orderBy(heartbeatRuns.agentId, issueKey, desc(heartbeatRuns.createdAt))),
+      read(async () => latestSettledRunsByAgentIssue(db, companyId, [...new Set(queuedRuns.map(run => run.agentId))], queuedIssueIds)),
     ]);
     const ownerByIssue = new Map(owners.map(row => [row.id, row.executionRunId]));
     const latestByAgentIssue = new Map(latestSettled.map(row => [`${row.agentId}:${row.issueId}`, row.id]));
