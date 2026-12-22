@@ -211,7 +211,7 @@ export type ReleaseRecoverySharedFacts = {
 export type ReleaseRecoveryReviewParticipantFacts = {
   /** True when the issue is in_review, unassigned to a user, and waiting on the finishing run as the current agent participant. */
   applies: boolean;
-  /** True when the finishing run was itself a review-participant-recovery retry. */
+  /** True when the finishing run was itself the review-participant-recovery retry of the round that is still pending. */
   isExecutionReviewParticipantRecoveryRun: boolean;
 };
 

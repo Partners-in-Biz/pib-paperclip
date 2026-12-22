@@ -180,6 +180,7 @@ import { withRecoveryContext } from "./status-only-context.js";
 import { REVIEW_RECOVERY_INSTRUCTION } from "../review-recovery-instruction.js";
 import { currentRunFailureText } from "../native-runtime/native-exact-resume-failure.js";
 import { isAutomaticRecoverySuppressedByPauseHold } from "./pause-hold-guard.js";
+import { runReviewRoundWasDecided } from "./review-round.js";
 import {
   collectDispositionRepairSourceState,
   readDispositionRepairDurableWaitingState,
@@ -2299,6 +2300,64 @@ export function recoveryService(
           taskId: issue.id,
           wakeReason: "issue_assigned",
           source: "issue.assigned_todo_liveness_dispatch",
+        },
+        "normal_model",
+      ),
+    });
+  }
+
+  /**
+   * Starts a review round whose hand-off wake never became a run. This is the
+   * round's first attempt, so it carries the ordinary hand-off reason and no
+   * retry marker or predecessor: the bounded retry stays available to it.
+   */
+  async function enqueueExecutionReviewRoundDispatch(
+    issue: RecoveryIssue,
+    agentId: string,
+    state: NonNullable<ReturnType<typeof parseIssueExecutionState>>,
+  ) {
+    const isApproval = state.currentStageType === "approval";
+    const reason = isApproval
+      ? "execution_approval_requested"
+      : "execution_review_requested";
+    const executionStage = {
+      wakeRole: isApproval ? "approver" : "reviewer",
+      stageId: state.currentStageId,
+      stageType: state.currentStageType,
+      currentParticipant: state.currentParticipant,
+      returnAssignee: state.returnAssignee,
+      reviewRequest: state.reviewRequest ?? null,
+      lastDecisionOutcome: state.lastDecisionOutcome,
+      allowedActions: ["approve", "request_changes"],
+    };
+    return deps.enqueueWakeup(agentId, {
+      causingActor: systemCausingActor("recovery_liveness"),
+      source: "assignment",
+      triggerDetail: "system",
+      reason,
+      // The sweep works from a snapshot; a decision or reassignment that lands
+      // first must not start a reviewer on a closed round.
+      ...(issue.assigneeAgentId
+        ? {
+            issueStateGuard: {
+              statuses: ["in_review"],
+              assigneeAgentId: issue.assigneeAgentId,
+            },
+          }
+        : {}),
+      payload: withRecoveryContext(
+        { issueId: issue.id, executionStage },
+        "normal_model",
+      ),
+      requestedByActorType: "system",
+      requestedByActorId: null,
+      contextSnapshot: withRecoveryContext(
+        {
+          issueId: issue.id,
+          taskId: issue.id,
+          wakeReason: reason,
+          source: "issue.execution_stage",
+          executionStage,
         },
         "normal_model",
       ),
@@ -5450,6 +5509,42 @@ export function recoveryService(
             } else {
               result.skipped += 1;
             }
+          } else {
+            result.skipped += 1;
+          }
+          continue;
+        }
+
+        // A decision closed the round this run belonged to, so its outcome (a
+        // spent retry, an adapter failure) must not be charged to the round
+        // that is pending now (PAR-22357).
+        if (
+          agentInvokable &&
+          (await runReviewRoundWasDecided(db, {
+            companyId: issue.companyId,
+            issueId: issue.id,
+            runId: participantLatestRun.id,
+          }))
+        ) {
+          if (
+            (await hasQueuedIssueWake(
+              issue.companyId,
+              issue.id,
+              participantAgentId,
+            )) ||
+            (await isInvocationBudgetBlocked(issue, participantAgentId))
+          ) {
+            result.skipped += 1;
+            continue;
+          }
+          const dispatched = await enqueueExecutionReviewRoundDispatch(
+            issue,
+            participantAgentId,
+            pendingExecutionState,
+          );
+          if (dispatched) {
+            result.reviewParticipantRequeued += 1;
+            result.issueIds.push(issue.id);
           } else {
             result.skipped += 1;
           }

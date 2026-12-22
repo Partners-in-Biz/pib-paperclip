@@ -204,6 +204,8 @@ export interface WakeQueueTransaction {
     excludeRunId: string;
     agentId: string | null;
   }): Promise<boolean>;
+  /** A review decision recorded by this run or after it was created: the review round the run belonged to is closed. */
+  wasReviewRoundDecided(input: { companyId: string; issueId: string; runId: string }): Promise<boolean>;
   /** An open, non-hidden issue that still lists this issue as a `blocks` predecessor. */
   hasExplicitBlockerPath(input: { companyId: string; issueId: string }): Promise<boolean>;
   isAutomaticRecoverySuppressedByPauseHold(input: { companyId: string; issueId: string }): Promise<boolean>;

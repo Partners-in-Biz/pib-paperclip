@@ -592,6 +592,18 @@ async function runReleaseRecoveryTail(
         })
       : false;
 
+  // A retry that recorded its decision did its job. When the issue is already
+  // back in review by the time that run settles, the pending round is a new one
+  // and its retry is unspent (PAR-22357).
+  const isSpentReviewParticipantRetry =
+    reviewParticipantApplies &&
+    isExecutionReviewParticipantRecoveryRun(run) &&
+    !(await transaction.wasReviewRoundDecided({
+      companyId: issue.companyId,
+      issueId: issue.id,
+      runId: run.id,
+    }));
+
   const expectedRetryReason:
     "assignment_recovery" | "issue_continuation_needed" =
     issue.status === "todo"
@@ -621,8 +633,7 @@ async function runReleaseRecoveryTail(
     suppressImmediateRecovery,
     reviewParticipant: {
       applies: reviewParticipantApplies,
-      isExecutionReviewParticipantRecoveryRun:
-        isExecutionReviewParticipantRecoveryRun(run),
+      isExecutionReviewParticipantRecoveryRun: isSpentReviewParticipantRetry,
     },
     immediate: {
       applies: immediateApplies,
