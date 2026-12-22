@@ -1,7 +1,8 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { Button, ButtonLink, EmptyState, Field, Input, Pill, SectionCard, Select, TextArea, errorText, formatShortDate, tokens, type ToneInput } from "@partnersinbiz/pib-plugin-ui";
 import { OWN_SCOPE } from "../platforms.js";
-import { adLibraryUrl, inputFromMinor } from "./series.js";
+import { formatMoney } from "../money.js";
+import { adLibraryUrl, codeWords, missingWords } from "./series.js";
 import type { BriefPage, BriefSource, BriefVerdict, BriefsPage, FailedSet, LearningItem, Overview } from "./types.js";
 
 type Call = (key: "ads.briefs" | "ads.brief" | "ads.add-brief-source" | "ads.remove-learning" | "ads.clear-campaign-set", params?: Record<string, unknown>, success?: string) => Promise<any>;
@@ -20,7 +21,8 @@ function Muted({ children }: { children: ReactNode }) {
   return <p style={{ margin: 0, fontSize: 13, color: tokens.muted, lineHeight: 1.45, overflowWrap: "anywhere" }}>{children}</p>;
 }
 
-const money = (minor: number | null | undefined, currency: string | null): string => (minor === null || minor === undefined ? "none" : `${currency ?? ""} ${inputFromMinor(minor)}`.trim());
+const money = (minor: number | null | undefined, currency: string | null): string => (minor === null || minor === undefined ? "none" : formatMoney(minor, currency));
+const count = (n: number): string => n.toLocaleString("en-US");
 
 /** A read that shows loading, then its answer or an error with a retry. A reload keeps what is on screen until the new answer is in. */
 function useRead<T>(read: () => Promise<T>, deps: unknown[]) {
@@ -96,7 +98,7 @@ function BriefDetail({ briefId, today, run, busy }: { briefId: string; today: st
     ["Daily budget", money(b.dailyBudgetMinor, b.currency)],
     ["Campaign cap", money(b.campaignCapMinor, b.currency)],
     ["Runs", b.inputs.startDate && b.inputs.endDate ? `${b.inputs.startDate} to ${b.inputs.endDate}` : "not set"],
-    ["Counts", b.inputs.event ?? "not set"],
+    ["Counts", b.inputs.event ? codeWords(b.inputs.event) : "not set"],
     ["Landing page", b.inputs.landingUrl ?? "not set"],
     ["Countries", b.inputs.countries?.join(", ") ?? "not set"],
   ];
@@ -114,7 +116,11 @@ function BriefDetail({ briefId, today, run, busy }: { briefId: string; today: st
           ))}
         </dl>
         {b.angles.length ? <Muted>Angles: {b.angles.join("; ")}</Muted> : null}
-        {b.status === "draft" && b.missing.length ? <Muted>Still needed before it can be proposed: {b.missing.join(", ")}.</Muted> : null}
+        {b.status === "draft" && b.missing.length ? (
+          <p style={{ ...item, margin: 0, display: "block", borderColor: tokens.fg }}>
+            <strong>Still needed before it can be proposed:</strong> {b.missing.map(missingWords).join(", ")}.
+          </p>
+        ) : null}
       </SectionCard>
 
       <SectionCard title="Sources">
@@ -143,7 +149,7 @@ function BriefDetail({ briefId, today, run, busy }: { briefId: string; today: st
               <li key={i} style={item}>
                 <strong>{ad.headline}</strong>
                 <span style={{ whiteSpace: "pre-wrap" }}>{ad.body}</span>
-                <Muted>Angle: {ad.angle}{ad.cta ? `. Button: ${ad.cta}` : ""}{ad.studioAssetId ? `. Studio asset ${ad.studioAssetId}` : ""}</Muted>
+                <Muted>Angle: {ad.angle}{ad.cta ? `. Button: ${codeWords(ad.cta)}` : ""}{ad.studioAssetId ? `. Studio asset ${ad.studioAssetId}` : ""}</Muted>
               </li>
             ))}
           </ul>
@@ -161,7 +167,7 @@ function BriefDetail({ briefId, today, run, busy }: { briefId: string; today: st
                   {v.winner ? <Pill tone="ok">Winner</Pill> : null}
                 </div>
                 <span>{v.reason}</span>
-                <Muted>{v.windowStart} to {v.windowEnd}. Spend {money(v.spendMinor, v.currency)}, {v.impressions} impressions, {v.clicks} clicks, {v.leads ?? "no"} leads{v.costPerLeadMinor === null ? "" : `, ${money(v.costPerLeadMinor, v.currency)} per lead`}.</Muted>
+                <Muted>{v.windowStart} to {v.windowEnd}. Spend {money(v.spendMinor, v.currency)}, {count(v.impressions)} impressions, {count(v.clicks)} clicks, {v.leads === null ? "leads not known" : `${count(v.leads)} leads`}{v.costPerLeadMinor === null ? "" : `, ${money(v.costPerLeadMinor, v.currency)} per lead`}.</Muted>
               </li>
             ))}
           </ul>

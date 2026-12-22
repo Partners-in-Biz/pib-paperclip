@@ -119,6 +119,16 @@ describe("Paid ads: the Briefs tab", () => {
     expect(called("ads.brief").length).toBe(2);
   });
 
+  it("tells unknown leads from none, and writes money and field names for a person", async () => {
+    const verdict = { adExternalId: "1", adName: "Ad 1", windowStart: "2026-10-01", windowEnd: "2026-10-07", verdict: "too_little_data", winner: false, reason: "Too few.", spendMinor: 5000, impressions: 4200, clicks: 130, leads: null, costPerLeadMinor: null, currency: "JPY" };
+    host.answers["ads.brief"] = () => ({ ...BRIEF, verdicts: [verdict, { ...verdict, adExternalId: "2", leads: 0 }], missing: ["accountId", "pageId", "draftAds"], inputs: { event: "SCHEDULE" } });
+    await open();
+    expect(container.textContent).toContain("Spend JPY 5,000, 4,200 impressions, 130 clicks, leads not known.");
+    expect(container.textContent).toContain("130 clicks, 0 leads.");
+    expect(container.textContent).toContain("Still needed before it can be proposed: ad account, Facebook Page, draft ads.");
+    expect(container.textContent).toContain("Schedule");
+  });
+
   it("removes a learning after a yes, and not after a no", async () => {
     host.answers["ads.remove-learning"] = () => ({ learningId: "l1", status: "removed" });
     const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
