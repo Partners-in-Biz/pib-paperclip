@@ -14,6 +14,7 @@ import {
   listProjectRepositoryStagingPaths,
   PROJECT_REPOSITORIES_DIR,
   PROJECT_REPOSITORY_STAGING_PATTERN,
+  completeShallowGitRepository,
   readSanitizedOriginRemoteUrl,
   resetLocalGitIndexToHead,
 } from "./git-workspace-sync.js";
@@ -943,6 +944,14 @@ async function importGitWorkspaceToSsh(input: {
   snapshot: LocalGitWorkspaceSnapshot;
   onProgress?: RuntimeProgressSink;
 }): Promise<void> {
+  // A bundle of a shallow repository is created without error and only fails
+  // on import, after the whole upload, so complete it or stop here.
+  if (!(await completeShallowGitRepository(input.localDir))) {
+    throw new Error(
+      `Workspace ${input.localDir} is a shallow git checkout and its full history could not be fetched from origin. ` +
+        "Nothing was uploaded. Run `git fetch --unshallow` there, or fix its origin remote.",
+    );
+  }
   const bundleDir = await fs.mkdtemp(path.join(os.tmpdir(), "paperclip-ssh-bundle-"));
   const bundlePath = path.join(bundleDir, "workspace.bundle");
   // Per-import unique ref so concurrent imports against the same local repo
