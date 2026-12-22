@@ -413,16 +413,36 @@ export async function findIcpDraft(ctx: PluginContext, companyId: string, icpId:
   return rows[0] ? mapCampaign(rows[0]) : null;
 }
 
+export const MAX_TRANCHE_APPROVALS = 500;
+
+export interface TrancheApprovalRow { icpId: string; approvalId: string; clientKind: CampaignDraft["clientKind"]; clientRef: string | null; approved: boolean }
+
 /**
- * The tranche approvals of this company's ICP campaigns that were asked for and not refused (W2-13): a refusal clears
- * `approval_issue_id`, so a row here is requested or approved. Prospecting's finder freezes those ICPs until promotion binds.
+ * The tranche approvals of this company's ICP campaigns that were asked for, not refused (a refusal clears
+ * `approval_issue_id`) and not yet answered by a promotion (`markTranchePromoted`). `approved` is for the current
+ * approval only. Over the limit it throws: a cut list would read as "not frozen" for the rows left out.
  */
-export async function trancheApprovals(ctx: PluginContext, companyId: string): Promise<Array<{ icpId: string; approvalId: string }>> {
-  const rows = await ctx.db.query<{ icp_id: string; approval_issue_id: string }>(
-    `SELECT icp_id, approval_issue_id FROM ${table(ctx, "campaigns")} WHERE company_id = $1 AND icp_id IS NOT NULL AND approval_issue_id IS NOT NULL ORDER BY created_at, id LIMIT 500`,
+export async function trancheApprovalRows(ctx: PluginContext, companyId: string): Promise<TrancheApprovalRow[]> {
+  const rows = await ctx.db.query<{ icp_id: string; approval_issue_id: string; client_kind: CampaignDraft["clientKind"]; client_ref: string | null; approved: boolean }>(
+    `SELECT icp_id, approval_issue_id, client_kind, client_ref,
+            (icp_snapshot->>'approvedAt' IS NOT NULL AND icp_snapshot->>'approvalIssueId' = approval_issue_id) IS TRUE AS approved
+       FROM ${table(ctx, "campaigns")}
+      WHERE company_id = $1 AND icp_id IS NOT NULL AND approval_issue_id IS NOT NULL
+        AND (icp_snapshot->>'promotedAt' IS NOT NULL AND icp_snapshot->>'approvalIssueId' = approval_issue_id) IS NOT TRUE
+      ORDER BY created_at DESC, id LIMIT ${MAX_TRANCHE_APPROVALS + 1}`,
     [companyId],
   );
-  return rows.map((r) => ({ icpId: r.icp_id, approvalId: r.approval_issue_id }));
+  if (rows.length > MAX_TRANCHE_APPROVALS) throw new Error("too_many_approvals");
+  return rows.map((r) => ({ icpId: r.icp_id, approvalId: r.approval_issue_id, clientKind: r.client_kind, clientRef: r.client_ref, approved: r.approved }));
+}
+
+/** Prospecting answered this approval's promotion: its ICP is no longer frozen, even when every bound row is purged later. */
+export async function markTranchePromoted(ctx: PluginContext, campaignId: string, approvalId: string): Promise<void> {
+  await ctx.db.execute(
+    `UPDATE ${table(ctx, "campaigns")} SET icp_snapshot = icp_snapshot || jsonb_build_object('promotedAt', now()::text), updated_at = now()
+      WHERE id = $1 AND icp_snapshot->>'approvalIssueId' = $2 AND icp_snapshot->>'promotedAt' IS NULL`,
+    [campaignId, approvalId],
+  );
 }
 
 /** Writes `pool_policy` only (W1-14, S3). The caller checked that a signed-in person asked; nothing else writes it. */

@@ -19,7 +19,7 @@ export interface ProspectingRouteDeps {
   createDraft: (companyId: string, input: { name: string; description: string | null; icpId: string; client: string | null; caller: string }) => Promise<{ id: string; status: string; autopilotMode: string; icpId: string; existing: boolean }>;
   /** The addresses on this sender's do-not-contact list (db.ts `suppressedEmails`). */
   suppressed: (companyId: string, emails: string[], senderKey: string) => Promise<Set<string>>;
-  /** ICP tranche approvals asked for and not refused (db.ts `trancheApprovals`). */
+  /** ICP tranche approvals that still freeze an ICP (tranche-approval.ts `trancheApprovals`). */
   trancheApprovals: (companyId: string) => Promise<Array<{ icpId: string; approvalId: string }>>;
 }
 

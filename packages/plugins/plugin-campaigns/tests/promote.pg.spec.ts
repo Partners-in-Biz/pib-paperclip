@@ -10,7 +10,7 @@ import { parseCsv } from "../src/audience-import.js";
 import { campaignsPreferences } from "../src/preferences.js";
 import { NAMESPACE } from "../src/namespace.js";
 import { parsePromotion, promotionCsv } from "../src/promote.js";
-import type { TrancheReading } from "../src/tranche-approval.js";
+import { trancheApprovals, type TrancheReading } from "../src/tranche-approval.js";
 import { boot, CO, setRoles } from "./helpers/harness.js";
 import { embeddedAvailable, startPg, type PgHarness } from "./helpers/pg.js";
 
@@ -113,6 +113,19 @@ describe.skipIf(!available)("promote-tranche (postgres)", () => {
     // Reconciled: nothing pending, so no import to send.
     s.setAnswer(() => ({ name: PROSPECTING_ROUTE_EVENTS.promoteRead, body: { promotion: promotion({ promoted: 2, pendingTotal: 0, pending: [] }) } }));
     expect(await s.promote()).toMatchObject({ promoted: 2, pendingTotal: 0, sending: 0, enrolled: 0, crm: null });
+  });
+
+  it("W2-13: the approval freezes the ICP until Prospecting answers a promotion, also when every lead was a client", async () => {
+    const s = await setup();
+    const issueId = await s.approve();
+    const frozen = () => trancheApprovals(s.harness.ctx, CO);
+    s.setAnswer(() => ({ name: PROSPECTING_ROUTE_EVENTS.promoteFailed, body: { reason: "tranche_changed" } }));
+    await expect(s.promote()).rejects.toThrow();
+    expect(await frozen()).toEqual([{ icpId: ICP, approvalId: issueId }]);
+    s.setAnswer(() => ({ name: PROSPECTING_ROUTE_EVENTS.promoteRead, body: { promotion: promotion({ total: 2, droppedClients: 2, pendingTotal: 0, pending: [] }) } }));
+    await s.promote();
+    expect(await frozen()).toEqual([]);
+    await s.promote(); // reconcile still works on the marked snapshot
   });
 
   it("an agent, a changed tranche, a silent Prospecting or a wrong answer adds nobody", async () => {

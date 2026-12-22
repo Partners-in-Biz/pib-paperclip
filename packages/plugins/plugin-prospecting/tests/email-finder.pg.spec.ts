@@ -9,9 +9,9 @@ import { randomUUID } from "node:crypto";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import type { PluginContext, ToolRunContext } from "@paperclipai/plugin-sdk";
 import { EMAIL_NOT_SENDABLE, judgeCandidate, readFilterFacts, writeRejudged } from "../src/filter.js";
-import { emailPatterns, findEmails, nextAddress, type ApprovalsRead, type FinderDeps } from "../src/email/finder.js";
+import { emailPatterns, findEmails, nextAddress, runFinderTick, type ApprovalsRead, type FinderDeps } from "../src/email/finder.js";
 import { creditPriceZarCents, fixtureAnswer, mapMillionVerifier, MV_SOURCE_KEY, type VerifyTransport } from "../src/email/verify-client.js";
-import { tombstoneHash } from "../src/erase.js";
+import { personHash, tombstoneHash } from "../src/erase.js";
 import { getIcp } from "../src/icps.js";
 import { promoteTranche } from "../src/promote.js";
 import { setSpendCap } from "../src/spend.js";
@@ -200,7 +200,7 @@ describe.skipIf(!available)("the finder (G5 fixtures and off)", () => {
     const s = await findEmails(pg.ctx, CO, { approvals: NONE });
     expect(s.excluded).toEqual({ tombstoned: 1, suppressed: 1, client: 1 });
     expect(await get(gone)).toBeUndefined();
-    expect(await get(opted)).toMatchObject({ status: "excluded", excluded_reason: "suppressed", email: null, email_attempts: 1 });
+    expect(await get(opted)).toMatchObject({ status: "excluded", excluded_reason: "suppressed", email: null, email_attempts: 0 }); // no call, so no attempt
     expect(await get(client)).toMatchObject({ status: "excluded", excluded_reason: "client", email: null });
   });
 
@@ -224,6 +224,47 @@ describe.skipIf(!available)("the finder (G5 fixtures and off)", () => {
     await pg.client.query(`UPDATE ${NS}.candidates SET status = 'rejected' WHERE id = $1`, [id]); // a person rejected it
     expect(await writeRejudged(pg.ctx, CO, { id, email: null }, 1, c.email, outcome, {})).toBe("moved");
     expect(await get(id)).toMatchObject({ email: null, status: "rejected", email_attempts: 1 });
+  });
+
+  it("fixtures: a row whose address is not under .test is left untouched, and does not fill the batch", async () => {
+    await setMode("fixtures");
+    const real = [
+      await seed({ name: "Real Owner", email: "owner@realpractice.co.za", domain: "realpractice.co.za" }),
+      await seed({ name: "Real Guess", domain: "realpractice.co.za" }),
+      await seed({ name: "Near Miss", domain: "contest" }),
+      await seed({ name: "Path Trick", domain: "https://real.co.za/x.test" }),
+      await seed({ name: "Listed Real", email: "real@practice.co.za", domain: "verified.test" }),
+    ];
+    const before = await Promise.all(real.map(get));
+    const fixture = await seed({ domain: "https://www.Verified.test/team" });
+    expect(await findEmails(pg.ctx, CO, { approvals: NONE, batch: 1 })).toMatchObject({ checked: 1, verified: 1 });
+    expect(await get(fixture)).toMatchObject({ email: "jane.doe@verified.test" });
+    expect(await findEmails(pg.ctx, CO, { approvals: NONE })).toMatchObject({ checked: 0, notSendable: 0, excluded: {} });
+    expect(await Promise.all(real.map(get))).toEqual(before);
+    expect(before[0]).toMatchObject({ status: "accepted", email_attempts: 0, email_outcome: null });
+  });
+
+  it("fixtures switched on after the rows were read: a real address is still not answered", async () => {
+    await setMode("live");
+    const id = await seed({ email: "owner@realpractice.co.za" });
+    let reads = 0;
+    const ctx = { ...pg.ctx, db: { ...pg.ctx.db, query: async (sql: string, p?: unknown[]) => { if (sql.includes("company_settings") && ++reads === 2) await setMode("fixtures"); return pg.ctx.db.query(sql, p); } } } as unknown as PluginContext;
+    expect(await findEmails(ctx, CO, { approvals: NONE })).toMatchObject({ checked: 0 });
+    expect(reads).toBe(2);
+    expect(await get(id)).toMatchObject({ status: "accepted", email_attempts: 0 });
+  });
+
+  it("the job: one company that throws does not stop the next one", async () => {
+    await setMode("fixtures");
+    const other = await seed({ name: "Other Person" });
+    const id = await seed();
+    const approvals: FinderDeps["approvals"] = async () => ({ ok: true, approvals: [] });
+    await pg.client.query(`INSERT INTO ${NS}.icps SELECT (jsonb_populate_record(i, '{"id":"icp-co0","company_id":"co-0"}'::jsonb)).* FROM ${NS}.icps i`);
+    await pg.client.query(`UPDATE ${NS}.candidates SET company_id = 'co-0', icp_id = 'icp-co0' WHERE id = $1`, [other]);
+    await pg.client.query(`INSERT INTO ${NS}.company_settings (company_id, key, value, set_by) VALUES ('co-0', 'nativeDiscovery', '"fixtures"'::jsonb, 'user:u')`);
+    const ctx = { ...pg.ctx, db: { ...pg.ctx.db, execute: async (sql: string, p?: unknown[]) => { if (p?.[0] === "co-0") throw new Error("db down"); return pg.ctx.db.execute(sql, p); } } } as unknown as PluginContext;
+    expect(await runFinderTick(ctx, { approvals })).toMatchObject({ companies: 2, refused: 1, verified: 1 });
+    expect(await get(id)).toMatchObject({ email_outcome: "verified" });
   });
 
   it("a failed filter read leaves the row for later and calls nothing", async () => {
@@ -317,6 +358,43 @@ describe.skipIf(!available)("live: MillionVerifier behind G4 and the spend ledge
     expect(await ledger()).toEqual([{ source_key: MV_SOURCE_KEY, status: "settled", reserved_cents: 8, settled_cents: 8 }]);
     expect((await get(id))!.provenance.email_check).toEqual(expect.objectContaining({ verifier: "millionverifier", result: "ok", quality: "good", role: false, free: false, subresult: "ok" }));
     expect(JSON.stringify(await get(id))).not.toContain(KEY);
+  });
+
+  it("an address or person the rules exclude is never sent to the verifier: 0 calls, 0 ledger rows, no attempt", async () => {
+    const rows: Array<[string, string, string]> = []; // id, reason, listed or pattern
+    for (const listed of [true, false]) {
+      const kind = listed ? "listed" : "pattern";
+      const add = async (who: string, domain: string, reason: string) => rows.push([await seed({ name: `${who} ${kind}`, email: listed ? `${who}.${kind}@${domain}` : null, domain }), reason, kind]);
+      await add("tomb", "smile.test", "tombstoned");
+      await add("opted", "smile.test", "suppressed");
+      await add("domain", "blocked.test", "domain_suppressed");
+      await add("client", "smile.test", "client");
+      await pg.client.query(`INSERT INTO ${NS}.tombstones (company_id, kind, hash, reason) VALUES ($1, 'email', $2, 'erased')`, [CO, tombstoneHash(`tomb.${kind}@smile.test`)]);
+      await pg.client.query(`INSERT INTO ${NS}.suppressed_addresses (company_id, email, sender_key, reason, source, suppressed_at) VALUES ($1, $2, 'own', 'unsubscribe', 'campaigns', now())`, [CO, `opted.${kind}@smile.test`]);
+      await pg.client.query(`INSERT INTO ${NS}.crm_contacts (id, company_id, name, emails, phones, lifecycle, tags, account_ids, updated_at) VALUES ($1, $2, 'C', $3, '{}', 'customer', '{}', '{}', now())`, [randomUUID(), CO, [`client.${kind}@smile.test`]]);
+    }
+    await pg.client.query(`INSERT INTO ${NS}.suppressed_domains (company_id, domain, sender_key, reason, source, suppressed_at) VALUES ($1, 'blocked.test', 'own', 'manual', 'campaigns', now())`, [CO]);
+    const mv = fakeMv({ result: () => ({ result: "unknown" }) });
+    const s = await findEmails(liveCtx(LIVE_CONFIG), CO, { approvals: NONE, transport: mv.transport });
+    expect(s).toMatchObject({ checked: 0, excluded: { tombstoned: 2, suppressed: 2, domain_suppressed: 2, client: 2 } });
+    expect(mv.verifyCalls()).toBe(0);
+    expect(await ledger()).toEqual([]);
+    for (const [id, reason, kind] of rows) {
+      const r = await get(id);
+      if (reason === "tombstoned" && kind === "pattern") expect(r).toBeUndefined();
+      else expect(r, `${kind} ${reason}`).toMatchObject({ status: "excluded", excluded_reason: reason, email_attempts: 0 });
+      if (reason === "tombstoned" && r) expect(r).toMatchObject({ person_name: null, title: null });
+    }
+  });
+
+  it("a person tombstone deletes the no-email row before any call", async () => {
+    const id = await seed({ domain: "smile.test" });
+    await pg.client.query(`INSERT INTO ${NS}.tombstones (company_id, kind, hash, reason) VALUES ($1, 'person', $2, 'purged')`, [CO, personHash("Jane Doe", "smile.test")]);
+    const mv = fakeMv();
+    expect(await findEmails(liveCtx(LIVE_CONFIG), CO, { approvals: NONE, transport: mv.transport })).toMatchObject({ checked: 0, excluded: { tombstoned: 1 } });
+    expect(mv.verifyCalls()).toBe(0);
+    expect(await ledger()).toEqual([]);
+    expect(await get(id)).toBeUndefined();
   });
 
   it("an error answer or a non-200 is released and is not an attempt; a transport throw is settled (over-count) and not an attempt", async () => {

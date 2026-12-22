@@ -14,9 +14,11 @@
  *   found address would change the tranche hash under the approver. No answer, or a failed read, skips the company.
  *   Race: an approval asked for during a batch can still see a changed tranche; Campaigns then refuses it
  *   (`tranche_changed`) and it is asked for again. Nothing wrong is promoted.
- * - **Re-judge.** Before the paid call the whole filter chain is run on the address (`readFilterFacts`); a failed read
- *   skips the row and nothing is called. On `verified` the outcome is written by `writeRejudged` (`filter.ts`) as one
- *   conditional UPDATE `WHERE status = 'accepted' AND email_attempts = $n`.
+ * - **Re-judge.** Before the paid call the whole filter chain is run on the address (`readFilterFacts`), and for a row
+ *   with no email the person's tombstone is checked first. A failed read skips the row. An address or person the chain
+ *   excludes is never sent to the verifier: the exclusion is written at once and is not an attempt. Every write is
+ *   `writeRejudged` (`filter.ts`), one conditional UPDATE `WHERE status = 'accepted' AND email_attempts = $n`.
+ * - **Fixtures** work only on reserved `.test` addresses. Every other row is left untouched: a fixture says nothing about it.
  * - **Spend and gates** are the verify client's (`verify-client.ts`): G5 `off` calls nothing, G4 refuses without a key or
  *   credits, and each live call reserves one credit first. A refusal stops the company's batch.
  * Two runs at once: the conditional writes keep the row right; both may pay for one check (over-count, never wrong data).
@@ -28,6 +30,7 @@ import { hostOf } from "../client-match.js";
 import { EMAIL_NOT_SENDABLE, judgeCandidate, readFilterFacts, writeRejudged, type FilterCandidate, type RejudgeWrite } from "../filter.js";
 import { getIcp } from "../icps.js";
 import { NAMESPACE } from "../namespace.js";
+import { readNativeDiscovery, type NativeDiscoveryMode } from "../native-discovery.js";
 import { openVerifier, VerifyRefusedError, type Verifier, type VerifierDeps } from "./verify-client.js";
 
 export const MAX_EMAIL_ATTEMPTS = 3;
@@ -155,6 +158,10 @@ async function recordAttempt(ctx: PluginContext, companyId: string, row: FinderR
   return rowCount === 1;
 }
 
+/** In `fixtures` mode only these rows are read, so real rows do not fill the batch: the address to check is under `.test`. */
+const FIXTURE_ROWS = `AND (lower(trim(email)) LIKE '%@%.test' OR (email IS NULL AND lower(org_domain) ~ '^([a-z]+://)?[^/?#:@]+[.]test[.]*([/?#:]|$)'))`;
+const isFixtureAddress = (address: string) => address.endsWith(".test");
+
 /** One company's batch. Never throws for a refusal: the summary says why nothing was checked. */
 export async function findEmails(ctx: PluginContext, companyId: string, deps: FinderDeps = {}): Promise<FinderSummary> {
   const summary: FinderSummary = { frozen: 0, checked: 0, verified: 0, notSendable: 0, excluded: {}, later: 0 };
@@ -167,6 +174,12 @@ export async function findEmails(ctx: PluginContext, companyId: string, deps: Fi
     return { ...summary, refused: `The promotion read failed (${message(error)}), so no address was checked.` };
   }
   summary.frozen = frozen.size;
+  let mode: NativeDiscoveryMode;
+  try {
+    mode = await readNativeDiscovery(ctx, companyId);
+  } catch (error) {
+    return { ...summary, refused: message(error) };
+  }
   let rows: FinderRow[];
   try {
     rows = await ctx.db.query<FinderRow>(
@@ -174,6 +187,7 @@ export async function findEmails(ctx: PluginContext, companyId: string, deps: Fi
         WHERE company_id = $1 AND status = 'accepted' AND email_status <> 'verified' AND (email_outcome IS NULL OR email_outcome = 'pending')
           AND NOT (icp_id = ANY(${textArrayParam(2)}))
           AND (email_checked_at IS NULL OR email_checked_at < now() - ($3::int * interval '1 minute'))
+          ${mode === "fixtures" ? FIXTURE_ROWS : ""}
         ORDER BY email_checked_at NULLS FIRST, created_at, id LIMIT $4`,
       [companyId, JSON.stringify([...frozen]), RETRY_MINUTES, deps.batch ?? FINDER_BATCH],
     );
@@ -191,6 +205,8 @@ export async function findEmails(ctx: PluginContext, companyId: string, deps: Fi
   const icps = new Map<string, Awaited<ReturnType<typeof getIcp>>>();
   for (const row of rows) {
     const next = nextAddress(row);
+    // The mode can change after the rows were read: a fixture never answers for a real address.
+    if (verifier.mode === "fixtures" && !isFixtureAddress(next?.address ?? `@${hostOf(row.org_domain) ?? ""}`)) continue;
     if (!next || row.email_attempts >= MAX_EMAIL_ATTEMPTS) {
       if (await recordAttempt(ctx, companyId, row, true, null)) summary.notSendable++;
       continue;
@@ -204,12 +220,20 @@ export async function findEmails(ctx: PluginContext, companyId: string, deps: Fi
       icp = null;
     }
     const candidate: FilterCandidate = { id: row.id, icpId: row.icp_id, email: next.address, personName: row.person_name, orgDomain: row.org_domain, country: row.country, entityType: row.entity_type, createdAt: row.created_at };
-    const facts = icp ? await readFilterFacts(ctx, companyId, row.icp_id, [candidate]) : null;
+    // A row with no email is also checked for a tombstone on the person: that hash is not the guessed address's.
+    const person: FilterCandidate | null = row.email ? null : { ...candidate, email: null };
+    const facts = icp ? await readFilterFacts(ctx, companyId, row.icp_id, person ? [person, candidate] : [candidate]) : null;
     if (!icp || !facts || !facts.tombstones || !facts.suppressedEmails || !facts.suppressedDomains || !facts.clients || !facts.others) {
       summary.later++;
       continue;
     }
-    const outcome = judgeCandidate(candidate, icp, facts);
+    const asPerson = person ? judgeCandidate(person, icp, facts) : null;
+    const outcome = asPerson && !asPerson.keep && asPerson.reason === "tombstoned" ? asPerson : judgeCandidate(candidate, icp, facts);
+    if (!outcome.keep) {
+      const write = await writeRejudged(ctx, companyId, row, row.email_attempts, next.address, outcome, null);
+      if (write !== "moved") bump(summary, write);
+      continue;
+    }
     let answer;
     try {
       answer = await verifier.verify(next.address);
@@ -261,7 +285,15 @@ export async function runFinderTick(ctx: PluginContext, deps: FinderDeps = {}): 
   );
   const total = { companies: companies.length, checked: 0, verified: 0, notSendable: 0, refused: 0 };
   for (const { company_id } of companies) {
-    const s = await findEmails(ctx, company_id, deps);
+    let s: FinderSummary;
+    try {
+      s = await findEmails(ctx, company_id, deps);
+    } catch (error) {
+      // One company's failed write never stops the companies after it.
+      total.refused++;
+      ctx.logger.warn("Prospecting finder: a company failed", { companyId: company_id, error: message(error) });
+      continue;
+    }
     total.checked += s.checked;
     total.verified += s.verified;
     total.notSendable += s.notSendable;

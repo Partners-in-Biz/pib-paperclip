@@ -267,14 +267,15 @@ const isEmailConflict = (error: unknown) => /candidates_icp_email/.test(error in
  * - kept: the address is written with `email_status` and `email_outcome` `verified`, and the basis the chain gave. A
  *   `candidates_icp_email` conflict (the same address already in this ICP) excludes the row as `duplicate`; it never throws.
  * - excluded: the reason is written and the found address is not kept. A tombstoned row loses its name and title; one with
- *   no email holds nothing else, so it is deleted (as the filter does).
+ *   no email holds nothing else, so it is deleted (as the filter does). `check` is null when the chain excluded the row
+ *   before any verify call: then no attempt is counted.
  */
-export async function writeRejudged(ctx: PluginContext, companyId: string, row: { id: string; email: string | null }, attempts: number, found: string, outcome: FilterOutcome, check: Record<string, unknown>): Promise<RejudgeWrite> {
-  const prov = JSON.stringify({ email_check: check });
+export async function writeRejudged(ctx: PluginContext, companyId: string, row: { id: string; email: string | null }, attempts: number, found: string, outcome: FilterOutcome, check: Record<string, unknown> | null): Promise<RejudgeWrite> {
+  const prov = JSON.stringify(check ? { email_check: check } : {});
   const base = [companyId, row.id, attempts];
   const exclude = async (reason: FilterReason, scrub = "") => {
     const { rowCount } = await ctx.db.execute(
-      `UPDATE ${NAMESPACE}.candidates SET status = 'excluded', excluded_reason = $4, basis_proposed = 'none'${scrub}, email_attempts = $3::int + 1, email_checked_at = now(), provenance = provenance || $5::jsonb, updated_at = now() WHERE ${ACCEPTED_AT}`,
+      `UPDATE ${NAMESPACE}.candidates SET status = 'excluded', excluded_reason = $4, basis_proposed = 'none'${scrub}${check ? ", email_attempts = $3::int + 1, email_checked_at = now()" : ""}, provenance = provenance || $5::jsonb, updated_at = now() WHERE ${ACCEPTED_AT}`,
       [...base, reason, prov],
     );
     return rowCount === 1 ? reason : "moved";

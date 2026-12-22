@@ -110,7 +110,7 @@ export const campaignsPreferences = definePreferences({
   isOwnCompany: async (ctx, companyId) => (await ctx.companies.get(companyId))?.issuePrefix === OWN_COMPANY_PREFIX,
 });
 
-export const readCampaignPreferences = (ctx: PluginContext, companyId: string) => readPreferences(ctx, companyId, campaignsPreferences);
+export const readCampaignPreferences = (ctx: PluginContext, companyId: string, options: { strict?: boolean } = {}) => readPreferences(ctx, companyId, campaignsPreferences, options);
 
 /**
  * The email gate for a company. `strict` (an icp campaign): a failed read throws, so the caller fails closed (S6);

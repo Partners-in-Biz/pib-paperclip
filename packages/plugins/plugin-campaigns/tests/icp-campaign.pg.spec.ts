@@ -9,11 +9,13 @@
 import { randomUUID } from "node:crypto";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { createTestHarness, type TestHarness } from "@paperclipai/plugin-sdk/testing";
-import { CAMPAIGNS_ROUTE_EVENTS, PIB_PLUGINS } from "@partnersinbiz/pib-plugin-kit";
+import { CAMPAIGNS_ROUTE_EVENTS, PIB_PLUGINS, savePreferences } from "@partnersinbiz/pib-plugin-kit";
 import { intersectWithRules, parsePoolPolicy } from "../src/icp-campaign.js";
 import manifest from "../src/manifest.js";
 import { NAMESPACE } from "../src/namespace.js";
+import { campaignsPreferences } from "../src/preferences.js";
 import { CAMPAIGN_TOOLS } from "../src/tools.js";
+import { trancheApprovals } from "../src/tranche-approval.js";
 import plugin from "../src/worker.js";
 import { embeddedAvailable, startPg, type PgHarness } from "./helpers/pg.js";
 
@@ -163,6 +165,39 @@ describe.skipIf(!available)("ICP campaigns, the Prospecting route and the pool p
     } finally {
       db.query = query;
     }
+  });
+
+  it("W2-13: a client's approval stops freezing its ICP once approved; own and own-brand ones freeze until promoted", async () => {
+    const made: Record<string, string> = {};
+    for (const icp of ["own", "client", "brand", "asked", "done"]) {
+      const [r] = await request(PIB_PLUGINS.prospecting, { requestId: randomUUID(), name: icp, icpId: `icp-${icp}` });
+      made[icp] = (r!.payload.campaign as { id: string }).id;
+    }
+    const set = (icp: string, ref: string | null, snapshot: Record<string, unknown>) =>
+      q(`UPDATE ${N}.campaigns SET approval_issue_id = $2, client_kind = $3, client_ref = $4, icp_snapshot = $5::jsonb WHERE id = $1`, [made[icp], `issue-${icp}`, ref ? "company" : null, ref, JSON.stringify(snapshot)]);
+    const approved = (icp: string) => ({ approvedAt: "2026-12-22T00:00:00Z", approvalIssueId: `issue-${icp}` });
+    await q(`INSERT INTO ${N}.crm_companies (id, company_id, name, updated_at) VALUES ('velox-1', $1, 'Velox', now()), ('acme-1', $1, 'Acme', now())`, [A]);
+    await set("own", null, approved("own"));
+    await set("client", "acme-1", approved("client"));
+    await set("brand", "velox-1", approved("brand"));
+    await set("asked", "acme-1", approved("older")); // an older approval does not release the one asked for now
+    await set("done", null, { ...approved("done"), promotedAt: "2026-12-22T01:00:00Z" });
+    const state = harness.ctx.state;
+    const saved = await savePreferences(harness.ctx, { companyId: A, actor: { type: "user", userId: "local-board" } }, campaignsPreferences, { ownBrands: "velox-1 Velox" });
+    expect(saved.ok).toBe(true);
+    const frozen = async () => (await trancheApprovals(harness.ctx, A)).map((a) => a.icpId).sort();
+    expect(await frozen()).toEqual(["icp-asked", "icp-brand", "icp-own"]);
+    // The brand list cannot be read: a failure, never "no brands" (that would release the brand's ICP).
+    const get = state.get;
+    state.get = async () => { throw new Error("state down"); };
+    try {
+      await expect(frozen()).rejects.toThrow("state down");
+    } finally {
+      state.get = get;
+    }
+    // Over the limit: a failure, never a cut list.
+    await q(`INSERT INTO ${N}.campaigns SELECT (jsonb_populate_record(c, jsonb_build_object('id', gen_random_uuid(), 'icp_id', 'icp-n' || n))).* FROM ${N}.campaigns c, generate_series(1, 500) n WHERE c.id = $1`, [made.own]);
+    await expect(frozen()).rejects.toThrow("too_many_approvals");
   });
 
   it("create-campaign takes icpId (tool and page): a draft in Safe, email steps only; Auto still refused", async () => {

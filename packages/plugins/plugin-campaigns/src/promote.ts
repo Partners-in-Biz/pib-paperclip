@@ -21,6 +21,7 @@ import { logCampaignActivity } from "./activity.js";
 import { CRM_PLUGIN, csvCell } from "./audience-import.js";
 import { isClientCampaign } from "./brands.js";
 import { isColdCampaign } from "./client-exclusion.js";
+import { markTranchePromoted } from "./db.js";
 import { CampaignError, type CampaignDraft } from "./domain.js";
 import { askProspecting, storedSnapshot } from "./tranche-approval.js";
 
@@ -95,6 +96,7 @@ export async function promoteTranche(ctx: PluginContext, companyId: string, camp
   if (!reply.ok) throw new CampaignError(promotionFailureText(reply.reason));
   const promotion = parsePromotion(reply.payload.promotion, icpId);
   if (!promotion) throw new CampaignError(promotionFailureText("bad_reply"));
+  await markTranchePromoted(ctx, campaign.id, approvalId);
   const source = flat(`Prospecting: ICP ${promotion.icpName}, campaign ${campaign.name}`);
   const crm = promotion.pending.length ? { plugin: CRM_PLUGIN, action: "crm.import-contacts", params: { csv: promotionCsv(promotion, icpId, source) } } : null;
   if (crm) {
