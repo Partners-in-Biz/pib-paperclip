@@ -16,7 +16,7 @@ import { getIcp } from "../src/icps.js";
 import { promoteTranche } from "../src/promote.js";
 import { setSpendCap } from "../src/spend.js";
 import { runProspectingTool } from "../src/tools.js";
-import { trancheHash } from "../src/tranche.js";
+import { trancheSnapshot } from "../src/tranche.js";
 import { embeddedAvailable, startPg, type PgHarness } from "./helpers/pg.js";
 
 const available = await embeddedAvailable();
@@ -320,8 +320,10 @@ describe.skipIf(!available)("the freeze", () => {
     await setMode("fixtures");
     const a = await seed({ name: "Ann Lee", email: "ann@verified.test" });
     const b = await seed({ name: "Bob Ray", email: "bob@verified.test" });
+    // Checked before approval: only verified rows are in a tranche (G2, W2-14). Then one more is accepted.
+    expect(await findEmails(pg.ctx, CO, { approvals: NONE })).toMatchObject({ verified: 2 });
     const noEmail = await seed({ name: "Jane Doe" });
-    const approved = trancheHash((await pg.client.query(`SELECT id, email FROM ${NS}.candidates WHERE icp_id = $1 AND status = 'accepted'`, [icpId])).rows as Array<{ id: string; email: string | null }>);
+    const approved = (await trancheSnapshot(pg.ctx, CO, icpId))!.tranche.hash;
     // Approved; the finder runs before promotion. The ICP is frozen: not one row of it changes.
     const s = await findEmails(pg.ctx, CO, { approvals: pending });
     expect(s).toMatchObject({ frozen: 1, checked: 0 });

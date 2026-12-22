@@ -1,5 +1,13 @@
 # Prospecting changelog
 
+## 0.23.0 (W2-14, PAR-21568: G2, only verified email reaches the tranche and promotion)
+
+- A tranche is now the ICP's `accepted` rows whose email is verified (`email_status` and `email_outcome` both `verified`). One condition, `IN_TRANCHE` (`src/tranche.ts`), is used by the snapshot, its hash, the promotion read and the promotion bind.
+- An accepted row awaiting its email check is skipped: it stays `accepted` and is not excluded. Only the finder's terminal outcome excludes a row (`email_not_sendable`, now in `FILTER_REASONS`).
+- The snapshot adds `tranche.accepted` and `tranche.awaiting`; `tranche.count` is the verified rows. Campaigns 0.50.x ignores the new fields.
+- An approval asked for before this release and not yet promoted answers `tranche_changed` when it covered unverified rows: ask for approval again. Rows already `promoting` under an approval are finished as before.
+- Deploy Prospecting first, then Campaigns 0.54.0. No migration, no new capability. Rollback: deploy 0.22.0 (it promotes unverified rows again).
+
 ## 0.22.0 (W2-13, PAR-21567: the email finder after acceptance, D12, G4)
 
 - New job `find-emails` (every 10 minutes, `src/email/finder.ts`). It works only on `accepted` candidates whose address is not verified yet. It checks the address listed beside the person first. With no listed address it tries at most 3 patterns at the organisation domain (`first.last`, `first`, `flast`), one per attempt. Each check is written to `provenance.email_check`: method, page or pattern, verifier, probe time and the verifier's fields.

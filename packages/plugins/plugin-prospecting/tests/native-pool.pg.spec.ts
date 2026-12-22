@@ -54,6 +54,8 @@ async function seed(r: Seed): Promise<string> {
   );
   return id;
 }
+/** The finder's verdict: the tranche takes only verified addresses (G2, W2-14). */
+const markVerified = (id: string) => pg.client.query(`UPDATE ${NS}.candidates SET email_status = 'verified', email_outcome = 'verified' WHERE id = $1`, [id]);
 const row = async (id: string) => (await pg.client.query(`SELECT * FROM ${NS}.candidates WHERE id = $1`, [id])).rows[0] as Record<string, unknown> | undefined;
 const tombs = async () => (await pg.client.query(`SELECT kind, hash, reason FROM ${NS}.tombstones ORDER BY kind, hash`)).rows as Array<{ kind: string; hash: string; reason: string }>;
 /** The harness ctx, with `query` forced to throw on statements that match. */
@@ -210,6 +212,7 @@ describe.skipIf(!available)("every reader takes a candidate with no email", () =
 
   it("tranche (tranche.ts:40): an accepted row with no email is left out of the count and the hash", async () => {
     const withEmail = await seed({ email: "ann@smile.test", status: "accepted", reason: null });
+    await markVerified(withEmail);
     await seed({ email: null, name: "Bob Jones", status: "accepted", reason: null });
     const s = (await trancheSnapshot(pg.ctx, CO, icpId))!;
     expect(s.tranche.count).toBe(1);
@@ -219,6 +222,7 @@ describe.skipIf(!available)("every reader takes a candidate with no email", () =
 
   it("promote (promote.ts:64,77): binds only rows with an email; the null-email row stays accepted", async () => {
     const withEmail = await seed({ email: "ann@smile.test", status: "accepted", reason: null });
+    await markVerified(withEmail);
     const none = await seed({ email: null, name: "Bob Jones", status: "accepted", reason: null });
     const hash = (await trancheSnapshot(pg.ctx, CO, icpId))!.tranche.hash;
     const p = await promoteTranche(pg.ctx, CO, { icpId, approvalId: "appr-1", trancheHash: hash });

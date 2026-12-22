@@ -25,7 +25,7 @@ const CRM_HEADER = "name,emails,lifecycle,tags,source,lawful_basis,country,entit
 function reading(): TrancheReading {
   return {
     icp: { id: ICP, name: "UK dentists", scope: "own", status: "active", criteria: { markets: ["GB"] }, criteriaHash: H("a") },
-    tranche: { count: 2, hash: H("b"), byBasis: { legitimate_interest: 2 }, byCountry: { GB: 2 }, clientsExcluded: 0, samples: [] },
+    tranche: { count: 2, accepted: 2, awaiting: 0, hash: H("b"), byBasis: { legitimate_interest: 2 }, byCountry: { GB: 2 }, clientsExcluded: 0, samples: [] },
   };
 }
 

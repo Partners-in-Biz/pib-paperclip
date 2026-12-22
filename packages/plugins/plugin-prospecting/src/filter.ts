@@ -46,6 +46,8 @@ export const FILTER_REASONS = [
   "country_not_targeted",
   "entity_type",
   "duplicate",
+  // Set by the email finder's terminal outcome only (G2); `judgeCandidate` never gives it.
+  "email_not_sendable",
   "client_check_unavailable",
   "suppression_check_unavailable",
   "dedupe_check_unavailable",
@@ -251,7 +253,7 @@ export async function filterCandidates(ctx: PluginContext, companyId: string, ic
 }
 
 /** The exclusion reason of a finder terminal outcome (W2-13, 17.12 item 2): no address could be verified. */
-export const EMAIL_NOT_SENDABLE = "email_not_sendable";
+export const EMAIL_NOT_SENDABLE = "email_not_sendable" satisfies FilterReason;
 
 export type RejudgeWrite = "kept" | FilterReason | "moved";
 

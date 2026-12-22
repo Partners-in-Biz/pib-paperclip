@@ -1,5 +1,9 @@
 # Campaigns changelog
 
+## 0.54.0
+
+- The tranche approval of an ICP campaign shows three counts: accepted, with a verified email (what the approval covers) and awaiting an email check (PAR-21568, G2). Asking for approval while every accepted lead is still awaiting its check says so. Needs Prospecting 0.23.0, deployed first; with an older Prospecting the text shows the plain count as before. No migration. Rollback: deploy 0.53.0.
+
 ## 0.53.0
 
 - New request/reply route `tranche.approvals.requested` (kit 0.57.0, `CAMPAIGNS_ROUTE_EVENTS.approvalsRequested`, PAR-21567). It is for Prospecting's email finder freeze. It answers every ICP campaign of the asking company whose tranche approval was asked for, not refused (`approval_issue_id` set) and not promoted yet, as `{ icpId, approvalId }`. A client's approval stops counting once a person approved it, because a client's tranche is never promoted. Promotion now writes `promotedAt` on `icp_snapshot`. A read that fails (the own-brand list too), or more than 500 approvals, answers `tranche.approvals.failed`, never an empty list. Only callers on `CAMPAIGNS_ROUTE_CALLERS` are heard. Spec `tests/icp-campaign.pg.spec.ts`. No migration, no new capability; a normal plugin reload. Rollback: deploy 0.52.0. Prospecting 0.22.0 then gets no answer and its finder skips every company (fail closed).
