@@ -7,10 +7,12 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { PluginUiContribution } from "@/api/plugins";
 import { queryKeys } from "@/lib/queryKeys";
 import { _resetPluginModuleLoader, registerPluginReactComponent } from "@/plugins/slots";
+import { useHostNavigation } from "@/plugins/bridge";
 import { CanvasRefContext } from "@/components/planning-canvas/nodes/canvas-context";
 import { EmbedNode } from "./EmbedNode";
 
-vi.mock("@/context/CompanyContext", () => ({ useCompany: () => ({ selectedCompany: null }) }));
+vi.mock("@/context/CompanyContext", () => ({ useCompany: () => ({ selectedCompany: { issuePrefix: "PAR" } }) }));
+vi.mock("@/context/SidebarContext", () => ({ useSidebar: () => ({ isMobile: false, setSidebarOpen: vi.fn() }) }));
 
 const contribution: PluginUiContribution = {
   pluginId: "fixture", pluginKey: "fixture.canvas", displayName: "Fixture", version: "1", uiEntryFile: "index.js",
@@ -54,6 +56,17 @@ it("mounts the plugin card with board props and draws props as text", async () =
   expect(container.querySelector('[data-testid="card"]')?.textContent).toBe("<b>hi</b>|b1|comment|p1|n1|function");
   expect(container.querySelector("b")).toBeNull();
   expect(container.querySelector("iframe")).toBeNull();
+});
+
+// PAR-22304: a card's href has no company prefix; the host's linkProps must add it (once).
+it.each([
+  "/books?penName=p", "/books?book=b", "/books?tab=series&series=s", "/books?tab=research&research=r",
+  "/billing?client=company:c", "/campaigns?campaign=c", "/mailbox?tab=inbox&mail=m", "/social?client=company:c", "/social",
+  "/studio?asset=a", "/studio-canvas?canvas=c", "/studio-editor?edit=e", "/PAR/crm?client=company:c",
+])("a plugin card's Open link %s keeps the company prefix", async (href) => {
+  registerPluginReactComponent("fixture.canvas", "Card", () => <a {...useHostNavigation().linkProps(href)}>Open</a>);
+  await render("fixture.canvas");
+  expect(container.querySelector("a")?.getAttribute("href")).toBe(href.startsWith("/PAR/") ? href : `/PAR${href}`);
 });
 
 it("shows the placeholder when the plugin is not installed", async () => {
