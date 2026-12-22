@@ -225,6 +225,20 @@ describe.skipIf(!available)("a whole campaign in one proposal", () => {
     expect(w.mock.writes).toEqual([]);
   });
 
+  it("another client's brief is refused by itself, even when its account is this client's", async () => {
+    // The database already refuses to move a brief that has sources, so they go first.
+    const move = async (id: string) => {
+      await w.ctx.db.execute(`DELETE FROM ${table(w.ctx, "brief_sources")} WHERE brief_id = $1`, [id]);
+      await set("ad_briefs", id, `scope_key = '${B}'`);
+    };
+    const id = await brief();
+    await move(id);
+    expect(await refusal(ask(id))).toMatchObject({ code: "scope_mismatch", message: expect.stringContaining("not found for this client") });
+    const { briefId, p, approvalId } = await approved();
+    await move(briefId);
+    expect(await run(p.id, approvalId)).toMatchObject({ code: "scope_mismatch", message: expect.stringContaining("not found for this client") });
+  });
+
   it("refuses an image that is not in the brief's own ad account, when proposed and when run", async () => {
     const [first] = ads();
     const id = await brief(A, { draftAds: [first, { ...first, imageHash: "hash-b" }] });
