@@ -338,7 +338,8 @@ export async function normalizeProposal(rt: AdsRuntime, scope: ScopeRow, input: 
     if (!/^\d+$/.test(pageId)) throw new AdsError("pageId must be digits only");
     const imageHash = optionalString(input, "imageHash", 100);
     const videoId = optionalString(input, "videoId", 100);
-    if ((imageHash && videoId) || (!imageHash && !videoId)) throw new AdsError("Supply exactly one of imageHash or videoId, not both or neither.");
+    // Meta: `video_data` needs a thumbnail, so a video creative carries an imageHash too (PAR-22505).
+    if (!imageHash) throw new AdsError(videoId ? "A video creative needs a thumbnail: upload a still image with upload-ad-media and send its imageHash together with videoId." : "Supply imageHash (an image creative), or videoId with the imageHash of its thumbnail (a video creative).");
     const link = requiredString(input, "link", 2000);
     if (!link.startsWith("https://")) throw new AdsError("link must start with https://");
     const headline = requiredString(input, "headline", 40);
