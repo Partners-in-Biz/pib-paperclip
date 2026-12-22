@@ -1,7 +1,8 @@
 /**
  * YouTube Data API v3: resumable upload streamed straight from the media URL
- * (no buffering), privacy from the post override (default private).
- * Unverified Google apps can only upload private videos.
+ * (no buffering), privacy from the post override (default public). The video is
+ * read back after the upload, because Google can keep it private (it does for
+ * apps it has not verified) while the upload itself succeeds.
  */
 import { clip } from "../../domain.js";
 import {
@@ -21,11 +22,13 @@ import {
   type ExchangeResult,
   type InboxCandidate,
   type MetricsSnapshot,
+  type PrivacyChange,
   type ProviderAccount,
   type ProviderEnv,
   type PublishOutcome,
   type PublishRequest,
   type SocialProvider,
+  type VideoPrivacy,
 } from "../types.js";
 import { bestEffort, count, guard, images, perPostInbox, requireCode, videos } from "./common.js";
 
@@ -37,9 +40,60 @@ export const YOUTUBE_SCOPES = [
 ];
 
 function privacyOf(value: string | undefined): "private" | "unlisted" | "public" {
-  const v = (value ?? "private").toLowerCase();
+  const v = (value?.trim() || "public").toLowerCase();
   if (v === "public" || v === "unlisted" || v === "private") return v;
   throw new PublishRejected("YouTube privacy must be private, unlisted or public");
+}
+
+type VideoStatus = Record<string, unknown> & { privacyStatus?: string };
+
+/** `status` of up to 50 videos by id. A video YouTube no longer returns (deleted, not ours) is absent. */
+async function readStatuses(token: string, ids: string[]): Promise<Map<string, VideoStatus>> {
+  const data = await getJson<{ items?: Array<{ id: string; status?: VideoStatus }> }>(
+    `${API}/videos?part=status&id=${ids.map(encodeURIComponent).join(",")}`,
+    { Authorization: `Bearer ${token}` },
+    "YouTube video status",
+  );
+  return new Map((data.items ?? []).flatMap((item) => (item.status ? [[item.id, item.status] as const] : [])));
+}
+
+const NOT_RETURNED = "YouTube did not return this video";
+
+async function privacyStatuses(token: string, ids: string[]): Promise<Map<string, VideoPrivacy>> {
+  const found = await readStatuses(token, ids);
+  return new Map(ids.map((id) => {
+    const privacy = found.get(id)?.privacyStatus;
+    return [id, privacy ? { privacy } : { error: NOT_RETURNED }] as const;
+  }));
+}
+
+/** The fields `videos.update?part=status` accepts. It clears any of them left out, so the current ones are sent back. */
+const WRITABLE_STATUS = ["embeddable", "license", "publicStatsViewable", "selfDeclaredMadeForKids", "containsSyntheticMedia", "publishAt"];
+
+async function setPrivacy(token: string, videoId: string, privacy: string): Promise<PrivacyChange> {
+  const wanted = privacyOf(privacy);
+  const current = (await readStatuses(token, [videoId])).get(videoId);
+  if (!current) throw new PublishRejected(NOT_RETURNED);
+  const status: VideoStatus = { privacyStatus: wanted };
+  for (const key of WRITABLE_STATUS) if (current[key] !== undefined) status[key] = current[key];
+  if (status.selfDeclaredMadeForKids === undefined && typeof current.madeForKids === "boolean") status.selfDeclaredMadeForKids = current.madeForKids;
+  // A scheduled release time is only valid on a private video.
+  if (wanted !== "private") delete status.publishAt;
+  const change = await bestEffort(async () => {
+    const res = await request(`${API}/videos?part=status`, {
+      method: "PUT",
+      headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json; charset=UTF-8" },
+      body: JSON.stringify({ id: videoId, status }),
+    });
+    if (!res.ok) throw new ProviderHttpError(res.status, await readText(res), "YouTube visibility change");
+  });
+  // Read back whether or not the change was accepted: the report is what YouTube holds now.
+  const read = await bestEffort(() => privacyStatuses(token, [videoId]));
+  const after = read.value?.get(videoId);
+  return {
+    ...(after?.privacy ? { actual: after.privacy } : { readError: after?.error ?? read.error ?? NOT_RETURNED }),
+    ...(change.error ? { error: change.error } : {}),
+  };
 }
 
 async function youtubePublish(_env: ProviderEnv, account: ProviderAccount, req: PublishRequest): Promise<PublishOutcome> {
@@ -80,6 +134,12 @@ async function youtubePublish(_env: ProviderEnv, account: ProviderAccount, req: 
   const created = await readJson<{ id?: string }>(put, "YouTube upload");
   if (!created.id) throw new Error("YouTube did not return a video id");
   const detail: Record<string, unknown> = { privacy: privacyOf(req.privacy) };
+  // The video exists from here on: a failed read-back is recorded, never thrown, so nothing uploads it again.
+  const read = await bestEffort(() => privacyStatuses(token, [created.id!]));
+  const seen = read.value?.get(created.id);
+  detail.privacyCheckedAt = new Date().toISOString();
+  if (seen?.privacy) detail.actualPrivacy = seen.privacy;
+  else detail.privacyError = seen?.error ?? read.error ?? NOT_RETURNED;
   if (req.firstComment) {
     const comment = await bestEffort(() => postJson<{ id?: string }>(`${API}/commentThreads?part=snippet`, {
       snippet: { videoId: created.id, topLevelComment: { snippet: { textOriginal: clip(req.firstComment!, 10000) } } },
@@ -156,6 +216,8 @@ export const youtubeProvider: SocialProvider = {
     return { token: { ...account.token, accessToken: data.access_token, refreshToken: data.refresh_token ?? account.token.refreshToken, expiresAt }, expiresAt };
   },
   publish: (env, account, req) => guard(() => youtubePublish(env, account, req)),
+  videoPrivacy: (_env, account, ids) => privacyStatuses(account.token.accessToken, ids),
+  setVideoPrivacy: (_env, account, videoId, privacy) => setPrivacy(account.token.accessToken, videoId, privacy),
   async metrics(_env, account, externalId): Promise<MetricsSnapshot | null> {
     const data = await getJson<{ items?: Array<{ statistics?: { viewCount?: string; likeCount?: string; commentCount?: string; favoriteCount?: string } }> }>(
       `${API}/videos?part=statistics&id=${encodeURIComponent(externalId)}`,

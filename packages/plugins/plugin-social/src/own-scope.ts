@@ -82,6 +82,7 @@ export const OWN_SCOPE_RULES: Readonly<Record<string, Rule>> = Object.freeze(
       "tool:unarchive-post",
       "tool:schedule-post",
       "tool:retry-post",
+      "tool:set-youtube-visibility",
       "tool:record-post-metrics",
       "tool:record-review-verdict",
       "tool:approve-post-as-delegate",

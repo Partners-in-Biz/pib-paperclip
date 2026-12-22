@@ -140,6 +140,19 @@ export interface InboxCandidate {
   destinationExternalId?: string | null;
 }
 
+/** What the platform says a published video's visibility is, or why it could not be told. */
+export interface VideoPrivacy {
+  privacy?: string;
+  error?: string;
+}
+
+/** The result of one visibility change. `error` is the platform's refusal; `actual` is read back afterwards. */
+export interface PrivacyChange {
+  actual?: string;
+  error?: string;
+  readError?: string;
+}
+
 /** Called once per post an inbox read skipped, with the provider's error message. */
 export type InboxSkip = (externalId: string, reason: string) => void;
 
@@ -161,6 +174,8 @@ export interface SocialProvider {
   exchange?(env: ProviderEnv, params: Record<string, string>, session: Record<string, unknown>): Promise<ExchangeResult>;
   refresh?(env: ProviderEnv, account: ProviderAccount): Promise<{ token: TokenBundle; expiresAt: string | null; meta?: Record<string, unknown> }>;
   publish(env: ProviderEnv, account: ProviderAccount, request: PublishRequest): Promise<PublishOutcome>;
+  videoPrivacy?(env: ProviderEnv, account: ProviderAccount, externalIds: string[]): Promise<Map<string, VideoPrivacy>>;
+  setVideoPrivacy?(env: ProviderEnv, account: ProviderAccount, externalId: string, privacy: string): Promise<PrivacyChange>;
   metrics?(env: ProviderEnv, account: ProviderAccount, externalId: string): Promise<MetricsSnapshot | null>;
   /**
    * Per-post platforms read each published post on its own: a post that only it can fail (private, deleted,

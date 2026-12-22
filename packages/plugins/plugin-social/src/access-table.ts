@@ -175,6 +175,7 @@ export const ACCESS_TABLE: AccessTable = Object.freeze({
   "tool:schedule-post": ownPosts("approve"),
   "tool:bulk-schedule": ownPosts("approve"),
   "tool:retry-post": ownPosts("approve"),
+  "tool:set-youtube-visibility": ownPosts("approve"),
   "tool:reply-inbox": ownPosts("approve"),
   "tool:approve-experiment": posts("approve"),
   "tool:reject-experiment": posts("approve"),

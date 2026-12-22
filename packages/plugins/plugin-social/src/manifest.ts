@@ -20,7 +20,7 @@ import { SOCIAL_TOOLS } from "./tools.js";
 const manifest: PaperclipPluginManifestV1 = {
   id: PLUGIN_ID,
   apiVersion: 1,
-  version: "0.29.0",
+  version: "0.30.0",
   displayName: "Social",
   description:
     "Connect social accounts for PiB's own work or one CRM client at a time (Meta, LinkedIn, X, TikTok, YouTube, Pinterest, Reddit, Bluesky, Mastodon, Dribbble), draft posts, approve them (a team member by default; a client can approve on a link) and publish on schedule with retries. Inbox triage; Growth Lab. " +
@@ -87,7 +87,7 @@ const manifest: PaperclipPluginManifestV1 = {
     {
       jobKey: "collect-metrics",
       displayName: "Collect post metrics",
-      description: "Snapshots engagement 1 hour, 24 hours, 7 days and 30 days after publishing.",
+      description: "Snapshots engagement 1 hour, 24 hours, 7 days and 30 days after publishing, and rereads YouTube video visibility.",
       schedule: "12,42 * * * *",
     },
     {

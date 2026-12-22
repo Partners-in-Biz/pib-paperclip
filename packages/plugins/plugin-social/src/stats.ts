@@ -5,6 +5,7 @@
  */
 import type { PluginContext } from "@paperclipai/plugin-sdk";
 import { clientWhere, type ClientScope } from "@partnersinbiz/pib-plugin-kit";
+import { privateVideoSql } from "./visibility-state.js";
 import { table } from "./db.js";
 
 /** Days of published counts sent to the page: the chart shows the last 14, the KPI compares with the 14 before. */
@@ -70,15 +71,15 @@ export function statsQuery(ctx: PluginContext, companyId: string, scope: ClientS
     FROM ${destinations} d
     JOIN ${posts} p ON p.id = d.post_id
     LEFT JOIN ${accounts} a ON a.id = d.account_id
-   WHERE d.company_id = $1 AND ${w.sql} AND d.status = 'published' AND d.published_at IS NOT NULL
+   WHERE d.company_id = $1 AND ${w.sql} AND d.status = 'published' AND d.published_at IS NOT NULL AND NOT ${privateVideoSql("d")}
      AND d.published_at >= date_trunc('day', now() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC' - make_interval(days => ${daysParam}::int - 1)
    GROUP BY 2, 3
   UNION ALL
-  SELECT 'destination', NULL, d.status, count(*)::int, NULL::float8
+  SELECT 'destination', NULL, CASE WHEN d.status = 'published' AND ${privateVideoSql("d")} THEN 'private' ELSE d.status END, count(*)::int, NULL::float8
     FROM ${destinations} d
     JOIN ${posts} p ON p.id = d.post_id
    WHERE d.company_id = $1 AND ${w.sql} AND p.created_at >= now() - interval '30 days'
-   GROUP BY d.status
+   GROUP BY 3
   UNION ALL
   SELECT 'lift', to_char(date_trunc('week', s.published_at AT TIME ZONE 'UTC'), 'YYYY-MM-DD'), NULL, count(*)::int,
          (percentile_cont(0.5) WITHIN GROUP (ORDER BY s.lift))::float8

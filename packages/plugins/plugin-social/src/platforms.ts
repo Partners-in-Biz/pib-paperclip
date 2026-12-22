@@ -150,6 +150,9 @@ export const OVERRIDE_FIELDS: Record<SocialPlatform, Array<keyof PlatformOverrid
   dribbble: ["text", "title"],
 };
 
+/** What a blank privacy choice does, where the platform's default is worth saying. */
+export const PRIVACY_DEFAULT_LABEL: Partial<Record<SocialPlatform, string>> = { youtube: "Default (Public)" };
+
 export const PRIVACY_OPTIONS: Partial<Record<SocialPlatform, Array<{ value: string; label: string }>>> = {
   youtube: [
     { value: "private", label: "Private" },

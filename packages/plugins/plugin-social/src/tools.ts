@@ -336,6 +336,16 @@ export const SOCIAL_TOOLS: PluginToolDeclaration[] = [
     parametersSchema: schema(["postId"], { postId: POST_ID }),
   },
   {
+    name: "set-youtube-visibility",
+    displayName: "Set YouTube visibility",
+    description: "Change the visibility of one published post's YouTube video, then read it back. Returns the actual visibility and Google's exact error if it refused. Never uploads again. Making it public or unlisted needs the Reviewer's pass where the scope asks for it.",
+    parametersSchema: schema(["postId", "visibility"], {
+      postId: POST_ID,
+      visibility: choice(["public", "unlisted", "private"], "The visibility the video should have"),
+      accountId: text("The YouTube account, only when the post is on more than one channel"),
+    }),
+  },
+  {
     name: "create-template",
     displayName: "Create post template",
     description: "Save reusable post copy. Templates are shared by every scope: never put a client's name, offer or claims in one.",

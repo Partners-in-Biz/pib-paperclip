@@ -101,6 +101,7 @@ import { knownCompanies, MODULE_OFF_MESSAGE, socialOn } from "./modules.js";
 import { collectMetricsJob, recollectPostMetrics } from "./metrics.js";
 import { completeOAuth, confirmPicker, connectBlueskyAccount, OAuthFlowError, pendingOptions, startOAuth } from "./oauth/flow.js";
 import { publishDueJob } from "./publish.js";
+import { recheckYoutubeVisibility, setYoutubeVisibility } from "./youtube-visibility.js";
 import { planSweep } from "./plan-trigger.js";
 import { PLAN_ROUTINE_KEY, PLUGIN_ID } from "./platforms.js";
 import { saveRoutineReport } from "./routine-state.js";
@@ -291,6 +292,8 @@ async function dispatchTool(ctx: PluginContext, viewer: Viewer, name: string, p:
       return bulkSchedule(ctx, viewer, p);
     case "retry-post":
       return retryPostRecord(ctx, viewer, requiredString(p, "postId"));
+    case "set-youtube-visibility":
+      return setYoutubeVisibility(ctx, viewer, p);
     case "create-template":
       return createTemplateRecord(ctx, viewer, p);
     case "list-templates":
@@ -816,7 +819,10 @@ const plugin = definePlugin({
       });
       return { ...summary, setupStatus, skillSync, cockpit };
     });
-    registerJob(ctx, "collect-metrics", () => collectMetricsJob(ctx, ensure));
+    registerJob(ctx, "collect-metrics", async () => ({
+      ...(await collectMetricsJob(ctx, ensure)),
+      youtubeVisibility: await recheckYoutubeVisibility(ctx, ensure),
+    }));
     registerJob(ctx, "poll-inbox", () => pollInboxJob(ctx, ensure));
     registerJob(ctx, "poll-rss", () => pollRssJob(ctx));
     registerJob(ctx, "scan-reddit", () => scanRedditJob(ctx));

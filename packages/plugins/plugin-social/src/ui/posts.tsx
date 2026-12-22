@@ -7,7 +7,7 @@ import { MediaViewer } from "./media-viewer.js";
 import { canPostByHand, HandPost } from "./hand-post.js";
 import { Banner, Card, chipStyle, destinationLabel, DestinationStatus, ExternalLink, fmtDate, ignore, Muted, PlatformBadge, platformLabel, PostStatus, Row, scopeParams, SmallButton, timeLabel, toLocalInput } from "./parts.js";
 import { NOT_SCHEDULED } from "../readiness.js";
-import { calendarState, DEST_TONE, POST_TONE, toneOf } from "./series.js";
+import { hasProblem, calendarState, DEST_TONE, POST_TONE, toneOf } from "./series.js";
 import { AccountPicker, AskForChanges, Switch, useStoredChoice } from "./post-tools.js";
 import { PostPreview, previewAccounts } from "./preview.js";
 import { PostTarget } from "./target.js";
@@ -22,7 +22,7 @@ const FILTERS = [
   { id: "scheduled", label: "Scheduled" },
   { id: "published", label: "Published" },
   { id: "by_hand", label: "Post by hand" },
-  { id: "problems", label: "Failed" },
+  { id: "problems", label: "Problems" },
 ];
 
 /** The publish time came and a person still has to post it on a manual account. */
@@ -36,7 +36,7 @@ export function PostsTab({ posts, snapshot, run, onOpen, onNew }: { posts: Post[
   // List: compact rows. Preview: each post as its platform shows it.
   const [view, setView] = useStoredChoice("pib.social.posts.view", ["list", "preview"] as const, "list");
   const q = search.trim().toLowerCase();
-  const count = (id: string) => id === "all" ? posts.length : id === "by_hand" ? posts.filter(waitsForHand).length : id === "not_scheduled" ? posts.filter((p) => NOT_SCHEDULED.has(p.status)).length : id === "problems" ? posts.filter((p) => p.status === "failed" || p.status === "partially_published").length : posts.filter((p) => p.status === id).length;
+  const count = (id: string) => id === "all" ? posts.length : id === "by_hand" ? posts.filter(waitsForHand).length : id === "not_scheduled" ? posts.filter((p) => NOT_SCHEDULED.has(p.status)).length : id === "problems" ? posts.filter(hasProblem).length : posts.filter((p) => p.status === id && !(id === "published" && p.problem)).length;
   const reviewCount = count("review");
   const runReviewsNow = () => {
     setRunningReviews(true);
@@ -50,8 +50,8 @@ export function PostsTab({ posts, snapshot, run, onOpen, onNew }: { posts: Post[
       .finally(() => setRunningReviews(false));
   };
   const rows = useMemo(() => posts.filter((post) => {
-    if (filter === "problems" && post.status !== "failed" && post.status !== "partially_published") return false;
-    if (filter === "published" && post.status !== "published") return false;
+    if (filter === "problems" && !hasProblem(post)) return false;
+    if (filter === "published" && (post.status !== "published" || post.problem)) return false;
     if (filter === "by_hand" && !waitsForHand(post)) return false;
     if (filter === "not_scheduled" && !NOT_SCHEDULED.has(post.status)) return false;
     if (!["all", "problems", "published", "by_hand", "not_scheduled"].includes(filter) && post.status !== filter) return false;
@@ -80,10 +80,10 @@ export function PostsTab({ posts, snapshot, run, onOpen, onNew }: { posts: Post[
       ) : view === "preview" ? (
         <div style={{ display: "grid", gap: 12, gridTemplateColumns: fluidColumns(300, "auto-fill"), alignItems: "start" }}>
           {rows.map((post) => (
-            <div key={post.id} style={{ display: "grid", gap: 8, padding: 12, borderRadius: 12, border: `1px solid ${tokens.border}`, borderTop: `3px solid ${tone(toneOf(POST_TONE, post.status)).solid}`, background: tokens.card, minWidth: 0 }}>
+            <div key={post.id} style={{ display: "grid", gap: 8, padding: 12, borderRadius: 12, border: `1px solid ${tokens.border}`, borderTop: `3px solid ${tone(post.problem ? "bad" : toneOf(POST_TONE, post.status)).solid}`, background: tokens.card, minWidth: 0 }}>
               <Row style={{ justifyContent: "space-between" }}>
                 <Row>
-                  <PostStatus status={post.status} />
+                  <PostStatus status={post.status} problem={post.problem} />
                   {waitsForHand(post) ? <Pill size="sm" tone="warn" dot>post by hand</Pill> : null}
                 </Row>
                 <SmallButton onClick={() => onOpen(post)}>Open</SmallButton>
@@ -101,21 +101,21 @@ export function PostsTab({ posts, snapshot, run, onOpen, onNew }: { posts: Post[
               key={post.id}
               type="button"
               onClick={() => onOpen(post)}
-              style={{ appearance: "none", textAlign: "left", display: "grid", gap: 6, padding: 12, borderRadius: 12, border: `1px solid ${tokens.border}`, borderLeft: `3px solid ${tone(toneOf(POST_TONE, post.status)).solid}`, background: tokens.card, color: tokens.fg, cursor: "pointer", fontFamily: "inherit", minWidth: 0 }}
+              style={{ appearance: "none", textAlign: "left", display: "grid", gap: 6, padding: 12, borderRadius: 12, border: `1px solid ${tokens.border}`, borderLeft: `3px solid ${tone(post.problem ? "bad" : toneOf(POST_TONE, post.status)).solid}`, background: tokens.card, color: tokens.fg, cursor: "pointer", fontFamily: "inherit", minWidth: 0 }}
             >
               <Row style={{ justifyContent: "space-between" }}>
                 <Row>
-                  <PostStatus status={post.status} />
+                  <PostStatus status={post.status} problem={post.problem} />
                   {waitsForHand(post) ? <Pill size="sm" tone="warn" dot>post by hand</Pill> : null}
                   {post.source !== "manual" ? <Muted>{post.source.replace("_", " ")}</Muted> : null}
                 </Row>
                 <Muted>{timeLabel(post, snapshot.config.timezone)}</Muted>
               </Row>
               <PostTarget post={post} compact />
-              <div style={{ fontSize: 13, lineHeight: 1.45, whiteSpace: "pre-wrap", overflow: "hidden", display: "-webkit-box", WebkitLineClamp: 3, WebkitBoxOrient: "vertical" }}>{post.body}</div>
+              <div style={{ fontSize: 13, lineHeight: 1.45, whiteSpace: "pre-wrap", overflowWrap: "anywhere", overflow: "hidden", display: "-webkit-box", WebkitLineClamp: 3, WebkitBoxOrient: "vertical" }}>{post.body}</div>
               <Row>
                 {post.destinations.map((d) => (
-                  <Pill key={d.id} size="sm" variant="outline" tone={toneOf(DEST_TONE, d.status)} dot>{platformLabel(d.platform)} · {destinationLabel(d.status)}</Pill>
+                  <Pill key={d.id} size="sm" variant="outline" tone={d.problem ? "bad" : toneOf(DEST_TONE, d.status)} dot>{platformLabel(d.platform)} · {d.problem ? "private" : destinationLabel(d.status)}</Pill>
                 ))}
                 {post.media.length ? <Muted>{post.media.length} media</Muted> : null}
               </Row>
@@ -213,12 +213,13 @@ export function PostDetail({ post, snapshot, run, onClose, onEdit }: { post: Pos
     <Sheet open title="Post" onClose={onClose}>
       <Row style={{ justifyContent: "space-between" }}>
         <Row>
-          <PostStatus status={post.status} />
+          <PostStatus status={post.status} problem={post.problem} />
           {waitsForHand(post) ? <Pill size="sm" tone="warn" dot>post by hand</Pill> : null}
         </Row>
         <Muted>{snapshot.space === "me" ? "My Social" : post.clientName ?? "Own work"}</Muted>
       </Row>
       {post.error ? <Banner tone="error" title="Publishing problem">{post.error}{post.failureIssueId ? " An issue was opened for this post." : ""}</Banner> : null}
+      {post.problem ? <Banner tone="error" title={post.problem}>Nobody else can see this video. Change its visibility in YouTube Studio, or ask the Social agent to try. Do not post it again: the video is already on the channel.</Banner> : null}
       <PostTarget post={post} />
       <Row style={{ justifyContent: "space-between" }}>
         <Muted>{look === "preview" ? "As it will look when posted" : "The post's text and media"}</Muted>
@@ -272,7 +273,7 @@ export function PostDetail({ post, snapshot, run, onClose, onEdit }: { post: Pos
                 <PlatformBadge platform={d.platform} size={22} />
                 <span style={{ fontSize: 12, fontWeight: 600, overflowWrap: "anywhere", minWidth: 0 }}>{platformLabel(d.platform)} · {d.accountName}</span>
               </Row>
-              <DestinationStatus status={d.status} />
+              <DestinationStatus status={d.status} problem={d.problem} />
             </Row>
             <Muted>
               Attempts {d.attempts}
@@ -280,6 +281,7 @@ export function PostDetail({ post, snapshot, run, onClose, onEdit }: { post: Pos
               {d.publishedAt ? ` · published ${fmtDate(d.publishedAt, tz)}` : ""}
               {d.manual && d.status === "pending" ? " · a person posts this by hand at the publish time" : ""}
             </Muted>
+            {d.problem || d.note ? <Muted style={{ color: tone(d.problem ? "bad" : "warn").fg }}>{d.problem ?? d.note}{d.visibility?.error ? `: ${d.visibility.error}` : ""}</Muted> : null}
             {d.lastError ? <Muted style={{ color: tone("bad").fg }}>{d.lastError}</Muted> : null}
             {canPostByHand(post, d, isUser)
               ? <HandPost post={post} destination={d} run={run} />
