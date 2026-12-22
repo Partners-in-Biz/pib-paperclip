@@ -310,6 +310,21 @@ describe("replies", () => {
     expect((await agentCloses(b.harness, b.store, b.issueId)).status).toBe("done");
   });
 
+  it("suggests stop-enrollment only while the enrollment is still running", async () => {
+    const { harness, store, issueId } = await openReply();
+    const issue = (await harness.ctx.issues.get(issueId, CO))!;
+    const missing = async () => {
+      const result = await checkReply(harness.ctx, { id: issueId, companyId: CO, identifier: null, title: issue.title, originId: issue.originId ?? null, assigneeAgentId: "agent-camp", createdAt: new Date().toISOString() });
+      return result.done ? "" : result.missing.join(" ");
+    };
+    expect(await missing()).toContain("`stop-enrollment` / `suppress-address`");
+    const row = store.campaign_enrollments!.find((e) => e.id === "e-ada")!;
+    row.status = "stopped";
+    row.updated_at = new Date(Date.now() - 60_000).toISOString();
+    expect(await missing()).toContain("or `suppress-address`");
+    expect(await missing()).not.toContain("stop-enrollment");
+  });
+
   it("a stop the plugin made before the reply issue opened is not a decision", async () => {
     const { harness, store, issueId } = await openReply();
     const row = store.campaign_enrollments!.find((e) => e.id === "e-ada")!;
