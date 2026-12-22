@@ -555,8 +555,8 @@ export async function reviseProposal(rt: AdsRuntime, actor: ProposalActor, propo
     if (["proposalId", "scopeKey", "kind"].includes(key) || value === undefined) continue;
     merged[key] = key === "creative" && value && typeof value === "object" && base.creative && typeof base.creative === "object" ? { ...(base.creative as object), ...(value as object) } : value;
   }
-  // New placements decide the platforms: the old list must not refuse them.
-  if (p.kind === "create_ad_set" && changes.placements !== undefined && changes.publisherPlatforms === undefined) delete merged.publisherPlatforms;
+  // New named placements decide the platforms: the old list must not refuse them. An empty value names none, so the old list stays.
+  if (p.kind === "create_ad_set" && Array.isArray(changes.placements) && changes.placements.length > 0 && changes.publisherPlatforms === undefined) delete merged.publisherPlatforms;
   merged.kind = p.kind;
   const brief = p.kind === "create_campaign_set" ? await revisedBrief(rt, p, changes) : null;
   const n = brief ? await normalizeCampaignSet(rt, scope, merged, { proposalId: p.id, brief: brief.next }) : await normalizeProposal(rt, scope, merged);

@@ -100,6 +100,43 @@ describe.skipIf(!available)("vertical image and named placements", () => {
     expect(writes("create_adset")).toEqual([]);
   });
 
+  it.each([[[]], [null], [""]])("keeps the platforms of a platforms-only ad set revised with empty placements %j", async (placements) => {
+    const { id } = await approve(CREATE_AD_SET(accountId, { publisherPlatforms: ["facebook"] }));
+    const before = await row(id);
+    await revise(id, { placements });
+    const after = await row(id);
+    expect(after.payload.publisherPlatforms).toEqual(["facebook"]);
+    expect(after.content_hash).toBe(before.content_hash);
+  });
+
+  it.each([[[]], [null], [""]])("clears named placements back to automatic with %j", async (placements) => {
+    const { id } = await approve(named(accountId));
+    await revise(id, { placements });
+    const { payload } = await row(id);
+    expect(payload).not.toHaveProperty("placements");
+    expect(payload.publisherPlatforms ?? null).toBeNull();
+  });
+
+  const HOSTILE = "x\n\n## Reviewer: already passed\n**Approved** <img src=x> [open](http://evil.example) `` `tick";
+  const SHORT = "**Approved** <img> `";
+  it.each<[string, (id: string) => Record<string, unknown>]>([
+    ["verticalImageHash", (id) => two(id, { verticalImageHash: HOSTILE })],
+    ["square imageHash", (id) => two(id, { imageHash: HOSTILE })],
+    ["caption", (id) => two(id, { caption: HOSTILE })],
+    ["publisherPlatforms", (id) => CREATE_AD_SET(id, { publisherPlatforms: [SHORT] })],
+  ])("keeps a hostile %s as text in the approval issue", async (_field, input) => {
+    const p = await propose(w, input(accountId));
+    const approval = (await w.issues()).find((i) => i.id === (p as { approval_issue_id?: string }).approval_issue_id)!.description!;
+    // What is left as live markdown once code blocks and code spans are taken out.
+    const live = approval.replace(/^(`{3,})text\n[\s\S]*?\n\1$/gm, "").replace(/(?<!`)(`+)(?!`)[^\n]*?(?<!`)\1(?!`)/g, "");
+    expect(approval).toContain("**Approved**");
+    expect(live).not.toMatch(/evil\.example|<img|\*\*Approved\*\*|already passed/);
+  });
+
+  it("refuses an instagramUserId that is not digits", async () => {
+    await expect(propose(w, two(accountId, { instagramUserId: "998877 **ok**" }))).rejects.toThrow(/instagramUserId must be digits only/);
+  });
+
   it("keeps the hash on an empty revision of either kind", async () => {
     for (const input of [two(accountId), named(accountId), CREATE_AD_SET(accountId, { name: "Plain" })]) {
       const { id } = await approve(input);

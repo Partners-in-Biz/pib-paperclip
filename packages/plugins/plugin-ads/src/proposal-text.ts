@@ -102,6 +102,7 @@ export function numberLines(p: ProposalRow, currency: string, where: "page" | "i
     lines.push(`Body: "${String(x.body)}"`);
     lines.push(`CTA: ${String(x.cta)}`);
     lines.push(`Link: ${String(x.link)}`);
+    if (x.caption) lines.push(`Caption: ${free(x.caption)}`);
   } else if (p.kind === "create_ad") {
     lines.push(`Ad: **${String(x.name)}** on ${String(x.accountName)} (${String(x.platform)})`);
     const v = x.videoAd as { videoAssets: string[]; logoImageAsset: string; businessName: string; headlines: string[]; longHeadlines: string[]; descriptions: string[]; finalUrl: string } | undefined;
