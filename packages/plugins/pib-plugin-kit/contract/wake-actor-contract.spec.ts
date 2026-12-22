@@ -73,7 +73,6 @@ const UNATTRIBUTED: ReadonlyArray<{ file: string; fn: string; call: string; kind
   { file: "plugin-social/src/growth/ports.ts", fn: "socialApprovalIssues", call: "createWorkIssue", kind: "passthrough", reason: "growth port: the growth engine's input (wake:false today)" },
   { file: "plugin-social/src/issues.ts", fn: "<top>", call: "createWorkIssue", kind: "passthrough", reason: "createIssueSafely: wakeActor rides in the input; the retry is wake:false" },
   { file: "plugin-social/src/issues.ts", fn: "openPublishFailureIssue", call: "createWorkIssue", kind: "job", reason: "publish job failure" },
-  { file: "plugin-social/src/issues.ts", fn: "openManualPostIssue", call: "createWorkIssue", kind: "job", reason: "publish job: a platform needs a manual post" },
   { file: "plugin-social/src/issues.ts", fn: "openReconnectIssue", call: "createWorkIssue", kind: "job", reason: "token refresh failed" },
   { file: "plugin-social/src/issues.ts", fn: "openPersonalScheduleIssue", call: "createWorkIssue", kind: "no-wake", reason: "owner task for a personal post: a person, wake:false" },
   { file: "plugin-studio/src/generation.ts", fn: "reportIfGroupDone", call: "requestWakeup", kind: "job", reason: "provider finish / poll / sweep job" },
