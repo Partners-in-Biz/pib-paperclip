@@ -1,5 +1,9 @@
 # Cockpit changelog
 
+## 0.49.0
+
+- Gemini Decisions spend rollup (PAR-21483 T3b, PAR-21597), kit 0.53.0: new nightly job `decisions-spend-rollup` (`15 1 * * *`) writes this plugin's Decisions spend per company and UTC day to the finance ledger as one `inference_charge` (key `decisions:<plugin>:<company>:<day>:<seq>`, `estimated`, an upper bound). New capability `finance.events.create` (stop-first release). New company setting `decisionsRollupEnabled` (default on) stops it at once. The first run per company backfills from the 1st of the previous month. No migration. Rollback: deploy 0.48.0.
+
 ## 0.48.0
 
 - STOP-FIRST (new migration `018_client_ad_spend.sql`; no new capability: `events.subscribe` was already listed). Ad spend per client in the project cost report (PAR-21595, PAR-21483 T6). The Cockpit subscribes to Paid ads' `ads.spend.daily {scopeKey, day, currency, spendMinor, asOf}` (Ads 0.6.0) and upserts one row per scope, day and currency in `client_ad_spend`. The value is the full day, so a restated day replaces it, and an older read that arrives late never overwrites a newer one (`as_of`). `project-cost-report` and the monthly job now show, per plan Q15: `company:` scopes as "Client media spend (pass-through)" on that client's row (a scope whose company the CRM list did not return still gets a client row); `contact:` scopes on one row "Client media spend, contact scope (not matched to a CRM company)", with the CSV listing each contact; and `own` on "Own ad spend (company cost)", in a new column of its own (CSV `own_ad_spend`), counted in the totals but never added to cash AI. Ad spend is never put on a project row, and client media spend is never in the totals. The amounts stay in the ad currency. If the ad spend cannot be read, the ad cells say "not yet attributed" and a note gives the reason. **Rollback:** reinstall 0.47.0. The table is then ignored and can be dropped.

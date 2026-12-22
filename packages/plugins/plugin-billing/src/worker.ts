@@ -1,3 +1,4 @@
+import { registerDecisionsRollupJob } from "@partnersinbiz/pib-plugin-kit";
 import { randomUUID } from "node:crypto";
 import {
   definePlugin,
@@ -502,6 +503,7 @@ const plugin = definePlugin({
     // Billing's old fall-through, now by name: the Partners page shares an invoice through it.
     guard.apiRoute("invoice-grant", (input) => acceptGrant(ctx, input));
 
+    registerDecisionsRollupJob(ctx, PLUGIN_ID);
     ctx.jobs.register("mark-overdue", () => trackJob(ctx, "mark-overdue", () => markOverdueJob(ctx)));
     ctx.jobs.register("run-recurring", () => trackJob(ctx, "run-recurring", () => runRecurring(ctx)));
     ctx.jobs.register("hosted-retainers", () => trackJob(ctx, "hosted-retainers", () => hostedRetainersJob(ctx)));

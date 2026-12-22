@@ -1,5 +1,5 @@
 import type { JsonSchema, PaperclipPluginManifestV1 } from "@paperclipai/plugin-sdk";
-import { jevConfigSchema, secretField } from "@partnersinbiz/pib-plugin-kit";
+import { DECISIONS_ROLLUP_JOB, decisionsRollupSettingSchema, jevConfigSchema, secretField } from "@partnersinbiz/pib-plugin-kit";
 import { PROSPECTING_TOOLS } from "./tools.js";
 import { SKILLS } from "./skills.js";
 import { NATIVE_RUN_JOB_KEY, NATIVE_RUN_JOB_SCHEDULE, PURGE_JOB_KEY, PURGE_JOB_SCHEDULE } from "./jobs.js";
@@ -27,6 +27,8 @@ export const CAPABILITIES = [
   "plugin.state.write",
   // purge-candidates (W1-24).
   "jobs.schedule",
+  // The nightly Gemini Decisions spend rollup (PAR-21483 T3b). Stop-first.
+  "finance.events.create",
   // create-icp and the other agent tools (W1-12, W1-16).
   "agent.tools.register",
   // The pib-prospecting skill (W1-15).
@@ -42,6 +44,7 @@ const instanceConfigSchema: JsonSchema = {
   description: "Save these once for each company that scores leads. Without a key the scorer refuses and candidates stay new.",
   properties: {
     jev: jevConfigSchema() as unknown as JsonSchema,
+    decisionsRollupEnabled: decisionsRollupSettingSchema(),
     // W2-08: the Companies House key, a secret ref only (the job refuses text here). Used only with nativeDiscovery live.
     companiesHouse: {
       type: "object",
@@ -66,6 +69,7 @@ const manifest: PaperclipPluginManifestV1 = {
   tools: PROSPECTING_TOOLS,
   skills: SKILLS,
   jobs: [
+    { ...DECISIONS_ROLLUP_JOB },
     {
       jobKey: PURGE_JOB_KEY,
       displayName: "Purge old candidates",

@@ -1,5 +1,5 @@
 import type { JsonSchema, PaperclipPluginManifestV1 } from "@paperclipai/plugin-sdk";
-import { COCKPIT_ROUTE, jevConfigSchema, secretField, SETUP_STATUS_ROUTE, SKILL_SYNC_JOB, TAX_CODES } from "@partnersinbiz/pib-plugin-kit";
+import { COCKPIT_ROUTE, DECISIONS_ROLLUP_JOB, decisionsRollupSettingSchema, jevConfigSchema, secretField, SETUP_STATUS_ROUTE, SKILL_SYNC_JOB, TAX_CODES } from "@partnersinbiz/pib-plugin-kit";
 import { DEFAULT_DUNNING_STAGES, DEFAULT_EXPENSE_CATEGORIES, RECEIPT_MODEL_DEFAULT } from "./config.js";
 import { PLUGIN_ID } from "./namespace.js";
 import { SKILLS } from "./skills.js";
@@ -116,6 +116,7 @@ const instanceConfigSchema: JsonSchema = {
       },
     },
     jev: jevConfigSchema() as unknown as JsonSchema,
+    decisionsRollupEnabled: decisionsRollupSettingSchema(),
     ledger: {
       type: "object",
       title: "Books (Accounting plugin)",
@@ -202,7 +203,7 @@ const instanceConfigSchema: JsonSchema = {
 const manifest: PaperclipPluginManifestV1 = {
   id: PLUGIN_ID,
   apiVersion: 1,
-  version: "0.27.2",
+  version: "0.28.0",
   displayName: "Billing",
   description: "Invoices, quotes, credit notes, EFT proof of payment, bills, expenses, time and retainers. Agents draft and ask; a person approves sending and money.",
   author: "Partners in Biz",
@@ -216,6 +217,8 @@ const manifest: PaperclipPluginManifestV1 = {
     "agent.tools.register",
     "skills.managed",
     "jobs.schedule",
+    // The nightly Gemini Decisions spend rollup (PAR-21483 T3b). Stop-first.
+    "finance.events.create",
     "events.subscribe",
     "events.emit",
     "issues.read",
@@ -259,6 +262,7 @@ const manifest: PaperclipPluginManifestV1 = {
     },
   ],
   jobs: [
+    { ...DECISIONS_ROLLUP_JOB },
     {
       jobKey: "mark-overdue",
       displayName: "Mark overdue invoices",

@@ -25,7 +25,7 @@ describe("manifest", () => {
   });
 
   it("schedules the daily, preview-answer and weekly jobs", () => {
-    expect(manifest.jobs?.map((j) => [j.jobKey, j.schedule])).toEqual([["seo-daily", "5 * * * *"], ["seo-previews", "*/5 * * * *"], ["seo-weekly", "0 5 * * 1"]]);
+    expect(manifest.jobs?.map((j) => [j.jobKey, j.schedule])).toEqual([["decisions-spend-rollup", "15 1 * * *"], ["seo-daily", "5 * * * *"], ["seo-previews", "*/5 * * * *"], ["seo-weekly", "0 5 * * 1"]]);
   });
 
   it("declares the OAuth, client-summary, setup-status and cockpit routes with company resolution", () => {
@@ -36,7 +36,7 @@ describe("manifest", () => {
       expect.objectContaining({ routeKey: "setup-status", method: "GET", path: "/setup-status", auth: "board", companyResolution: { from: "query", key: "companyId" } }),
       expect.objectContaining({ routeKey: "cockpit", method: "GET", path: "/cockpit", auth: "board", companyResolution: { from: "query", key: "companyId" } }),
     ]);
-    expect(manifest.version).toBe("0.64.1"); // Hardcoded check catches manual typos in version bumps
+    expect(manifest.version).toBe("0.65.0"); // Hardcoded check catches manual typos in version bumps
     expect(manifest.version).toBe(pkg.version);
   });
 

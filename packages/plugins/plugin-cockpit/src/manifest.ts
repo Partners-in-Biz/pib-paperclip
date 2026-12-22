@@ -1,5 +1,5 @@
 import type { JsonSchema, PaperclipPluginManifestV1 } from "@paperclipai/plugin-sdk";
-import { COCKPIT_ROUTE, jevConfigSchema, MEMORY_TOOLS, secretField, SETUP_STATUS_ROUTE } from "@partnersinbiz/pib-plugin-kit";
+import { COCKPIT_ROUTE, DECISIONS_ROLLUP_JOB, decisionsRollupSettingSchema, jevConfigSchema, MEMORY_TOOLS, secretField, SETUP_STATUS_ROUTE } from "@partnersinbiz/pib-plugin-kit";
 import { JOBS, PLUGIN_KEY, ROUTINES, ROUTINE_TITLES, SKILL_SLUGS, VERSION } from "./constants.js";
 import { SKILLS } from "./skills.js";
 import { COCKPIT_TOOLS, TOOL_NAMES } from "./tools.js";
@@ -192,6 +192,7 @@ const instanceConfigSchema: JsonSchema = {
       description:
         "Google Gemini Decisions API picks which remembered facts each task needs, so agents get a short, relevant brief. Only the task's title and description and the candidate facts are sent. Without a key, briefs use keyword and recency matching (same size limit). Pick the same GEMINI_API_KEY Paperclip secret you use in the other PiB plugins.",
     },
+    decisionsRollupEnabled: decisionsRollupSettingSchema(),
     governor: {
       type: "object",
       title: "Agent governor (optional)",
@@ -320,6 +321,8 @@ const manifest: PaperclipPluginManifestV1 = {
     "issue.documents.read",
     "agent.tools.register",
     "jobs.schedule",
+    // The nightly Gemini Decisions spend rollup (PAR-21483 T3b). Stop-first.
+    "finance.events.create",
     "events.subscribe",
     "events.emit",
     "api.routes.register",
@@ -356,6 +359,7 @@ const manifest: PaperclipPluginManifestV1 = {
     },
   ],
   jobs: [
+    { ...DECISIONS_ROLLUP_JOB },
     {
       jobKey: JOBS.reemitRoles,
       displayName: "Re-send team roles",

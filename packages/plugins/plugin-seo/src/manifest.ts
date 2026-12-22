@@ -1,5 +1,5 @@
 import type { PaperclipPluginManifestV1 } from "@paperclipai/plugin-sdk";
-import { COCKPIT_ROUTE, SETUP_STATUS_ROUTE } from "@partnersinbiz/pib-plugin-kit";
+import { COCKPIT_ROUTE, DECISIONS_ROLLUP_JOB, SETUP_STATUS_ROUTE } from "@partnersinbiz/pib-plugin-kit";
 import { instanceConfigSchema } from "./config.js";
 import {
   AGENT_CAPABILITIES,
@@ -138,6 +138,7 @@ const manifest: PaperclipPluginManifestV1 = {
   database: { namespaceSlug: "seo", migrationsDir: "migrations", coreReadTables: ["heartbeat_runs", "issue_comments"] },
   tools: [...SEO_TOOLS, ...GROWTH_TOOLS],
   jobs: [
+    { ...DECISIONS_ROLLUP_JOB },
     {
       jobKey: DAILY_JOB_KEY,
       displayName: "Daily SEO run",

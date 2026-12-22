@@ -1,3 +1,4 @@
+import { registerDecisionsRollupJob } from "@partnersinbiz/pib-plugin-kit";
 import {
   definePlugin,
   runWorker,
@@ -128,6 +129,7 @@ const plugin = definePlugin({
     registerSeoTools(ctx, g, SEO_TOOLS, (name, params, run, check) => runTool(e, name, params, run, ownCompaniesOf(check, { ownWork: true })), limitTool);
     registerActions(e, g);
     for (const routeKey of API_ROUTE_KEYS) g.apiRoute(routeKey, (input, check) => handleApiRoute(e, input, ownCompaniesOf(check, { ownWork: true })));
+    registerDecisionsRollupJob(ctx, PLUGIN_ID);
     ctx.jobs.register(DAILY_JOB_KEY, async (job) => {
       // Recorded for the Cockpit's job health (kit jobHealth).
       const result = await trackJob(ctx, DAILY_JOB_KEY, () => runDailyJob(e, { force: job.trigger === "manual" }));
