@@ -452,6 +452,9 @@ export async function disconnectAccount(ctx: PluginContext, companyId: string, i
   return result.rowCount;
 }
 
+/** SQL: the post (`post` = its table name or alias) has a destination. A stored `scheduled` without one publishes nothing (PAR-22500). */
+export const hasDestinationSql = (ctx: PluginContext, post: string) => `EXISTS (SELECT 1 FROM ${table(ctx, "destinations")} pd WHERE pd.post_id = ${post}.id)`;
+
 /** SQL: the account (`accounts` row aliased `a`) has a published destination, so deleting it would cascade away a post's record. */
 const HAS_PUBLISHED = (ctx: PluginContext, alias: string) =>
   `EXISTS (SELECT 1 FROM ${table(ctx, "destinations")} d WHERE d.account_id = ${alias}.id AND d.status = 'published')`;
@@ -466,8 +469,31 @@ export async function publishedDestinationCount(ctx: PluginContext, companyId: s
 }
 
 /**
+ * Before accounts are deleted (`deletable`: SQL on `accounts` aliased `a`, `$1` = company): their destinations go by cascade. A
+ * `scheduled` or `approved` post that would keep none goes back to `draft` with its time kept, and client links made for the old
+ * set of accounts are closed, as `detach-destination` does (PAR-22500). It runs before the delete, so a failure in between leaves
+ * a draft and never a scheduled post with nowhere to go.
+ */
+async function releasePostsOfAccounts(ctx: PluginContext, deletable: string, params: unknown[]): Promise<void> {
+  const posts = table(ctx, "posts");
+  const from = `${table(ctx, "destinations")} d JOIN ${table(ctx, "accounts")} a ON a.id = d.account_id`;
+  await ctx.db.execute(
+    `UPDATE ${table(ctx, "client_approvals")} SET status = 'superseded'
+      WHERE company_id = $1 AND status = 'pending' AND post_id IN (SELECT d.post_id FROM ${from} WHERE ${deletable})`,
+    params,
+  );
+  await ctx.db.execute(
+    `UPDATE ${posts} SET status = 'draft', updated_at = now()
+      WHERE company_id = $1 AND status IN ('scheduled', 'approved')
+        AND EXISTS (SELECT 1 FROM ${from} WHERE d.post_id = ${posts}.id AND ${deletable})
+        AND NOT EXISTS (SELECT 1 FROM ${from} WHERE d.post_id = ${posts}.id AND NOT (${deletable}))`,
+    params,
+  );
+}
+
+/**
  * Delete a disconnected account for good (a wrong account connected by mistake). Its inbox items, metrics and RSS feed links go; its
- * destinations on posts (and their scores) go by cascade, so the posts stay but no longer list it. Only a disabled row with no
+ * destinations on posts (and their scores) go by cascade, so the posts stay but no longer list it (a post left with none goes back to draft). Only a disabled row with no
  * published destination is removed: the cascade would erase what a post published there and its metrics (PAR-10115).
  */
 export async function deleteDisabledAccount(ctx: PluginContext, companyId: string, id: string): Promise<number> {
@@ -481,10 +507,9 @@ export async function deleteDisabledAccount(ctx: PluginContext, companyId: strin
       WHERE company_id = $1 AND ($2 = ANY(account_ids) OR account_id = $2)`,
     [companyId, id],
   );
-  const result = await ctx.db.execute(
-    `DELETE FROM ${table(ctx, "accounts")} a WHERE a.company_id = $1 AND a.id = $2 AND a.status = 'disabled' AND NOT ${HAS_PUBLISHED(ctx, "a")}`,
-    [companyId, id],
-  );
+  const deletable = `a.company_id = $1 AND a.id = $2 AND a.status = 'disabled' AND NOT ${HAS_PUBLISHED(ctx, "a")}`;
+  await releasePostsOfAccounts(ctx, deletable, [companyId, id]);
+  const result = await ctx.db.execute(`DELETE FROM ${table(ctx, "accounts")} a WHERE ${deletable}`, [companyId, id]);
   return result.rowCount;
 }
 
@@ -519,12 +544,9 @@ export async function flagLegacyTokens(ctx: PluginContext, companyId: string): P
 
 /** Remove leftover rows that never had a credential (e.g. the fake LinkedIn row). */
 export async function deleteJunkAccounts(ctx: PluginContext, companyId: string): Promise<number> {
-  const result = await ctx.db.execute(
-    `DELETE FROM ${table(ctx, "accounts")} a
-      WHERE a.company_id = $1 AND a.token_enc IS NULL AND a.secret_ref IS NULL AND a.manual = false AND a.status <> 'disabled'
-        AND NOT ${HAS_PUBLISHED(ctx, "a")}`,
-    [companyId],
-  );
+  const deletable = `a.company_id = $1 AND a.token_enc IS NULL AND a.secret_ref IS NULL AND a.manual = false AND a.status <> 'disabled' AND NOT ${HAS_PUBLISHED(ctx, "a")}`;
+  await releasePostsOfAccounts(ctx, deletable, [companyId]);
+  const result = await ctx.db.execute(`DELETE FROM ${table(ctx, "accounts")} a WHERE ${deletable}`, [companyId]);
   return result.rowCount;
 }
 
@@ -780,7 +802,8 @@ export async function countNotScheduledDue72h(ctx: PluginContext, companyId: str
   if (me) where += personalScopeClause(me, params);
   else where += scopeClause(scope, params) + orgOnlyClause();
   const rows = await ctx.db.query<{ n: string | number }>(
-    `SELECT count(*) AS n FROM ${table(ctx, "posts")} WHERE ${where} AND status IN ('draft', 'review', 'approved') AND archived_at IS NULL ` +
+    `SELECT count(*) AS n FROM ${table(ctx, "posts")} WHERE ${where} AND archived_at IS NULL AND (status IN ('draft', 'review', 'approved') ` +
+      `OR (status = 'scheduled' AND NOT ${hasDestinationSql(ctx, table(ctx, "posts"))})) ` +
       `AND scheduled_at > now() AND scheduled_at <= now() + interval '72 hours'`,
     params,
   );
@@ -1931,7 +1954,7 @@ export async function scopeSummary(ctx: PluginContext, companyId: string, scope:
        (SELECT count(*) FROM ${accounts} WHERE company_id = $1 AND ${w.sql}
           AND (token_enc IS NOT NULL OR manual = true) AND status IN ('connected', 'expiring')) AS connected,
        (SELECT count(*) FROM ${accounts} WHERE company_id = $1 AND ${w.sql} AND status = 'needs_reconnect') AS needs_reconnect,
-       (SELECT count(*) FROM ${posts} WHERE company_id = $1 AND ${w.sql} AND status = 'scheduled'
+       (SELECT count(*) FROM ${posts} WHERE company_id = $1 AND ${w.sql} AND status = 'scheduled' AND ${hasDestinationSql(ctx, posts)}
           AND scheduled_at >= now() AND scheduled_at < now() + interval '7 days') AS scheduled_week,
        (SELECT count(*) FROM ${posts} WHERE company_id = $1 AND ${w.sql} AND status IN ('failed', 'partially_published') AND archived_at IS NULL
           AND updated_at >= now() - interval '30 days') AS failed,

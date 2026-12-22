@@ -223,6 +223,22 @@ describe("reconcile from the open readiness issues", () => {
     ]);
   });
 
+  it("a stored scheduled post with no destination keeps its issue open and is told what to do (PAR-22500)", async () => {
+    const t = world();
+    const post = t.addPost("n", 40, { status: "scheduled", noDestination: true, facts: { destinationCount: 0, destinationProblems: [], mediaProblems: [], missingStages: [] } });
+    t.deps.forwardPosts = async () => [post];
+    await t.run(0);
+    await t.run(1);
+    const [issue] = t.byOrigin("readiness:");
+    expect(issue!.status).toBe("todo");
+    expect(issue!.description).toContain("**destination**");
+    expect(issue!.description).toContain("unschedule-post");
+    post.noDestination = false;
+    t.deps.forwardPosts = async () => [];
+    await t.run(2);
+    expect(issue!.status).toBe("done");
+  });
+
   it("rescheduled to a new time: the old issue closes and a new one opens; an issue a person closed is not reopened, PiB still told", async () => {
     const t = world();
     const moved = t.addPost("r", 40);

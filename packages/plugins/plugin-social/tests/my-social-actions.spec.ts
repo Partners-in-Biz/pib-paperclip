@@ -329,6 +329,15 @@ describe("My Social Actions - Security & Isolation", () => {
 
       await expect(myApproveAction(ctx, userAViewer, params)).rejects.toThrow(/Only draft posts/);
     });
+
+    it("refuses to schedule a post with no destination and changes nothing (PAR-22500)", async () => {
+      const ctx = fakeCtx();
+      const owner = { companyId: COMPANY_ID, userId: USER_A, agentId: null, runId: null, isAgent: false };
+      vi.spyOn(ctx.db, "query").mockResolvedValueOnce([{ id: "post-1", company_id: COMPANY_ID, body: "Original", status: "draft", scope: "personal", owner_user_id: USER_A }]).mockResolvedValue([]);
+      const execute = vi.spyOn(ctx.db, "execute");
+      await expect(myApproveAction(ctx, owner, { postId: "post-1", mode: "schedule", scheduledAt: new Date(Date.now() + 3600000).toISOString() })).rejects.toThrow(/at least one account/);
+      expect(execute).not.toHaveBeenCalled();
+    });
   });
 
   describe("schedulePost ownership check", () => {

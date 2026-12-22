@@ -35,7 +35,7 @@ import { getPolicy, scopeKeyOf, type ApprovalPolicy } from "./approval-policy.js
 import { approvalServiceHealth, checkedApprovalBase, clientApprovalCounts } from "./client-approval.js";
 import { clientPrefix, scopeOfRow } from "./clients.js";
 import { loadSocialConfig } from "./config.js";
-import { iso, POST_COLS, table, type PostRow } from "./db.js";
+import { hasDestinationSql, iso, POST_COLS, table, type PostRow } from "./db.js";
 import { clip } from "./domain.js";
 import { failedPublishSql, handoffPayload, needsReplySql, repurposeDraftCounts, repurposeRef } from "./done-checks.js";
 import { enqueueRecentLeads } from "./handoff.js";
@@ -114,7 +114,7 @@ async function kpis(ctx: PluginContext, companyId: string): Promise<CockpitKpi[]
     `SELECT
        (SELECT count(*) FROM ${table(ctx, "posts")} p WHERE p.company_id = $1 AND p.status IN ('published', 'partially_published') AND p.published_at >= now() - interval '7 days'
           AND NOT EXISTS (SELECT 1 FROM ${table(ctx, "destinations")} d WHERE d.post_id = p.id AND ${privateVideoSql("d")}))::text AS published,
-       (SELECT count(*) FROM ${table(ctx, "posts")} WHERE company_id = $1 AND status = 'scheduled' AND scheduled_at >= now() AND scheduled_at < now() + interval '7 days')::text AS scheduled,
+       (SELECT count(*) FROM ${table(ctx, "posts")} p WHERE p.company_id = $1 AND p.status = 'scheduled' AND ${hasDestinationSql(ctx, "p")} AND p.scheduled_at >= now() AND p.scheduled_at < now() + interval '7 days')::text AS scheduled,
        (SELECT count(*) FROM ${table(ctx, "inbox_items")} WHERE company_id = $1 AND ${needsReplySql()})::text AS inbox,
        (SELECT count(*) FROM ${table(ctx, "growth_experiments")} WHERE company_id = $1 AND status = 'running')::text AS experiments,
        (SELECT percentile_cont(0.5) WITHIN GROUP (ORDER BY lift) FROM ${table(ctx, "post_scores")}
@@ -874,7 +874,7 @@ async function scheduledFlow(ctx: PluginContext, companyId: string, now: Date): 
   const failed = failedPublishSql(table(ctx, "destinations"));
   const lateApproval = "p.status = 'approved' AND p.updated_at < now() - interval '1 day'";
   const rows = await ctx.db.query<{ scheduled: string; approved: string; approved_late: string; failed: string; oldest: string | null }>(
-    `SELECT count(*) FILTER (WHERE p.status IN ('scheduled', 'publishing'))::text AS scheduled,
+    `SELECT count(*) FILTER (WHERE p.status = 'publishing' OR (p.status = 'scheduled' AND ${hasDestinationSql(ctx, "p")}))::text AS scheduled,
             count(*) FILTER (WHERE p.status = 'approved')::text AS approved,
             count(*) FILTER (WHERE ${lateApproval})::text AS approved_late,
             count(*) FILTER (WHERE ${failed})::text AS failed,

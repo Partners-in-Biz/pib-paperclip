@@ -1,5 +1,9 @@
 # Social changelog
 
+## 0.32.1
+
+- A post with no destinations never shows as scheduled (PAR-22500). `detach-destination` that removes the last destination from a `scheduled` or `approved` post puts it back to `draft`; the time stays as the proposed time. The calendar, Posts list, overview and the Posts tab badge show such a row as "Not scheduled: add a destination", whatever its stored status. Deleting an account does the same for a post it leaves with no destination, and My Social refuses to schedule a post with none. Such a row no longer counts as scheduled in the Cockpit, the CRM tile or the calendar check, and the readiness check follows it up. No migration, no new capability. Rollback: deploy 0.30.4.
+
 ## 0.30.4
 
 - "Approve post" and "Schedule approved post" rows under Waiting on you link to their post (`/social?tab=posts&post=<id>`), and the Social page opens it; a post that is gone shows "Post not found" (PAR-9994). No migration, no new capability. The draft link for My Social points at `/mysocial`. A personal (My Social) post no longer gets a Waiting on you row. Rollback: deploy 0.30.3.

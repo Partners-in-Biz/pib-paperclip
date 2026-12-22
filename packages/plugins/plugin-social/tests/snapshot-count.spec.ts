@@ -28,6 +28,7 @@ function answer(sql: string): unknown[] {
     expect(sql).not.toMatch(/\bLIMIT\b/i);
     expect(sql).toContain("archived_at IS NULL");
     expect(sql).toContain("status IN ('draft', 'review', 'approved')");
+    expect(sql).toContain("status = 'scheduled' AND NOT EXISTS");
     expect(sql).toContain("interval '72 hours'");
     const n = ROWS.filter((r) => ["draft", "review", "approved"].includes(r.status) && !r.archived && r.scheduled_at > NOW && r.scheduled_at <= NOW + 72 * HOUR).length;
     return [{ n: String(n) }];

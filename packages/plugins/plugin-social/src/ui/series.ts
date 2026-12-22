@@ -4,7 +4,7 @@
  */
 import type { ChartSeries, ColumnDatum, Segment, ToneName } from "@partnersinbiz/pib-plugin-ui";
 import { ALL_PLATFORMS, PLATFORM_LABELS, isSocialPlatform } from "../platforms.js";
-import { missingSteps, NOT_SCHEDULED, type ReadinessStep } from "../readiness.js";
+import { missingSteps, NOT_SCHEDULED, type ReadinessStep, lacksDestination, NO_DESTINATION_LABEL } from "../readiness.js";
 import type { ScopeStats } from "../stats.js";
 import type { GrowthExperiment, Post } from "./types.js";
 
@@ -184,15 +184,15 @@ function words(status: string): string {
 }
 
 /** Posts per status, toned, in pipeline order. */
-export function postSegments(posts: Pick<Post, "status" | "problem">[]): Segment[] {
+export function postSegments(posts: { status: string; destinations?: unknown[]; problem?: string | null }[]): Segment[] {
   const counts = new Map<string, number>();
   for (const p of posts) {
-    const key = p.problem ? "private" : p.status;
+    const key = p.problem ? "private" : p.status === "scheduled" && lacksDestination(p) ? "no_destination" : p.status;
     counts.set(key, (counts.get(key) ?? 0) + 1);
   }
   return [...counts.keys()]
     .sort((a, b) => (POST_ORDER.indexOf(a) + 99) % 99 - (POST_ORDER.indexOf(b) + 99) % 99)
-    .map((status) => ({ key: status, label: status === "review" ? "In review" : status === "private" ? "Private on YouTube" : words(status), value: counts.get(status)!, tone: status === "private" ? "bad" as const : toneOf(POST_TONE, status) }));
+    .map((status) => ({ key: status, label: status === "no_destination" ? NO_DESTINATION_LABEL : status === "review" ? "In review" : status === "private" ? "Private on YouTube" : words(status), value: counts.get(status)!, tone: status === "private" ? "bad" as const : status === "no_destination" ? "warn" as const : toneOf(POST_TONE, status) }));
 }
 
 /** Destinations per status (worker `stats.destinationStatus`), toned. */
@@ -258,7 +258,7 @@ export function problemSummary(posts: Array<Pick<Post, "status" | "problem">>): 
 /** Posts scheduled from now on, soonest first. */
 export function upcoming(posts: Post[], now: Date, limit = 5): Post[] {
   return posts
-    .filter((p) => p.status === "scheduled" && p.scheduledAt && Date.parse(p.scheduledAt) >= now.getTime() - 60_000)
+    .filter((p) => p.status === "scheduled" && !lacksDestination(p) && p.scheduledAt && Date.parse(p.scheduledAt) >= now.getTime() - 60_000)
     .sort((a, b) => String(a.scheduledAt).localeCompare(String(b.scheduledAt)))
     .slice(0, limit);
 }
@@ -280,9 +280,10 @@ const STEP_WORDS: Record<ReadinessStep, string> = {
  */
 export function calendarState(post: { status: string; scheduledAt: string | null; destinations?: unknown[]; problem?: string | null }, now: number): { label: string; tone: ToneName; proposal: boolean; badge: string | null } {
   if (post.problem) return { label: "private on YouTube", tone: "bad", proposal: false, badge: null };
-  if (!NOT_SCHEDULED.has(post.status)) return { label: post.status.replace("_", " "), tone: toneOf(POST_TONE, post.status), proposal: false, badge: post.status === "scheduled" ? "Scheduled" : null };
   const at = post.scheduledAt ? Date.parse(post.scheduledAt) : Number.NaN;
   const missed = Number.isFinite(at) && at < now;
+  if (lacksDestination(post)) return { label: NO_DESTINATION_LABEL, tone: missed ? "bad" : "neutral", proposal: true, badge: null };
+  if (!NOT_SCHEDULED.has(post.status)) return { label: post.status.replace("_", " "), tone: toneOf(POST_TONE, post.status), proposal: false, badge: post.status === "scheduled" ? "Scheduled" : null };
   const what = post.status === "review" ? "in review" : post.status;
   if (missed) return { label: post.status === "approved" ? "missed: approved, never scheduled" : `missed: ${what}, never approved`, tone: "bad", proposal: true, badge: null };
   const first = missingSteps(post, { destinationCount: post.destinations ? post.destinations.length : 1, destinationProblems: [], mediaProblems: [], missingStages: [] })[0];

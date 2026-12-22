@@ -10,6 +10,19 @@
 /** Statuses that sit on the calendar at a proposed time only: nothing publishes them until they are approved and scheduled. */
 export const NOT_SCHEDULED: ReadonlySet<string> = new Set(["draft", "review", "approved"]);
 
+/** What a post with no destination shows in place of "Scheduled", whatever its stored status (PAR-22500). */
+export const NO_DESTINATION_LABEL = "Not scheduled: add a destination";
+
+/** True for a post that has not gone out and has no account to go to. Unknown destinations are not "none". Pure. */
+export function lacksDestination(post: { status: string; destinations?: unknown[] }): boolean {
+  return post.destinations?.length === 0 && post.status !== "published" && post.status !== "partially_published";
+}
+
+/** What the "Not scheduled" filter lists: a proposed time only, or a stored `scheduled` with nowhere to go. Pure. */
+export function isNotScheduled(post: { status: string; destinations?: unknown[] }): boolean {
+  return NOT_SCHEDULED.has(post.status) || (post.status === "scheduled" && lacksDestination(post));
+}
+
 export const READINESS_STEPS = ["destination", "media", "review", "approval", "schedule"] as const;
 export type ReadinessStep = (typeof READINESS_STEPS)[number];
 
@@ -42,6 +55,10 @@ const STAGE_WORDS: Record<ApprovalStage, string> = { reviewer: "the Reviewer's p
  * the missing sign-offs) → schedule (approved, not scheduled). A post that is not waiting on a schedule has none. Pure.
  */
 export function missingSteps(post: { status: string }, facts: ReadinessFacts): MissingStep[] {
+  // A stored `scheduled` with nowhere to go. Back to draft first: its approval never covered the accounts attached now.
+  if (post.status === "scheduled" && facts.destinationCount === 0) {
+    return [{ step: "destination", detail: "Marked scheduled, but no destination account is attached, so nothing will go out. Take it back to draft (`unschedule-post`), attach the accounts, set its time again and send it for review." }];
+  }
   if (!NOT_SCHEDULED.has(post.status)) return [];
   const steps: MissingStep[] = [];
   if (facts.destinationCount === 0) steps.push({ step: "destination", detail: "No destination account is attached." });

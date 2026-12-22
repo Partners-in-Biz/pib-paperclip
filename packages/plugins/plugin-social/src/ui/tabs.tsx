@@ -45,6 +45,7 @@ import { MediaViewer } from "./media-viewer.js";
 import { Thumb, uploadToR2 } from "./composer.js";
 import { Banner, Card, chipStyle, ExternalLink, fmtDate, ignore, Muted, PlatformBadge, platformLabel, Row, scopeName, scopeParams, SmallButton } from "./parts.js";
 import { ACCOUNT_TONE, countDelta, destinationSegments, liftTrend, platformIndex, postSegments, problemSummary, publishedSeries, recentActivity, toneOf, upcoming } from "./series.js";
+import { lacksDestination } from "../readiness.js";
 import type { InboxItem, Post, RunAction, Snapshot } from "./types.js";
 
 export type TabLink = (tab: string) => LinkProps;
@@ -77,7 +78,7 @@ export function OverviewTab({ snapshot, posts, run, onOpenPicker, onOpenPost, ta
   const connected = snapshot.accounts.filter((a) => a.connected).length;
   const problems = useMemo(() => problemSummary(posts), [posts]);
   const review = byStatus.review ?? 0;
-  const scheduled = byStatus.scheduled ?? 0;
+  const scheduled = posts.filter((p) => p.status === "scheduled" && !lacksDestination(p)).length;
   const lastLift = lift.values.length ? lift.values[lift.values.length - 1]! : null;
   const prevLift = lift.values.length > 1 ? lift.values[lift.values.length - 2]! : null;
   const liftDelta = lastLift !== null && prevLift !== null ? Math.round((lastLift - prevLift) * 10) / 10 : null;

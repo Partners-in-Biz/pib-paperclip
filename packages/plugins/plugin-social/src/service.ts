@@ -714,6 +714,11 @@ export async function detachDestination(ctx: PluginContext, viewer: Viewer, para
   if (target?.status === "awaiting_manual" && target.issue_id && !before.some((d) => d.id !== target.id && d.status === "awaiting_manual" && d.issue_id === target.issue_id)) {
     await closeManualPostIssue(ctx, viewer.companyId, target.issue_id, "The account was removed from this post. Closing this issue.");
   }
+  // Nothing left to publish to: the approval no longer covers what would go out. The time stays as the proposed time,
+  // so the post stays on the calendar. A no-op for any other status.
+  if ((await destinationsForPost(ctx, post.id)).length === 0) {
+    await setPostStatus(ctx, viewer.companyId, post.id, ["scheduled", "approved"], "draft");
+  }
   await supersedePendingLinks(ctx, viewer.companyId, post.id);
   return getPostDetail(ctx, viewer, post.id);
 }

@@ -5,11 +5,13 @@ import { fileURLToPath } from "node:url";
 import type { PluginContext } from "@paperclipai/plugin-sdk";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import type { SocialConfig } from "../src/config.js";
-import { deleteJunkAccounts, duePostRefs, getPost, postsAwaitingHandWithoutIssue, resetFailedDestinations, scheduledPostsWithoutWork } from "../src/db.js";
+import { cockpitSnapshot, socialFlows } from "../src/cockpit.js";
+import { deleteDisabledAccount, deleteJunkAccounts, duePostRefs, getPost, scopeSummary, postsAwaitingHandWithoutIssue, resetFailedDestinations, scheduledPostsWithoutWork, countNotScheduledDue72h } from "../src/db.js";
 import { addManualAccountRecord, markDestinationPostedRecord, skipDestinationRecord } from "../src/manual.js";
 import { NAMESPACE } from "../src/namespace.js";
 import { publishPost } from "../src/publish.js";
 import { deletePostRecord, getPostDetail, listAccountsRecord, type Viewer } from "../src/service.js";
+import { defaultReadinessDeps } from "../src/readiness-escalation.js";
 import { validatePostRow } from "../src/validate.js";
 
 const MIGRATIONS = fileURLToPath(new URL("../migrations/", import.meta.url));
@@ -156,6 +158,72 @@ describe.skipIf(!available)("manual accounts: add, publish hand-off, mark as pos
     await client.query(`UPDATE ${T("destinations")} SET status = 'failed' WHERE id = 'd1'`);
     await client.query(`UPDATE ${T("posts")} SET status = 'failed' WHERE id = 'p1'`);
     expect((await markDestinationPostedRecord(ctx, viewer, { postId: "p1", destinationId: "d1", url: "https://www.facebook.com/page/posts/1" })).status).toBe("published");
+  });
+
+  it("the Not scheduled count includes a scheduled post with no destination (PAR-22500)", async () => {
+    const { id } = await addManualAccountRecord(ctx, viewer, { platform: "tiktok", handle: "@veloxmath" });
+    await seedPost("scheduled", []);
+    await client.query(`UPDATE ${T("posts")} SET scheduled_at = now() + interval '1 hour'`);
+    expect(await countNotScheduledDue72h(ctx, "co", null)).toBe(1);
+    await client.query(`INSERT INTO ${T("destinations")} (id, company_id, post_id, account_id, status, result) VALUES ('d1', 'co', 'p1', $1, 'pending', '{}'::jsonb)`, [id]);
+    expect(await countNotScheduledDue72h(ctx, "co", null)).toBe(0);
+  });
+
+  describe("deleting an account that a post goes to (PAR-22500)", () => {
+    const account = (id: string, status: string, token: string | null) =>
+      client.query(`INSERT INTO ${T("accounts")} (id, company_id, platform, scope, display_name, handle, status, token_enc) VALUES ($1, 'co', 'facebook', 'org', $1, $1, $2, $3)`, [id, status, token]);
+    const link = () => client.query(`INSERT INTO ${T("client_approvals")} (id, company_id, post_id, token_hash, content_hash, snapshot, expires_at) VALUES ('ca1', 'co', 'p1', 'h', 'c', '{}'::jsonb, now() + interval '1 day')`);
+    const paths = [
+      { name: "a disconnected account", gone: () => account("gone", "disabled", "enc"), remove: () => deleteDisabledAccount(ctx, "co", "gone") },
+      { name: "a leftover without a credential", gone: () => account("gone", "connected", null), remove: () => deleteJunkAccounts(ctx, "co") },
+    ];
+    for (const { name, gone, remove } of paths) {
+      for (const status of ["scheduled", "approved"]) {
+        it(`${name}: a ${status} post left with no destination is a draft with its time, and its client link is closed`, async () => {
+          await gone();
+          await seedPost(status, ["gone"]);
+          await link();
+          expect(await remove()).toBe(1);
+          expect(await dests()).toEqual([]);
+          const post = (await getPost(ctx, "co", "p1"))!;
+          expect(post.status).toBe("draft");
+          expect(post.scheduled_at).not.toBeNull();
+          expect(await q(`SELECT status FROM ${T("client_approvals")}`)).toEqual([{ status: "superseded" }]);
+        });
+      }
+
+      it(`${name}: a post that keeps another destination stays scheduled`, async () => {
+        await gone();
+        await account("stays", "connected", "enc");
+        await seedPost("scheduled", ["gone", "stays"]);
+        expect(await remove()).toBe(1);
+        expect((await getPost(ctx, "co", "p1"))!.status).toBe("scheduled");
+      });
+    }
+
+    it("an account that cannot be deleted changes no post", async () => {
+      await account("gone", "connected", "enc");
+      await seedPost("scheduled", ["gone"]);
+      expect(await deleteDisabledAccount(ctx, "co", "gone")).toBe(0);
+      expect((await getPost(ctx, "co", "p1"))!.status).toBe("scheduled");
+    });
+  });
+
+  it("a stored scheduled post with no destination counts as scheduled nowhere, and the readiness check picks it up (PAR-22500)", async () => {
+    const { id } = await addManualAccountRecord(ctx, viewer, { platform: "tiktok", handle: "@veloxmath" });
+    await seedPost("scheduled", []);
+    await client.query(`UPDATE ${T("posts")} SET scheduled_at = now() + interval '1 hour'`);
+    const cockpitCtx = { ...ctx, state: { get: async () => null, set: async () => undefined } } as unknown as PluginContext;
+    const read = async () => ({
+      crmTile: Number((await scopeSummary(ctx, "co", null)).scheduled_week),
+      kpi: (await cockpitSnapshot(cockpitCtx, "co")).kpis.find((k) => k.key === "posts_scheduled_7d")?.raw,
+      flow: (await socialFlows(cockpitCtx, "co")).find((f) => f.stage === "social.scheduled")?.count,
+      readiness: (await defaultReadinessDeps.forwardPosts(ctx, "co", new Date())).map((p) => [p.id, p.noDestination]),
+      one: (await defaultReadinessDeps.post(ctx, "co", "p1"))!.noDestination,
+    });
+    expect(await read()).toEqual({ crmTile: 0, kpi: 0, flow: 0, readiness: [["p1", true]], one: true });
+    await client.query(`INSERT INTO ${T("destinations")} (id, company_id, post_id, account_id, status, result) VALUES ('d1', 'co', 'p1', $1, 'pending', '{}'::jsonb)`, [id]);
+    expect(await read()).toEqual({ crmTile: 1, kpi: 1, flow: 1, readiness: [], one: false });
   });
 
   it("skipping removes the account from the post: nothing is recorded as failed and the task closes", async () => {
