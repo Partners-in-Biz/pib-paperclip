@@ -108,6 +108,16 @@ When you close an issue this module opened, it checks the work; if it reopens, i
 - **Email not sent:** the address fixed, the contact reached and logged, or \`set-email-status\` bounced.
 - An opt-out or a stopped sequence also counts as finished.
 
+## Deliverability checklist (before a sequence sends)
+DNS first, copy review after.
+- SPF or DKIM for any sender; SPF + DKIM + aligned DMARC for bulk.
+- No deceptive sender, subject or domain.
+- The recipient region's consent and opt-out rules are met (POPIA for SA).
+- Gmail spam rate: target under 0.10%, stop the stream at 0.30%.
+- Every address verified safe: unknown, catch-all, role, risky or unchecked = hold.
+- Cold sends well under 100 per mailbox per day; new domains warmed for weeks first. No automated warm-up networks.
+- Opens are not a placement KPI (use replies).
+
 ## Merge tokens
 \`{{first_name}}\`, \`{{last_name}}\`, \`{{name}}\`, \`{{company}}\`, \`{{email}}\`. Add a fallback for empty values: \`{{first_name|there}}\`. An unknown token is sent as typed, so check the spelling.
 
