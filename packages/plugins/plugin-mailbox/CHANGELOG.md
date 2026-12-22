@@ -1,5 +1,9 @@
 # Mailbox changelog
 
+## 0.20.0
+
+- Cold sending lane, schema only (PAR-22263): migration `016_cold_lane.sql` adds `cold_mailboxes`, `cold_assignments` and `cold_sends`. No code reads or writes them yet, so nothing changes in behaviour and live cold email stays refused. **Stop-first** release (new migration). `lane_day` is text, `YYYY-MM-DD`, the calendar day in Africa/Johannesburg. The database refuses a slot or ceiling above 25, a second lane mailbox for the same address or account, one send key taking two slots on one day, and an assignment or send that points to another company's mailbox. Removing a Gmail account clears `account_id` and keeps the lane rows. Rollback: reinstall 0.19.1; the tables stay unused.
+
 ## 0.19.1
 
 - The sidebar row now calls `useGroupedNav(key, context.companyId)`, so it reads `ui-contributions` for the viewed company like the Cockpit group (PAR-21665, follows PAR-21663). It no longer double-shows next to the group when Cockpit is restricted in another company. Source-guard spec `tests/ui-contributions-company.spec.ts`. UI-only; no migration. Rollback: deploy 0.19.0.

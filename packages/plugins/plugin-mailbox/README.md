@@ -624,3 +624,12 @@ Each mailbox can now be **Private** (visible only to its owner — hidden from b
 - **Auto-start tasks per mailbox (`auto_tasks_mode`)**: `company_default` (existing behavior for owner/shared/client mailboxes), `owner` (creates reply tasks assigned to the mailbox owner), or `off` (syncs mail without auto-creating reply tasks or leads; default for new personal employee mailboxes).
 - **Employee self-connect**: Employees with Mailbox access can connect their own Gmail account; it defaults to `private`, `auto_tasks_mode: "off"`, and never overrides the company default sender or auto-delegates to company agents.
 - **Migration 014**: adds `visibility`, `shared_with_user_ids`, and `auto_tasks_mode` to `accounts`, backfills existing unowned/agent company accounts to `shared`, and adds `managers` to `crm_companies`.
+
+## 0.20.0: cold lane tables (schema only)
+
+Deploy: **stop-first** (additive migration `016_cold_lane.sql`). No code uses the tables yet; a live cold send is still refused.
+
+- `cold_mailboxes`: a lane mailbox with its own id and address, an optional `account_id`, a status (`active`, `paused`, `removed`), a ceiling of at most 25 a day and a pause reason.
+- `cold_assignments`: the one mailbox of an enrollment (key: company and enrollment).
+- `cold_sends`: one row per reserved slot, unique on mailbox, lane day and slot. The lane day is the calendar day in Africa/Johannesburg. Send-request retention does not touch these rows.
+- Rollback: reinstall 0.19.1; the tables stay unused.
