@@ -279,6 +279,8 @@ async function dispatchTool(ctx: PluginContext, viewer: Viewer, name: string, p:
       return attachDestination(ctx, viewer, p);
     case "detach-destination":
       return detachDestination(ctx, viewer, p);
+    case "skip-destination":
+      return skipDestinationRecord(ctx, viewer, p);
     case "request-review":
       return transitionPost(ctx, viewer, requiredString(p, "postId"), "review");
     case "archive-post":

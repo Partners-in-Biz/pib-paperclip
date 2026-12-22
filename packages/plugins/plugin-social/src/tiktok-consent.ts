@@ -7,7 +7,7 @@
 import type { PluginContext } from "@paperclipai/plugin-sdk";
 import { postFingerprint } from "./content-hash.js";
 import { destinationsForPost, getAccountsByIds, isManual, postOverrides, type PostRow } from "./db.js";
-import { SocialError } from "./domain.js";
+import { liveCopies, SocialError } from "./domain.js";
 import { tiktokConsentText } from "./oauth/providers/tiktok-post.js";
 import { currentSignoffs, latestAt, outcomesForPost, stampOf, type OutcomeRow } from "./review-outcomes.js";
 
@@ -15,9 +15,9 @@ export const NEEDS_PERSON = "This post goes to a connected TikTok account, so a 
 
 const NOTE_PREFIX = "TikTok consent: ";
 
-/** The post still goes to a TikTok account we post to ourselves (one already published needs nothing more). Unreadable rows throw: the caller must not go on. */
+/** The post still goes to a TikTok account we post to ourselves (one already published or skipped needs nothing more). Unreadable rows throw: the caller must not go on. */
 export async function hasConnectedTikTok(ctx: PluginContext, companyId: string, post: Pick<PostRow, "id">): Promise<boolean> {
-  const ids = (await destinationsForPost(ctx, post.id)).filter((d) => d.status !== "published").map((d) => d.account_id);
+  const ids = liveCopies(await destinationsForPost(ctx, post.id)).filter((d) => d.status !== "published").map((d) => d.account_id);
   if (ids.length === 0) return false;
   return (await getAccountsByIds(ctx, companyId, ids)).some((a) => a.platform === "tiktok" && !isManual(a));
 }

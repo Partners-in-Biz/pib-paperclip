@@ -65,6 +65,12 @@ describe("rollup with a destination that waits for a person", () => {
   it("keeps the post open until it is posted by hand", () => {
     expect(rollupPostStatus(["published", "awaiting_manual"])).toBe("publishing");
     expect(rollupPostStatus(["awaiting_manual"])).toBe("publishing");
+    // A skipped copy does not count.
+    expect(rollupPostStatus(["published", "skipped"])).toBe("published");
+    expect(rollupPostStatus(["failed", "skipped"])).toBe("failed");
+    expect(rollupPostStatus(["pending", "skipped"])).toBe("publishing");
+    expect(rollupPostStatus(["skipped"])).toBe("approved");
+    expect(rollupPostStatus([])).toBe("failed");
     expect(rollupPostStatus(["published", "published"])).toBe("published");
   });
 });

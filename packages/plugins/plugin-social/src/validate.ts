@@ -8,6 +8,7 @@ import { DEFAULTS_UNCHECKED_WARNING, destinationWarnings, getDefaultDestinations
 import { inScope, scopeLabel, scopeOfRow } from "./clients.js";
 import { accountMeta, destinationsForPost, getAccount, iso, isManual, table, type AccountRow, type PostRow, postMedia } from "./db.js";
 import { OPENING_CHARS, openingOf } from "./calendar-check.js";
+import { liveCopies } from "./domain.js";
 import { foreignMedia } from "./media.js";
 import { isSocialPlatform, PLATFORM_LABELS, type SocialPlatform } from "./platforms.js";
 import { buildPublishRequest, validateDestination } from "./publish.js";
@@ -22,7 +23,8 @@ export interface PostCheck {
 }
 
 export async function validatePostRow(ctx: PluginContext, companyId: string, post: PostRow): Promise<PostCheck> {
-  const destinations = await destinationsForPost(ctx, post.id);
+  // A skipped copy will not be posted: it is not checked, and a post with only skipped copies has no destination.
+  const destinations = liveCopies(await destinationsForPost(ctx, post.id));
   const results: PostCheck["destinations"] = [];
   const problems: string[] = [];
   const pending: AccountRow[] = [];
@@ -89,8 +91,8 @@ export async function samePostOnAccounts(ctx: PluginContext, companyId: string, 
       `SELECT o.id, o.status, coalesce(o.published_at, o.scheduled_at) AS at,
               string_agg(DISTINCT a.display_name, ', ') AS names
          FROM ${table(ctx, "posts")} o
-         JOIN ${table(ctx, "destinations")} od ON od.post_id = o.id
-         JOIN ${table(ctx, "destinations")} md ON md.account_id = od.account_id AND md.post_id = $2
+         JOIN ${table(ctx, "destinations")} od ON od.post_id = o.id AND od.status <> 'skipped'
+         JOIN ${table(ctx, "destinations")} md ON md.account_id = od.account_id AND md.post_id = $2 AND md.status <> 'skipped'
          LEFT JOIN ${table(ctx, "accounts")} a ON a.id = od.account_id
         WHERE o.company_id = $1 AND o.id <> $2 AND o.archived_at IS NULL
           AND o.status IN ('scheduled', 'publishing', 'published', 'partially_published')

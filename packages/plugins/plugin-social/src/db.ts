@@ -452,8 +452,8 @@ export async function disconnectAccount(ctx: PluginContext, companyId: string, i
   return result.rowCount;
 }
 
-/** SQL: the post (`post` = its table name or alias) has a destination. A stored `scheduled` without one publishes nothing (PAR-22500). */
-export const hasDestinationSql = (ctx: PluginContext, post: string) => `EXISTS (SELECT 1 FROM ${table(ctx, "destinations")} pd WHERE pd.post_id = ${post}.id)`;
+/** SQL: the post (`post` = its table name or alias) has a destination that was not skipped. A stored `scheduled` without one publishes nothing (PAR-22500). */
+export const hasDestinationSql = (ctx: PluginContext, post: string) => `EXISTS (SELECT 1 FROM ${table(ctx, "destinations")} pd WHERE pd.post_id = ${post}.id AND pd.status <> 'skipped')`;
 
 /** SQL: the account (`accounts` row aliased `a`) has a published destination, so deleting it would cascade away a post's record. */
 const HAS_PUBLISHED = (ctx: PluginContext, alias: string) =>
@@ -486,7 +486,7 @@ async function releasePostsOfAccounts(ctx: PluginContext, deletable: string, par
     `UPDATE ${posts} SET status = 'draft', drafted_at = now(), updated_at = now()
       WHERE company_id = $1 AND status IN ('scheduled', 'approved')
         AND EXISTS (SELECT 1 FROM ${from} WHERE d.post_id = ${posts}.id AND ${deletable})
-        AND NOT EXISTS (SELECT 1 FROM ${from} WHERE d.post_id = ${posts}.id AND NOT (${deletable}))`,
+        AND NOT EXISTS (SELECT 1 FROM ${from} WHERE d.post_id = ${posts}.id AND d.status <> 'skipped' AND NOT (${deletable}))`,
     params,
   );
 }
@@ -969,20 +969,56 @@ export async function setPostStatus(
   return result.rowCount === 1;
 }
 
+/**
+ * Settle a post. Its publish date is the date of its first published copy, not the moment it settles: a post can be
+ * held open for days by a copy that waits. `now()` is only for a post marked as posted that has no published copy.
+ * `unarchive` is part of the same statement, so an archive that was already on its way cannot land after it.
+ */
 export async function setPostOutcome(ctx: PluginContext, id: string, fields: {
   status: PostStatus;
   error: string | null;
   publishedAt: boolean;
+  unarchive?: boolean;
 }): Promise<void> {
   await ctx.db.execute(
     `UPDATE ${table(ctx, "posts")}
         SET status = $2, error = $3,
             drafted_at = CASE WHEN $2::text = 'draft' THEN now() ELSE drafted_at END,
-            published_at = CASE WHEN $4::boolean THEN COALESCE(published_at, now()) ELSE published_at END,
+            published_at = CASE WHEN $4::boolean THEN COALESCE(
+              published_at,
+              (SELECT min(COALESCE(d.published_at, d.updated_at)) FROM ${table(ctx, "destinations")} d WHERE d.post_id = $1 AND d.status = 'published'),
+              now()
+            ) ELSE published_at END,
+            archived_at = CASE WHEN $5::boolean THEN NULL ELSE archived_at END,
             updated_at = now()
       WHERE id = $1`,
-    [id, fields.status, fields.error, fields.publishedAt],
+    [id, fields.status, fields.error, fields.publishedAt, fields.unarchive === true],
   );
+}
+
+/** A person marked a copy as posted: the post is live again, whatever archived it. */
+export async function clearPostArchived(ctx: PluginContext, companyId: string, id: string): Promise<void> {
+  await ctx.db.execute(
+    `UPDATE ${table(ctx, "posts")} SET archived_at = NULL, updated_at = now() WHERE id = $1 AND company_id = $2 AND archived_at IS NOT NULL`,
+    [id, companyId],
+  );
+}
+
+/**
+ * Every copy was skipped: back to `approved` and archived. "Every copy is skipped" is checked inside the UPDATE, so a
+ * person's mark that lands after the caller read the copies is never hidden. False: the post is not in that state.
+ */
+export async function archiveSkippedPost(ctx: PluginContext, companyId: string, id: string): Promise<boolean> {
+  const destinations = table(ctx, "destinations");
+  const result = await ctx.db.execute(
+    `UPDATE ${table(ctx, "posts")} p
+        SET status = 'approved', archived_at = now(), error = NULL, updated_at = now()
+      WHERE p.id = $1 AND p.company_id = $2 AND p.status IN ('publishing', 'scheduled')
+        AND EXISTS (SELECT 1 FROM ${destinations} d WHERE d.post_id = p.id)
+        AND NOT EXISTS (SELECT 1 FROM ${destinations} d WHERE d.post_id = p.id AND d.status <> 'skipped')`,
+    [id, companyId],
+  );
+  return result.rowCount === 1;
 }
 
 /** Tag (or untag with nulls) the experiment arm a post tests. */
@@ -1055,13 +1091,21 @@ export interface DestinationRow {
   published_at: unknown;
   issue_id: string | null;
   metric_windows: string[] | null;
+  /** Set only while `status` is `skipped`. */
+  skipped_at: unknown;
+  skipped_by_kind: SkippedByKind | null;
+  skipped_by_id: string | null;
+  skip_reason: string | null;
   created_at: unknown;
   updated_at: unknown;
 }
 
+export type SkippedByKind = "person" | "agent" | "auto";
+
 const DEST_COLS = [
   "id", "company_id", "post_id", "account_id", "status", "result", "attempts", "next_attempt_at", "external_id", "external_url",
-  "last_error", "published_at", "issue_id", "metric_windows", "created_at", "updated_at",
+  "last_error", "published_at", "issue_id", "metric_windows",
+  "skipped_at", "skipped_by_kind", "skipped_by_id", "skip_reason", "created_at", "updated_at",
 ].join(", ");
 
 export async function destinationsForPost(ctx: PluginContext, postId: string): Promise<DestinationRow[]> {
@@ -1119,7 +1163,7 @@ export async function insertDestination(ctx: PluginContext, input: { companyId: 
 export async function deleteDestination(ctx: PluginContext, companyId: string, postId: string, accountId: string): Promise<number> {
   const result = await ctx.db.execute(
     `DELETE FROM ${table(ctx, "destinations")}
-      WHERE post_id = $1 AND account_id = $2 AND company_id = $3 AND status IN ('pending', 'failed', 'awaiting_manual')`,
+      WHERE post_id = $1 AND account_id = $2 AND company_id = $3 AND status IN ('pending', 'failed')`,
     [postId, accountId, companyId],
   );
   return result.rowCount;
@@ -1166,6 +1210,7 @@ export async function saveDestinationOutcome(ctx: PluginContext, id: string, fie
             external_id = COALESCE($4, external_id), external_url = COALESCE($5, external_url),
             last_error = $6, result = $7::jsonb, claim_token = NULL,
             published_at = CASE WHEN $2 = 'published' THEN COALESCE(published_at, now()) ELSE published_at END,
+            skipped_at = NULL, skipped_by_kind = NULL, skipped_by_id = NULL, skip_reason = NULL,
             updated_at = now()
       WHERE id = $1 AND status <> 'published'`,
     [id, fields.status, fields.nextAttemptAt, fields.externalId, fields.externalUrl, fields.lastError, JSON.stringify(fields.result)],
@@ -1220,13 +1265,25 @@ export async function parkForHand(ctx: PluginContext, id: string): Promise<void>
   );
 }
 
-/** Remove a destination that waits to be posted by hand (a person skipped it). */
-export async function deleteAwaitingDestination(ctx: PluginContext, companyId: string, id: string): Promise<number> {
+/**
+ * Skip a copy that waits to be posted by hand, and keep who, when and why. The copy must belong to `postId`: that is
+ * the post the caller's access was checked on. False: it no longer waits (or is not on this post), nothing changed.
+ */
+export async function skipAwaitingDestination(ctx: PluginContext, input: {
+  companyId: string;
+  postId: string;
+  destinationId: string;
+  by: { kind: SkippedByKind; id: string | null };
+  reason: string;
+}): Promise<boolean> {
   const result = await ctx.db.execute(
-    `DELETE FROM ${table(ctx, "destinations")} WHERE id = $1 AND company_id = $2 AND status = 'awaiting_manual'`,
-    [id, companyId],
+    `UPDATE ${table(ctx, "destinations")}
+        SET status = 'skipped', skipped_at = now(), skipped_by_kind = $4, skipped_by_id = $5, skip_reason = $6,
+            next_attempt_at = NULL, claim_token = NULL, updated_at = now()
+      WHERE id = $1 AND post_id = $2 AND company_id = $3 AND status = 'awaiting_manual'`,
+    [input.destinationId, input.postId, input.companyId, input.by.kind, input.by.id, input.reason],
   );
-  return result.rowCount;
+  return result.rowCount === 1;
 }
 
 /** Posts with a destination that waits for a person but has no task yet (the task could not be opened at the time). */
@@ -1522,7 +1579,7 @@ export async function accountMetrics(ctx: PluginContext, companyId: string): Pro
      SELECT COALESCE(l.account_id, d.account_id) AS account_id,
             sum(l.views) AS views, sum(l.likes) AS likes, sum(l.comments) AS comments, sum(l.shares) AS shares
        FROM latest l
-       LEFT JOIN ${table(ctx, "destinations")} d ON d.post_id = l.post_id AND l.account_id IS NULL
+       LEFT JOIN ${table(ctx, "destinations")} d ON d.post_id = l.post_id AND l.account_id IS NULL AND d.status <> 'skipped'
       GROUP BY COALESCE(l.account_id, d.account_id)`,
     [companyId],
   );

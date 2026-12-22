@@ -19,6 +19,8 @@ const EMBEDDED = fileURLToPath(new URL("../../../db/node_modules/embedded-postgr
 // Postgres refuses to start as root (the VPS deploy gate).
 const available = process.getuid?.() !== 0 && await import(EMBEDDED).then(() => true, () => false);
 
+it.runIf(Boolean(process.env.SOCIAL_REQUIRE_PG))("has embedded Postgres when it is required", () => expect(available).toBe(true));
+
 type PgClient = { query: (sql: string, values?: unknown[]) => Promise<{ rows: Array<Record<string, unknown>>; rowCount: number | null }>; connect: () => Promise<void>; end: () => Promise<void> };
 const viewer: Viewer = { companyId: "co", userId: "u1", agentId: null, runId: null, isAgent: false };
 const agent: Viewer = { companyId: "co", userId: null, agentId: "a1", runId: "r1", isAgent: true };
@@ -235,18 +237,19 @@ describe.skipIf(!available)("manual accounts: add, publish hand-off, mark as pos
     expect(await read()).toEqual({ crmTile: 1, kpi: 1, flow: 1, readiness: [], one: false });
   });
 
-  it("skipping removes the account from the post: nothing is recorded as failed and the task closes", async () => {
+  it("skipping keeps the copy with who, when and why: nothing is recorded as failed and the task closes", async () => {
     const { id } = await addManualAccountRecord(ctx, viewer, { platform: "tiktok", handle: "@veloxmath" });
     await seedPost("scheduled", [id]);
     await publishPost(ctx, config, "p1");
     const detail = await skipDestinationRecord(ctx, viewer, { postId: "p1", destinationId: "d1" });
-    // It was the only destination: nothing went out, so the post is back to approved with no account.
+    // It was the only destination: nothing went out, so the post is back to approved, and archived.
     expect(detail.status).toBe("approved");
-    expect(detail.destinations).toEqual([]);
-    expect(await dests()).toEqual([]);
+    expect(detail.destinations).toHaveLength(1);
+    expect(detail.destinations[0]).toMatchObject({ status: "skipped", handPost: null, skipped: { by: { kind: "person", id: "u1" }, reason: "No reason given" } });
+    expect((await getPost(ctx, "co", "p1"))!.archived_at).not.toBeNull();
     expect(issues).toHaveLength(1);
     expect(closed).toEqual(["issue-1"]);
-    await expect(skipDestinationRecord(ctx, viewer, { postId: "p1", destinationId: "d1" })).rejects.toThrow(/not on this post/);
+    await expect(skipDestinationRecord(ctx, viewer, { postId: "p1", destinationId: "d1" })).rejects.toThrow(/Only a destination that waits/);
   });
 
   it("skipping beside a published destination leaves the post published, and a retry cannot bring the skip back", async () => {
@@ -257,6 +260,7 @@ describe.skipIf(!available)("manual accounts: add, publish hand-off, mark as pos
     await publishPost(ctx, config, "p1");
     expect((await skipDestinationRecord(ctx, viewer, { postId: "p1", destinationId: "d1" })).status).toBe("published");
     expect(await resetFailedDestinations(ctx, "co", "p1")).toBe(0);
+    expect((await dests())[0]).toMatchObject({ id: "d1", status: "skipped" });
   });
 
   it("a destination that waits again gets a live task, never the id of an old issue", async () => {

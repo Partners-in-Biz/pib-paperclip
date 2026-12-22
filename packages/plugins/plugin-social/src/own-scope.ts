@@ -74,6 +74,7 @@ export const OWN_SCOPE_RULES: Readonly<Record<string, Rule>> = Object.freeze(
       "tool:update-post",
       "tool:attach-destination",
       "tool:detach-destination",
+      "tool:skip-destination",
       "tool:request-review",
       "tool:request-client-approval",
       "tool:request-creative",

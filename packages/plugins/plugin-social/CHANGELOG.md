@@ -1,5 +1,15 @@
 # Social changelog
 
+## 0.37.0
+
+- A copy that waits to be posted by hand can be skipped by a person or an agent (PAR-22481). The copy stays on the post as `skipped` with who, when and why; before, a skip deleted it.
+- The post settles without a skipped copy: published + skipped is `published`, failed + skipped is `failed`. When every copy is skipped the post goes back to `approved` and is archived.
+- New tool `skip-destination` (postId, destinationId, reason). Agents are always refused on a personal post. `detach-destination` no longer removes a waiting copy.
+- "Mark as posted" works on a skipped copy too and brings an archived post back.
+- A post's publish date is the date of its first published copy, not the moment it settles.
+- Validation, the calendar check, the cadence record, the reused-media check, post analytics and the "no destination" checks of 0.32.1 leave skipped copies out.
+- Migration 027 (additive). Rollback: revert the code only and keep the migration file; the old CHECK fails once a `skipped` row exists. Do not release before the rest of the hand-post work (PAR-22393) is in.
+
 ## 0.36.0
 
 - TikTok videos can be sent with `PULL_FROM_URL` (PAR-22507). New setting under TikTok, "Verified media domains": a video on a listed host, answering over https without a redirect, is pulled by TikTok; every other video is uploaded as before. The list is empty by default, so nothing changes until an admin fills it in. A pull that TikTok does not clearly accept or refuse is not retried.

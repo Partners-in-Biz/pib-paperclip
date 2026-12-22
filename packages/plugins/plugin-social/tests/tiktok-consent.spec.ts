@@ -12,7 +12,7 @@ import { tiktokConsentText } from "../src/oauth/providers/tiktok-post.js";
 import { delegateForPost } from "../src/review.js";
 import { publishPost } from "../src/publish.js";
 import { approvalStatusRecord, attachDestination, recordReviewVerdictRecord, runReviewsNowRecord, setApprovalPolicyRecord, transitionPost, unschedulePostRecord } from "../src/service.js";
-import { NEEDS_PERSON } from "../src/tiktok-consent.js";
+import { hasConnectedTikTok, NEEDS_PERSON } from "../src/tiktok-consent.js";
 import { delegateWorld, RHEA } from "./delegate-world.js";
 import { account, approvalWorld, PERSON, postRow, REVIEWER_AGENT, SOCIAL_AGENT, type WorldOptions } from "./world.js";
 
@@ -60,6 +60,14 @@ describe("a person's click", () => {
     expect(w.post.status).toBe("review");
     await transitionPost(w.ctx, PERSON, "p1", "approved", BRANDED);
     expect(w.post.status).toBe("approved");
+  });
+
+  it("a skipped TikTok copy asks for no consent", async () => {
+    const ctx = (status: string) => ({
+      db: { namespace: "plugin_social", query: async (sql: string) => (/FROM \S*destinations/.test(sql) ? [{ id: "d1", post_id: "p1", account_id: "a1", status }] : [{ ...CONNECTED, external_id: "tt-1" }]) },
+    }) as never;
+    expect(await hasConnectedTikTok(ctx("pending"), "co", { id: "p1" })).toBe(true);
+    expect(await hasConnectedTikTok(ctx("skipped"), "co", { id: "p1" })).toBe(false);
   });
 
   it("an agent cannot give it, even with the text", async () => {

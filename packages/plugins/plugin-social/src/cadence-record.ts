@@ -25,7 +25,7 @@ export async function cadenceView(ctx: PluginContext, companyId: string, scope: 
     ),
     ctx.db.query<{ status: string; scheduled_at: unknown; published_at: unknown; client_kind: string | null; client_ref: string | null; accounts: string | null }>(
       `SELECT p.status, p.scheduled_at, p.published_at, p.client_kind, p.client_ref,
-              (SELECT string_agg(d.account_id, ',') FROM ${table(ctx, "destinations")} d WHERE d.post_id = p.id) AS accounts
+              (SELECT string_agg(d.account_id, ',') FROM ${table(ctx, "destinations")} d WHERE d.post_id = p.id AND d.status <> 'skipped') AS accounts
          FROM ${table(ctx, "posts")} p
         WHERE p.company_id = $1 AND p.archived_at IS NULL AND p.scope = 'org'
           AND coalesce(p.published_at, p.scheduled_at) BETWEEN now() - interval '1 day' AND now() + interval '9 days'

@@ -215,8 +215,19 @@ export const SOCIAL_TOOLS: PluginToolDeclaration[] = [
   {
     name: "detach-destination",
     displayName: "Detach destination",
-    description: "Remove a pending or failed destination from a post. Removing the last one from a scheduled or approved post puts it back to draft.",
+    description: "Remove a pending or failed destination from a post. Removing the last one from a scheduled or approved post puts it back to draft. A copy that waits to be posted by hand is not removed: use skip-destination.",
     parametersSchema: schema(["postId", "accountId"], { postId: POST_ID, accountId: ACCOUNT_ID }),
+  },
+  {
+    name: "skip-destination",
+    displayName: "Skip destination",
+    description:
+      "Skip one copy that waits to be posted by hand (`awaiting_manual`) when it will not be posted any more. Nothing is posted; who, when and why stay on the copy, and the post settles without it: published when its other copies are published, approved and archived when every copy was skipped. A person can still mark a skipped copy as posted. Never on a personal post.",
+    parametersSchema: schema(["postId", "destinationId", "reason"], {
+      postId: POST_ID,
+      destinationId: { type: "string", description: "The id of the destination on that post (from get-post)" },
+      reason: { type: "string", description: "Why this copy will not be posted (3 to 500 characters)" },
+    }),
   },
   {
     name: "request-review",

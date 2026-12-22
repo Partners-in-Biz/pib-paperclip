@@ -30,6 +30,7 @@ import { reviewGateRefusal } from "./review-gate.js";
 import { inScope, scopeLabel, scopeOfRow } from "./clients.js";
 import { loadSocialConfig, type SocialConfig } from "./config.js";
 import {
+  archiveSkippedPost,
   claimDestinations,
   destinationsForPost,
   duePostRefs,
@@ -56,7 +57,7 @@ import {
   type DestinationRow,
   type PostRow,
 } from "./db.js";
-import { assertDestination, needsRefreshBeforePublish, nextDestinationState, rollupPostStatus, SocialError } from "./domain.js";
+import { assertDestination, liveCopies, needsRefreshBeforePublish, nextDestinationState, rollupPostStatus, SocialError } from "./domain.js";
 import { openManualPostIssue, openPublishFailureIssue } from "./issues.js";
 import { parseRedditUrl, parseTweetUrl } from "./post-target.js";
 import { graphemeLength } from "./oauth/providers/bluesky.js";
@@ -232,7 +233,13 @@ async function publishDestination(
 async function settlePost(ctx: PluginContext, companyId: string, postId: string, accounts: Map<string, AccountRow | null>): Promise<void> {
   const post = await getPost(ctx, companyId, postId);
   if (!post) return;
-  const destinations = await destinationsForPost(ctx, postId);
+  let destinations = await destinationsForPost(ctx, postId);
+  if (destinations.length > 0 && liveCopies(destinations).length === 0) {
+    if (await archiveSkippedPost(ctx, companyId, postId)) return;
+    // A person marked a copy as posted in between, or the post already settled: read again.
+    destinations = await destinationsForPost(ctx, postId);
+    if (liveCopies(destinations).length === 0) return;
+  }
   const status = rollupPostStatus(destinations.map((d) => d.status));
   const failed = destinations.filter((d) => d.status === "failed");
   const published = destinations.filter((d) => d.status === "published").length;
@@ -241,7 +248,7 @@ async function settlePost(ctx: PluginContext, companyId: string, postId: string,
       status,
       error: destinations.length === 0
         ? "No destination accounts were attached"
-        : failed.length ? `${failed.length} of ${destinations.length} destinations failed` : null,
+        : failed.length ? `${failed.length} of ${liveCopies(destinations).length} destinations failed` : null,
       publishedAt: published > 0,
     });
   }
