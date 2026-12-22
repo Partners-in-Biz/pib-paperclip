@@ -1085,6 +1085,15 @@ export async function setProposalsToRepair(ctx: PluginContext, companyId: string
 }
 
 /** Notes who cleared a failed whole campaign. False when it is not failed (any more). */
+/** Failed whole-campaign runs made from one brief, newest first. A failed run releases the brief, so they are found by the payload. */
+export async function failedSetsOfBrief(ctx: PluginContext, companyId: string, scopeKey: ScopeKey, briefId: string): Promise<ProposalRow[]> {
+  const rows = await ctx.db.query<Record<string, unknown>>(
+    `SELECT * FROM ${table(ctx, "proposals")} WHERE company_id = $1 AND scope_key = $2 AND kind = 'create_campaign_set' AND status = 'failed' AND payload->>'briefId' = $3 ORDER BY created_at DESC, id LIMIT 20`,
+    [companyId, scopeKey, briefId],
+  );
+  return rows.map(proposalRow);
+}
+
 export async function clearSetProposal(ctx: PluginContext, companyId: string, id: string, cleared: { by: string; at: string; note: string | null }): Promise<boolean> {
   const res = await ctx.db.execute(
     `UPDATE ${table(ctx, "proposals")} SET execution = COALESCE(execution, '{}'::jsonb) || $3::jsonb, updated_at = now() WHERE company_id = $1 AND id = $2 AND kind = 'create_campaign_set' AND status = 'failed'`,

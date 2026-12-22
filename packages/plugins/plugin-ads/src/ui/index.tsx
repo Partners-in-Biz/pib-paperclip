@@ -46,6 +46,7 @@ import {
 } from "@partnersinbiz/pib-plugin-ui";
 import { ModuleOffBanner, useModuleEnabled } from "./module-switch.js";
 import { useAccessMe, useAdsAction } from "./actions.js";
+import { BriefsTab } from "./briefs.js";
 import { COMPLETE_ROUTE_PATH, PLUGIN_ID, OWN_SCOPE } from "../platforms.js";
 import { ACTION_TEXT, BUDGET_STATE_TEXT, CONNECTION_TEXT, budgetToneOf, capConfirmText, capMinorFromInput, capSubmitStep, connectionTone, inputFromMinor, minorFromInput, spendSeries, statusTone } from "./series.js";
 import type { AccountInfo, CampaignRow, AuditEntry, BudgetInfo, ConnectionInfo, Overview, ProposalDetail, ProposalSummary, Summary, SummaryGroup } from "./types.js";
@@ -73,14 +74,18 @@ const ACTION_KEYS = [
   "ads.ack-alert",
   "ads.set-campaign-cap",
   "ads.clear-campaign-set",
+  "ads.briefs",
+  "ads.brief",
+  "ads.add-brief-source",
+  "ads.remove-learning",
 ] as const;
 type ActionKey = (typeof ACTION_KEYS)[number];
 type Run = (key: ActionKey, params?: Record<string, unknown>, success?: string) => Promise<any>;
 
 /** Calls that do not change anything: no reload afterwards. */
-const READ_ONLY = new Set<ActionKey>(["ads.load", "ads.oauth-start", "ads.discover-accounts", "ads.performance", "ads.proposals", "ads.proposal"]);
+const READ_ONLY = new Set<ActionKey>(["ads.load", "ads.oauth-start", "ads.discover-accounts", "ads.performance", "ads.proposals", "ads.proposal", "ads.briefs", "ads.brief"]);
 
-const TAB_IDS = ["overview", "performance", "changes", "budgets", "accounts"] as const;
+const TAB_IDS = ["overview", "performance", "briefs", "changes", "budgets", "accounts"] as const;
 type TabId = (typeof TAB_IDS)[number];
 
 const PERIODS: Array<[string, string]> = [["last_7d", "Last 7 days"], ["last_30d", "Last 30 days"], ["this_month", "This month"], ["last_month", "Last month"]];
@@ -203,6 +208,7 @@ function AdsPageBody({ context }: PluginPageProps) {
         tabs={[
           { id: "overview", label: "Overview", icon: LayoutDashboard, count: openAlerts || null, countTone: "warn" },
           { id: "performance", label: "Performance", icon: Activity },
+          { id: "briefs", label: "Briefs" },
           { id: "changes", label: "Changes", icon: CircleAlert, count: waiting || null, countTone: "warn" },
           { id: "budgets", label: "Budgets" },
           { id: "accounts", label: "Accounts" },
@@ -214,6 +220,7 @@ function AdsPageBody({ context }: PluginPageProps) {
       {!data && !loadError && !off ? <Muted>Loading paid ads…</Muted> : null}
       {data && tab === "overview" ? <OverviewTab data={data} narrow={narrow} run={run} busy={busy} goTab={(id) => setTab(id)} openProposal={setOpenProposal} /> : null}
       {data && tab === "performance" ? <PerformanceTab key={limitedTo?.client ?? "all"} data={data} run={run} limitedClient={limitedTo?.client ?? null} /> : null}
+      {data && tab === "briefs" ? <BriefsTab key={limitedTo?.client ?? "all"} data={data} run={run} busy={busy} limitedClient={limitedTo?.client ?? null} /> : null}
       {data && tab === "changes" ? <ChangesTab data={data} run={run} narrow={narrow} openProposal={setOpenProposal} /> : null}
       {data && tab === "budgets" ? <BudgetsTab data={data} run={run} busy={busy} /> : null}
       {data && tab === "accounts" ? <AccountsTab data={data} run={run} busy={busy} companyId={context.companyId ?? ""} /> : null}

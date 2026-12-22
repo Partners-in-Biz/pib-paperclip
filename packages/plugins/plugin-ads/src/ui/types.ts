@@ -179,3 +179,81 @@ export interface CampaignRow {
   conversions: number;
   cpa: string | null;
 }
+
+export interface LearningItem {
+  learningId: string;
+  kind: "winner" | "preference";
+  text: string;
+  createdAt: string | null;
+}
+
+export interface BriefListItem {
+  briefId: string;
+  title: string;
+  status: "draft" | "proposed" | "built" | "archived";
+  goal: string;
+  createdAt: string | null;
+}
+
+export interface BriefsPage {
+  scopeKey: string;
+  briefs: BriefListItem[];
+  learnings: LearningItem[];
+}
+
+export interface BriefSource {
+  id: string;
+  type: "buyer_question" | "competitor_ad" | "own_material";
+  state: "checked" | "not_checked";
+  claim: string | null;
+  note: string | null;
+  link: string | null;
+  seenOn: string | null;
+  reason: string | null;
+  addedBy: string;
+}
+
+export interface BriefVerdict {
+  adExternalId: string;
+  adName: string;
+  windowStart: string;
+  windowEnd: string;
+  verdict: "too_little_data" | "remake" | "pause" | "keep";
+  winner: boolean;
+  reason: string;
+  spendMinor: number;
+  impressions: number;
+  clicks: number;
+  leads: number | null;
+  costPerLeadMinor: number | null;
+  currency: string;
+}
+
+export interface FailedSet {
+  proposalId: string;
+  title: string;
+  startedAt: string;
+  created: { campaignId: string | null; adSetId: string | null; ads: Array<{ name: string; creativeId: string | null; adId: string | null }> };
+  step: string | null;
+  mismatches: string[];
+  errors: string[];
+  cleared: { by: string; at: string; note: string | null } | null;
+}
+
+export interface BriefPage {
+  briefId: string;
+  title: string;
+  status: BriefListItem["status"];
+  goal: string;
+  currency: string | null;
+  inputs: { totalBudgetMinor?: number; startDate?: string; endDate?: string; landingUrl?: string; event?: string; countries?: string[] };
+  dailyBudgetMinor: number | null;
+  campaignCapMinor: number | null;
+  angles: string[];
+  draftAds: Array<{ angle: string; headline: string; body: string; cta?: string; studioAssetId?: string; imageHash?: string }>;
+  sources: BriefSource[];
+  missing: string[];
+  verdicts: BriefVerdict[];
+  failedSets: FailedSet[];
+  canClear: boolean;
+}

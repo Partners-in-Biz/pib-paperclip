@@ -120,3 +120,9 @@ export async function capSubmitStep(
   await run("ads.set-campaign-cap", { accountId: campaign.accountId, campaignExternalId: campaign.campaignExternalId, capMinor: minor }, "Cap set");
   return "done";
 }
+
+/** Meta's public Ad Library, searched for a name. A person looks there; nothing is read from it by the plugin. */
+export function adLibraryUrl(search: string, country: string | undefined): string {
+  const q = new URLSearchParams({ active_status: "active", ad_type: "all", country: country ?? "ALL", q: search.trim(), search_type: "keyword_unordered" });
+  return `https://www.facebook.com/ads/library/?${q.toString()}`;
+}

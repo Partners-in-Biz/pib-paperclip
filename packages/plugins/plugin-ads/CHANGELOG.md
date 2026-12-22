@@ -1,5 +1,9 @@
 # Ads changelog
 
+## 0.11.0
+
+(PAR-22255): a Briefs tab on the Ads page: each brief with its sources, draft ads, verdicts and the client's saved learnings; an Ad Library search link with a form for a person's link and note; remove a learning; and for a run that did not complete, what was made, what does not match and the owner's clear button. Two read actions, `ads.briefs` and `ads.brief`, kept to the person's own companies. No migration, no capability change. Rollback: deploy 0.10.0.
+
 ## 0.10.0
 
 - (PAR-22254): a seven-day verdict per ad for every Meta campaign made from a brief: too little data, remake, pause or keep, on one shared window of seven full days with spend on at least five. A window with too little spend is dropped and the next starts on the next spend day, so a test switch-on does not use it up. Each verdict is stored once, one task per campaign tells the ads agent, and a winner that beat at least one other ad is saved as a learning for that client's next brief. It is advice: nothing is changed in Meta. A read that fails three days running, or spend without ad rows, raises a `sync_failed` alert and gives no verdict.
