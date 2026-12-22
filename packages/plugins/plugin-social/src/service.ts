@@ -718,7 +718,8 @@ export async function detachDestination(ctx: PluginContext, viewer: Viewer, para
   if (viewer.isAgent && post.scope === "personal" && post.created_by_agent_id !== viewer.agentId) {
     throw new SocialError("Agents can only detach destinations from personal drafts they created");
   }
-  await assertDelegateNotEditing(ctx, viewer, post, [postDelegateScope(post)]);
+  // No Q10 no-edit check (PAR-22908): taking a pending or failed copy down writes no content, and the scope's delegated approver
+  // (or its backup) must be able to do it. The accounts are in the content hash, so an earlier Reviewer pass stops counting.
   const accountId = requiredString(params, "accountId");
   if (!(await deleteDestination(ctx, viewer.companyId, post.id, accountId))) {
     const target = (await destinationsForPost(ctx, post.id)).find((d) => d.account_id === accountId);

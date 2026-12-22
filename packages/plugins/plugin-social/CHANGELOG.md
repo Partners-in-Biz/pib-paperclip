@@ -1,5 +1,10 @@
 # Social changelog
 
+## 0.37.1
+
+- The delegated approver of a scope, and its backup, can `detach-destination` a pending or failed destination on a post another creator made (PAR-22908). Editing text or media and attaching an account stay refused. The accounts are part of what a Reviewer passes, so an earlier pass stops counting after a detach.
+- No migration, no new capability. Rollback: deploy 0.37.0.
+
 ## 0.37.0
 
 - A copy that waits to be posted by hand can be skipped by a person or an agent (PAR-22481). The copy stays on the post as `skipped` with who, when and why; before, a skip deleted it.
