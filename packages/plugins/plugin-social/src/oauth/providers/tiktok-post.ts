@@ -62,3 +62,10 @@ export function buildTikTokPostInfo(args: {
   }
   return info;
 }
+
+/** The consent line TikTok requires beside the button that posts, word for word (Content Sharing Guidelines, Direct Post, rule 4). */
+export function tiktokConsentText(entry: { brandContent?: unknown } | undefined): string {
+  return entry?.brandContent === "true" || entry?.brandContent === true
+    ? "By posting, you agree to TikTok's Branded Content Policy and Music Usage Confirmation."
+    : "By posting, you agree to TikTok's Music Usage Confirmation.";
+}

@@ -13,7 +13,9 @@ import {
 } from "../platforms.js";
 import { ExperimentSelect } from "./growth.js";
 import { MediaViewer } from "./media-viewer.js";
+import { commercialOn, gateTitle, tiktokGate } from "./tiktok-model.js";
 import { TikTokPanel } from "./tiktok-panel.js";
+import { useTikTokCreators } from "./tiktok-parts.js";
 import { AccountPicker } from "./post-tools.js";
 import { NO_ACCOUNT, PostPreview } from "./preview.js";
 import { Banner, Muted, PlatformBadge, Row, scopeName, scopeParams, SmallButton, platformLabel, toLocalInput } from "./parts.js";
@@ -151,7 +153,7 @@ export function Composer({ snapshot, post, run, onClose }: {
   const initialTag = post?.experimentId && post.experimentArm ? `${post.experimentId}|${post.experimentArm}` : "";
   const [tag, setTag] = useState(initialTag);
   const [uploading, setUploading] = useState("");
-  const [tiktokBlockers, setTiktokBlockers] = useState<string[]>([]);
+  const [tiktokCommercial, setTiktokCommercial] = useState(commercialOn(post?.overrides.tiktok, false));
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
   const fileInput = useRef<HTMLInputElement>(null);
@@ -255,11 +257,14 @@ export function Composer({ snapshot, post, run, onClose }: {
     }
   }
 
-  const tiktokSelected = selectedPlatforms.includes("tiktok");
-  const tiktokAccountId = accounts.find((a) => a.platform === "tiktok" && accountIds.has(a.id))?.id;
+  // Connected TikTok accounts this post still goes to. A manual account is posted by hand in TikTok, where its choices are made.
+  const tiktokAccounts = snapshot.accounts.filter((a) => a.platform === "tiktok" && !a.manual && accountIds.has(a.id) && !published.has(a.id)).map((a) => ({ id: a.id, name: a.displayName }));
+  const tiktok = useTikTokCreators(tiktokAccounts, run);
   const tiktokVideoS = mediaIds.map((id) => assets.find((a) => a.id === id) ?? extraAssets.find((a) => a.id === id)).find((a) => a?.kind === "video")?.durationS;
   // TikTok's guidelines: no review or post until the creator has made the choices on the TikTok step.
-  const blockedByTikTok = tiktokSelected && tiktokBlockers.length > 0;
+  // Worked out here, not on the TikTok tab, so it holds whichever platform's tab is open.
+  const tiktokBlockers = tiktokGate(tiktok.states, { entry: overrides.tiktok, commercialSwitch: tiktokCommercial, videoDurationS: tiktokVideoS });
+  const blockedByTikTok = tiktokBlockers.length > 0;
   const effectiveText = (platform: SocialPlatform) => overrides[platform]?.text?.trim() || body;
   // The draft as it stands in this form, for the live preview.
   const previewSource = {
@@ -282,7 +287,7 @@ export function Composer({ snapshot, post, run, onClose }: {
           <Button type="button" variant="secondary" onClick={onClose}>Cancel</Button>
           <Button type="button" variant="secondary" disabled={saving || !body.trim()} onClick={() => void save(false)}>Save draft</Button>
           {snapshot.space === "me" ? null : (
-            <Button type="button" disabled={saving || !body.trim() || accountIds.size === 0 || blockedByTikTok} title={blockedByTikTok ? "Finish the TikTok step first" : undefined} onClick={() => void save(true)}>
+            <Button type="button" disabled={saving || !body.trim() || accountIds.size === 0 || blockedByTikTok} title={gateTitle(tiktokBlockers)} onClick={() => void save(true)}>
               {saving ? "Saving…" : "Save & send for review"}
             </Button>
           )}
@@ -375,14 +380,15 @@ export function Composer({ snapshot, post, run, onClose }: {
           <Tabs tabs={selectedPlatforms.map((p) => ({ id: p, label: PLATFORM_LABELS[p] }))} active={activeTab ?? ""} onChange={setOverrideTab} />
           {activeTab ? (
             <div style={{ display: "grid", gap: 8 }}>
-              {activeTab === "tiktok" ? (
+              {activeTab === "tiktok" && tiktokAccounts.length ? (
                 <TikTokPanel
-                  accountId={tiktokAccountId}
+                  states={tiktok.states}
+                  onRetry={tiktok.retry}
                   entry={overrides.tiktok}
                   onChange={(next) => setOverrides((prev) => ({ ...prev, tiktok: next }))}
-                  videoDurationS={tiktokVideoS}
-                  run={run}
-                  onBlockers={setTiktokBlockers}
+                  commercial={tiktokCommercial}
+                  onCommercial={setTiktokCommercial}
+                  blockers={tiktokBlockers}
                 />
               ) : null}
               {OVERRIDE_FIELDS[activeTab].filter((f) => activeTab !== "tiktok" || f === "text" || f === "title").map((field) => {

@@ -373,6 +373,17 @@ describe("waitsOn only where the delegate's own gate says yes (PAR-10701)", () =
     expect(await reviewItem(w)).toMatchObject({ title: "[PiB Brand] Waiting for the client: Spring sale starts Friday. Come and see.", waitsOn: { kind: "client" } });
   });
 
+  it("11b. the client alone approves, but the post goes to a connected TikTok account: a person's click is needed too", async () => {
+    const w = world({ policy: { require_owner: false, require_client: true } });
+    const db = w.ctx.db as unknown as { query: (sql: string, params: unknown[]) => Promise<unknown[]> };
+    const base = db.query;
+    db.query = async (sql, params) => {
+      const rows = await base(sql, params);
+      return /FROM \S+\.accounts WHERE/.test(sql) ? rows.map((r) => ({ ...(r as object), platform: "tiktok", manual: false })) : rows;
+    };
+    await owner(w);
+  });
+
   it("12. approved with no time: waits on the agent of an open schedule issue, else (no task or a closed one, own brand) on the active Social agent (PAR-13579)", async () => {
     const row = (id: string, schedule: string | null) => ({ id, body: `Post ${id}`, client_kind: null, client_ref: null, client_name: null, schedule_issue_id: schedule, updated_at: "2026-11-11T00:00:00Z" });
     const w = world({}, [row("s1", "iss-open"), row("s2", null), row("s3", "iss-done"), row("s4", "iss-person"), row("s5", "iss-broken")]);

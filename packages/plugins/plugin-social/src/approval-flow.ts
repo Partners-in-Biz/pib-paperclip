@@ -33,6 +33,7 @@ import { currentSignoffs, ladderRows, outcomesForPost, postTypeOf, recordOutcome
 import { reviewGateRefusal } from "./review-gate.js";
 import { scheduleApproved, type ApprovalOutcome } from "./schedule.js";
 import { closeWeeklyReviewItem } from "./weekly-review.js";
+import { assertConsentGiven, consentInLedger, consentNote, hasConnectedTikTok, NEEDS_PERSON, tiktokConsentRefusal } from "./tiktok-consent.js";
 import { validatePostRow } from "./validate.js";
 import { growthEnv, type GrowthEnv } from "./growth/host.js";
 import { effectiveMediaRule } from "./growth/service.js";
@@ -50,10 +51,14 @@ export interface SignoffState {
 
 /** Where every sign-off stands for the post's current version. */
 export async function signoffState(ctx: PluginContext, companyId: string, post: PostRow): Promise<SignoffState> {
-  const policy = await getPolicy(ctx, companyId, scopeOfRow(post));
+  const stored = await getPolicy(ctx, companyId, scopeOfRow(post));
   const { hash, accountIds } = await postFingerprint(ctx, post);
   const rows = await outcomesForPost(ctx, companyId, post.id).catch(() => []);
   const signoffs = currentSignoffs(rows, hash);
+  // A connected TikTok account needs a person's click whatever the policy says, and only a click with TikTok's consent counts.
+  const tiktok = await hasConnectedTikTok(ctx, companyId, post);
+  const policy = tiktok ? { ...stored, requireOwner: true } : stored;
+  if (tiktok && signoffs.owner === "approved" && !consentInLedger(rows, post, hash)) signoffs.owner = "none";
   return { policy, hash, accountIds, signoffs, missing: missingStages(policy, signoffs) };
 }
 
@@ -147,6 +152,8 @@ export async function completeApproval(ctx: PluginContext, actor: ReviewActor, p
   // PAR-18527: no approval, by anyone, on a pass that is missing, of another version or followed by a return.
   const refusal = await reviewGateRefusal(ctx, companyId, fresh);
   if (refusal) throw new SocialError(`Not approved: ${refusal.message}`);
+  const noConsent = await tiktokConsentRefusal(ctx, companyId, fresh);
+  if (noConsent) throw new SocialError(`Not approved: ${noConsent}`);
   if (!(await setPostStatus(ctx, companyId, post.id, ["review"], "approved"))) throw new SocialError("The post changed while you were editing it. Reload and try again.");
   const approval = await scheduleApproved(ctx, companyId, post.id, async (id) => {
     const row = await getPost(ctx, companyId, id);
@@ -169,6 +176,7 @@ export async function tryAutoApprove(ctx: PluginContext, actor: ReviewActor, pos
     const companyId = actor.companyId;
     const state = known ?? (await signoffState(ctx, companyId, post));
     if (!state.policy.requireOwner || !state.missing.includes("owner")) return null;
+    if (await hasConnectedTikTok(ctx, companyId, post)) return null;
     if ((await ladderDelegation(ctx, companyId, scopeOfRow(post))) !== null) return null;
     const type = postTypeOf(post);
     // Cheap checks first: the validation and the stats are only read for a post that could qualify.
@@ -246,8 +254,8 @@ async function delegateToHandTo(ctx: PluginContext, companyId: string, post: Pos
   }
 }
 
-/** A person clicks Approve. Needs the policy to ask for a team member, and the Reviewer's pass first when it asks for that. Personal posts can only be approved by the owner. */
-export async function approvePostByPerson(ctx: PluginContext, actor: ReviewActor, post: PostRow): Promise<ApprovalProgress> {
+/** A person clicks Approve; `tiktokConsent` is TikTok's consent line as shown beside the button. Needs the policy to ask for a team member, and the Reviewer's pass first when it asks for that. Personal posts can only be approved by the owner. */
+export async function approvePostByPerson(ctx: PluginContext, actor: ReviewActor, post: PostRow, tiktokConsent?: string): Promise<ApprovalProgress> {
   const companyId = actor.companyId;
   requireCanActOnPost(actor, post, "approve");
   const before = await signoffState(ctx, companyId, post);
@@ -257,7 +265,14 @@ export async function approvePostByPerson(ctx: PluginContext, actor: ReviewActor
   if (before.policy.requireReviewer && before.signoffs.reviewer !== "approved") {
     throw new SocialError(before.signoffs.reviewer === "changes" ? "The Reviewer asked for changes to this post. Send it back to draft, fix it and send it for review again." : "The Reviewer has not passed this version yet. Its pass comes first in this scope.");
   }
-  await recordSignoff(ctx, companyId, post, before.hash, "owner", "approved", "ui", { userId: actor.userId });
+  const tiktok = await hasConnectedTikTok(ctx, companyId, post);
+  if (tiktok) {
+    if (actor.isAgent || !actor.userId) throw new SocialError(NEEDS_PERSON);
+    assertConsentGiven(post, tiktokConsent);
+  }
+  const written = await recordSignoff(ctx, companyId, post, before.hash, "owner", "approved", "ui", { userId: actor.userId }, tiktok ? consentNote(post) : null);
+  // The row is the proof of consent: no row, no approval.
+  if (tiktok && !written) throw new SocialError("Your approval could not be recorded, so the post was not approved and stays in review. Try again.");
   return afterSignoff(ctx, actor, post, withSignoff(before, "owner"), "A person");
 }
 
@@ -351,6 +366,7 @@ async function delegateApprovalCheck(ctx: PluginContext, caller: DelegateCaller,
     throw error;
   }
   const { agentId, entry, policy } = gate;
+  if (await hasConnectedTikTok(ctx, caller.companyId, post)) return { refusal: NEEDS_PERSON };
   // 7. The Reviewer passed THIS version, scored, no stage asked for changes after it (PAR-18527), and the pass was not the
   // caller's (read from the ledger whatever the policy says).
   const { hash, version } = await postFingerprint(ctx, post);

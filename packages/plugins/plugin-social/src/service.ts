@@ -17,6 +17,8 @@ import { AccountUnavailable, moveAccountScope, publicAccount, refreshAccountToke
 import { tiktokCreatorInfo } from "./oauth/providers/tiktok.js";
 import { agentSummary } from "./agent.js";
 import { reviewGateRefusal } from "./review-gate.js";
+import { postFingerprint } from "./content-hash.js";
+import { assertConsentGiven, consentNote, hasConnectedTikTok } from "./tiktok-consent.js";
 import { approvalView, approvePostByDelegate, changeNotesFor, requestChangesByPerson, handBackFromDelegate, approvePostByPerson, returnPostByDelegate, completeApproval, tryAutoApprove, recordClientApprovalByPerson, recordReviewerVerdict, recordSignoff, routeWaitingPost, signoffState, supersedePendingLinks } from "./approval-flow.js";
 import { getPolicy, policyOut, savePolicy, scopeKeyOf } from "./approval-policy.js";
 import { assertDelegateNotEditing, clearDelegate, delegateBlockers, delegateCandidates, delegateFacts, delegateView, getDelegateStrict, setDelegate, setDelegateBackup, type DelegateScope } from "./approval-delegate.js";
@@ -693,6 +695,10 @@ export async function attachDestination(ctx: PluginContext, viewer: Viewer, para
       }
     }
   }
+  // An approval never covers a TikTok account added after it: the person agreed to nothing for that account.
+  if (post.status !== "draft" && post.status !== "review" && accounts.some((a) => a.platform === "tiktok" && !isManual(a))) {
+    throw new SocialError(`A ${post.status.replace("_", " ")} post cannot take a connected TikTok account: move it back to draft, add the account and have a person approve it again.`);
+  }
   await attachAccounts(ctx, viewer, post, accounts);
   // The accounts are part of what a sign-off and a client link cover: the client saw the post going to other accounts.
   await supersedePendingLinks(ctx, viewer.companyId, post.id);
@@ -723,7 +729,7 @@ export async function detachDestination(ctx: PluginContext, viewer: Viewer, para
   return getPostDetail(ctx, viewer, post.id);
 }
 
-export async function transitionPost(ctx: PluginContext, viewer: Viewer, postId: string, to: PostStatus) {
+export async function transitionPost(ctx: PluginContext, viewer: Viewer, postId: string, to: PostStatus, tiktokConsent?: string) {
   const post = await requirePost(ctx, viewer, postId);
   // Agents cannot act on personal posts they didn't create
   if (viewer.isAgent && post.scope === "personal" && post.created_by_agent_id !== viewer.agentId) {
@@ -733,6 +739,14 @@ export async function transitionPost(ctx: PluginContext, viewer: Viewer, postId:
   if (post.scope === "personal" && !viewer.isAgent && to === "approved") {
     requireCanActOnPost(viewer, post, "approve");
     if (post.status !== "draft" && post.status !== "review") throw new SocialError(`A ${post.status.replace("_", " ")} post cannot be approved`);
+    if (await hasConnectedTikTok(ctx, viewer.companyId, post)) {
+      assertConsentGiven(post, tiktokConsent);
+      const { hash } = await postFingerprint(ctx, post);
+      // The row is the proof of consent: no row, no approval.
+      if (!(await recordSignoff(ctx, viewer.companyId, post, hash, "owner", "approved", "ui", { userId: viewer.userId }, consentNote(post)))) {
+        throw new SocialError("Your approval could not be recorded, so the post was not approved. Try again.");
+      }
+    }
     if (!(await setPostStatus(ctx, viewer.companyId, post.id, [post.status], "approved"))) {
       throw new SocialError("The post changed while you were editing it. Reload and try again.");
     }
@@ -751,7 +765,7 @@ export async function transitionPost(ctx: PluginContext, viewer: Viewer, postId:
   if (to === "approved" && post.status === "review") {
     // Approval needs every sign-off the scope's policy asks for (a team member's click is one of them); the post is
     // approved, scheduled at its proposed time, and its review issue closed once they are all in (approval-flow.ts).
-    const progress = await approvePostByPerson(ctx, viewer, post);
+    const progress = await approvePostByPerson(ctx, viewer, post, tiktokConsent);
     return { ...(await getPostDetail(ctx, viewer, post.id)), ...(progress.approval ? { approval: progress.approval } : {}), signoff: { completed: progress.completed, pending: progress.pending, message: progress.message } };
   }
   // Unscheduling clears the time. Every other move keeps it: a draft's time is its proposed time.

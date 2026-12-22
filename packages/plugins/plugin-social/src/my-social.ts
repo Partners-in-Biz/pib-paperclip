@@ -260,7 +260,7 @@ export async function myApproveAction(
   }
 
   // Transition to approved (handles approval flow if needed)
-  await approvePostByPerson(ctx, viewer, post);
+  await approvePostByPerson(ctx, viewer, post, optionalString(params, "tiktokConsent"));
 
   if (mode === "now") {
     // Publish immediately

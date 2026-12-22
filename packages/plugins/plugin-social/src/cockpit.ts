@@ -37,6 +37,7 @@ import { clientPrefix, scopeOfRow } from "./clients.js";
 import { loadSocialConfig } from "./config.js";
 import { hasDestinationSql, iso, POST_COLS, table, type PostRow } from "./db.js";
 import { clip } from "./domain.js";
+import { hasConnectedTikTok } from "./tiktok-consent.js";
 import { failedPublishSql, handoffPayload, needsReplySql, repurposeDraftCounts, repurposeRef } from "./done-checks.js";
 import { enqueueRecentLeads } from "./handoff.js";
 import { legacySocialAgent, SOCIAL_HIRE_ROLE } from "./hire.js";
@@ -497,7 +498,8 @@ async function waitingItems(ctx: PluginContext, companyId: string): Promise<Wait
   for (const post of posts) {
     // Where the client alone approves, nobody on the team has to: the item says who is waited for.
     const policy = await policyOf(post);
-    const clientOnly = !policy.requireOwner && policy.requireClient;
+    // A connected TikTok account needs a person's click there too (TikTok's consent).
+    const clientOnly = !policy.requireOwner && policy.requireClient && !(await hasConnectedTikTok(ctx, companyId, post).catch(() => true));
     // The delegated approver is waited for only when its own approve gate would say yes now (a person can still approve).
     const delegate = clientOnly ? null : await delegateWaitedFor(ctx, companyId, post, policy);
     const delegated = Boolean(delegate);

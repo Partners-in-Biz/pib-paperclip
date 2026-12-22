@@ -22,6 +22,7 @@ import { defaultPolicy, getPolicy, policySummary, type ApprovalPolicy } from "./
 import { clientPrefix, scopeOfRow } from "./clients.js";
 import { destinationsForPost, getAccountsByIds, postMedia, table, type PostRow } from "./db.js";
 import { clip } from "./domain.js";
+import { hasConnectedTikTok } from "./tiktok-consent.js";
 import { createIssueSafely, ORIGIN_KIND, personAssignee, projectIdForRow, scopeLine, SOCIAL_ORIGINS, socialAssignee } from "./issues.js";
 import { socialPath } from "./oauth/flow.js";
 import { isSocialPlatform, PLATFORM_LABELS, type PostStatus } from "./platforms.js";
@@ -158,6 +159,8 @@ export interface HandTo {
  */
 export async function delegateForPost(ctx: PluginContext, companyId: string, post: PostRow, policy: Pick<ApprovalPolicy, "requireOwner" | "requireClient">): Promise<DelegateEntry | null> {
   if (post.scope === "personal" || !policy.requireOwner || policy.requireClient) return null;
+  // Only a person can approve a post to a connected TikTok account; unreadable accounts go to a person too.
+  if (await hasConnectedTikTok(ctx, companyId, post).catch(() => true)) return null;
   const scope = scopeOfRow(post);
   const entry = await activeDelegateEntry(ctx, companyId, scope);
   if (entry && entry.agentId !== post.created_by_agent_id) return createdAfter(post, entry) ? entry : null;
