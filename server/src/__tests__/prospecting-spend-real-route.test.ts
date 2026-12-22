@@ -169,6 +169,23 @@ const RECORD = "prospecting.record-spend";
     expect(await ledger()).toEqual([{ kind: "manual", source_key: "native:cipc", status: "settled", settled_cents: 3_000, actor: `user:${A}` }]);
   });
 
+  it("the settings panel read: a person may edit, an agent reads it with no rights (W2-19)", async () => {
+    const view = "prospecting.settings-view";
+    sessionUser = O;
+    expect((await call(view, {})).body.data).toMatchObject({ canEdit: true, canSetCap: true, spend: { ok: true, value: { capCents: 95_000, spentCents: 3_000 } } });
+    sessionUser = A;
+    expect((await call(view, {})).body.data).toMatchObject({ canEdit: true, canSetCap: false });
+    sessionUser = null;
+    const token = createLocalAgentJwt(id.agent!, id.co!, "process", id.run!, O)!;
+    for (const headers of [bearer(id.key!), { ...bearer(token), "x-paperclip-run-id": id.run! }]) {
+      const res = await call(view, {}, headers);
+      // An agent the access guard lets read gets no rights; one it cannot tie to a person is refused by the guard.
+      if (res.status === 200) expect(res.body.data?.canEdit ?? false).toBe(false);
+      expect(res.body?.data?.canEdit).not.toBe(true);
+      expect(res.body?.data?.canSetCap).not.toBe(true);
+    }
+  });
+
   it("no credentials never reach the worker", async () => {
     for (const key of [CAP, RECORD]) {
       const res = await call(key, { capCents: 1 });

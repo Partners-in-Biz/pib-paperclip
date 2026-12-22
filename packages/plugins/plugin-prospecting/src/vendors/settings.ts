@@ -29,6 +29,17 @@ export async function readAdapterSetting(ctx: PluginContext, companyId: string, 
   return r ? { adapterKey, enabled: r.enabled === true, capCents: Number(r.cap_cents), setBy: r.set_by } : null;
 }
 
+/** Every stored vendor setting of one company. Throws `VendorError` when the read fails, never a short list. */
+export async function listAdapterSettings(ctx: PluginContext, companyId: string): Promise<AdapterSetting[]> {
+  let rows: Array<{ adapter_key: string; enabled: boolean; cap_cents: number; set_by: string }>;
+  try {
+    rows = await ctx.db.query(`SELECT adapter_key, enabled, cap_cents, set_by FROM ${NAMESPACE}.adapter_settings WHERE company_id = $1 ORDER BY adapter_key`, [companyId]);
+  } catch (error) {
+    throw new VendorError(`The vendor settings could not be read: ${error instanceof Error ? error.message : String(error)}`);
+  }
+  return rows.map((r) => ({ adapterKey: r.adapter_key, enabled: r.enabled === true, capCents: Number(r.cap_cents), setBy: r.set_by }));
+}
+
 /**
  * Writes one vendor setting (the caller checked that a signed-in person is acting). Turning a vendor ON needs a vendor that
  * is registered; turning one off is allowed for any well-formed key. `capCents` (whole ZAR cents, 0 to R100,000) is kept

@@ -1,5 +1,9 @@
 # Campaigns changelog
 
+## 0.59.0
+
+- The Preferences tab has a Lead sourcing panel (PAR-21570, W2-19): native discovery, the pilot spend cap and manual purchases, source policies with the age of their terms check, vendors and the notice window. Writes go through Prospecting's person-only actions; the cap is the owner's. Needs Prospecting 0.25.0, deployed first. No migration. Rollback: deploy the previous version.
+
 ## 0.58.1
 
 - A reply to any lane mailbox stops the enrollment that wrote from it (PAR-22270): a cold send keeps the lane mailbox the Mailbox names, never the campaign's Reply-To. Needs Mailbox 0.23.1. No migration, no new capability. Rollback: deploy 0.58.0.
