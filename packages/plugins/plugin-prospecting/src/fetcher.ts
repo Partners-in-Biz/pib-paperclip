@@ -365,3 +365,35 @@ export async function fetchPage(ctx: PluginContext, input: FetchPageInput, deps:
   }
   return new PoliteFetcher(ctx, input, mode, deps).fetch();
 }
+
+/** API hosts a paid service client may call (W2-13). Not a lead source: no robots or source policy, https only. */
+export const SERVICE_API_HOSTS: ReadonlySet<string> = new Set(["api.millionverifier.com"]);
+
+/** What a service client gets back: the status and the body text. */
+export interface ServiceResponse {
+  status: number;
+  text(): Promise<string>;
+}
+
+/**
+ * One GET to an allow-listed service API host (W2-13, the email verifier). The URL may carry a key in its query string,
+ * so it is never logged and never put in an error: a refusal names only the host. The caller checked the gate and the
+ * spend first.
+ */
+export async function serviceGet(ctx: PluginContext, url: string): Promise<ServiceResponse> {
+  let target: URL;
+  try {
+    target = new URL(url);
+  } catch {
+    throw new FetchRefusedError("bad_url", "(service url)", "The service URL could not be read. Nothing was fetched.");
+  }
+  if (target.protocol !== "https:" || target.port !== "" || target.username || target.password || !SERVICE_API_HOSTS.has(target.hostname)) {
+    throw new FetchRefusedError("bad_url", target.hostname, "Only https to an allow-listed service API host is called. Nothing was fetched.");
+  }
+  try {
+    return await ctx.http.fetch(target.href, { method: "GET", headers: { "user-agent": USER_AGENT, accept: "application/json" } });
+  } catch {
+    // The host's error text may quote the URL, and with it the key: say only which host failed.
+    throw new FetchRefusedError("host_refused", target.hostname, `The service host ${target.hostname} refused or failed the request.`);
+  }
+}

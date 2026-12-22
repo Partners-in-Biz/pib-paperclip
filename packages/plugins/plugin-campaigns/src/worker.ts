@@ -205,7 +205,7 @@ import { registerDecisionsRollupJob } from "@partnersinbiz/pib-plugin-kit";
 import { campaignsGrowthStore, campaignsGrowthToolsHost } from "./growth-host.js";
 import { linkCampaignToExperiment, measureExperimentsJob } from "./growth-measure.js";
 import { weeklyReviewJob } from "./weekly-review.js";
-import { campaignMergeValues, setIcpSnapshot, findIcpDraft, suppressedEmails, suppressedDomainRows, enrolledContactIds, listCampaignChanges, enrollmentsWithFailedSend, eventCounts, eventDays, runningEnrollments } from "./db.js";
+import { campaignMergeValues, setIcpSnapshot, findIcpDraft, trancheApprovals, suppressedEmails, suppressedDomainRows, enrolledContactIds, listCampaignChanges, enrollmentsWithFailedSend, eventCounts, eventDays, runningEnrollments } from "./db.js";
 import { ownClientCounts } from "./client-summary.js";
 import { eventTotals, weeklySends } from "./series.js";
 import { knownCompanies, publishAllSetupStatus, rememberCompany, setupStatus } from "./setup-status.js";
@@ -267,6 +267,7 @@ const plugin = definePlugin({
     registerProspectingRoute(ctx, {
       createDraft: (companyId, input) => createIcpDraft(ctx, companyId, input),
       suppressed: (companyId, emails, senderKey) => suppressedEmails(ctx, companyId, emails, senderKey),
+      trancheApprovals: (companyId) => trancheApprovals(ctx, companyId),
     });
     // The other direction (W1-21): the ICP criteria and accepted tranche a tranche approval shows and checks again.
     registerProspectingClient(ctx);

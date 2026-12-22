@@ -413,6 +413,18 @@ export async function findIcpDraft(ctx: PluginContext, companyId: string, icpId:
   return rows[0] ? mapCampaign(rows[0]) : null;
 }
 
+/**
+ * The tranche approvals of this company's ICP campaigns that were asked for and not refused (W2-13): a refusal clears
+ * `approval_issue_id`, so a row here is requested or approved. Prospecting's finder freezes those ICPs until promotion binds.
+ */
+export async function trancheApprovals(ctx: PluginContext, companyId: string): Promise<Array<{ icpId: string; approvalId: string }>> {
+  const rows = await ctx.db.query<{ icp_id: string; approval_issue_id: string }>(
+    `SELECT icp_id, approval_issue_id FROM ${table(ctx, "campaigns")} WHERE company_id = $1 AND icp_id IS NOT NULL AND approval_issue_id IS NOT NULL ORDER BY created_at, id LIMIT 500`,
+    [companyId],
+  );
+  return rows.map((r) => ({ icpId: r.icp_id, approvalId: r.approval_issue_id }));
+}
+
 /** Writes `pool_policy` only (W1-14, S3). The caller checked that a signed-in person asked; nothing else writes it. */
 export async function savePoolPolicy(ctx: PluginContext, campaign: Pick<CampaignDraft, "id" | "companyId">, policy: Record<string, unknown>): Promise<void> {
   await ctx.db.execute(

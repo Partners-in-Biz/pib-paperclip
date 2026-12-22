@@ -19,6 +19,8 @@ export interface ProspectingRouteDeps {
   createDraft: (companyId: string, input: { name: string; description: string | null; icpId: string; client: string | null; caller: string }) => Promise<{ id: string; status: string; autopilotMode: string; icpId: string; existing: boolean }>;
   /** The addresses on this sender's do-not-contact list (db.ts `suppressedEmails`). */
   suppressed: (companyId: string, emails: string[], senderKey: string) => Promise<Set<string>>;
+  /** ICP tranche approvals asked for and not refused (db.ts `trancheApprovals`). */
+  trancheApprovals: (companyId: string) => Promise<Array<{ icpId: string; approvalId: string }>>;
 }
 
 export const MAX_SUPPRESSION_CHECK = 200;
@@ -63,5 +65,10 @@ export function registerProspectingRoute(ctx: Pick<PluginContext, "events" | "lo
     const senderKey = str(payload.senderKey, 128) ?? "own";
     const hit = await deps.suppressed(companyId, emails, senderKey);
     await reply(CAMPAIGNS_ROUTE_EVENTS.suppressionsRead, { suppressed: [...hit] });
+  });
+
+  // A read that fails answers `approvalsFailed`: the caller (the finder) then skips the company, never reads it as none.
+  route(CAMPAIGNS_ROUTE_EVENTS.approvalsRequested, CAMPAIGNS_ROUTE_EVENTS.approvalsFailed, async (_caller, companyId, _payload, reply) => {
+    await reply(CAMPAIGNS_ROUTE_EVENTS.approvalsRead, { approvals: await deps.trancheApprovals(companyId) });
   });
 }

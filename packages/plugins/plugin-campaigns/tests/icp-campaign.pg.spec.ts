@@ -135,6 +135,36 @@ describe.skipIf(!available)("ICP campaigns, the Prospecting route and the pool p
     expect(emit.mock.calls.find((c) => c[0] === CAMPAIGNS_ROUTE_EVENTS.suppressionsRead)?.[2]).toEqual({ requestId, suppressed: ["old@hooli.test"] });
   });
 
+  it("W2-13: the tranche approvals route answers the ICP approvals asked for and not refused, per company; a failed read answers failed", async () => {
+    const [first] = await request(PIB_PLUGINS.prospecting, { requestId: randomUUID(), name: "UK dental", icpId: "icp-1" });
+    await request(PIB_PLUGINS.prospecting, { requestId: randomUUID(), name: "Vets", icpId: "icp-2" });
+    const id = (first!.payload.campaign as { id: string }).id;
+    await q(`UPDATE ${N}.campaigns SET approval_issue_id = 'issue-1' WHERE id = $1`, [id]);
+    const ask = async (companyId: string) => {
+      emit.mockClear();
+      const requestId = randomUUID();
+      await harness.emit(`plugin.${PIB_PLUGINS.prospecting}.${CAMPAIGNS_ROUTE_EVENTS.approvalsRequested}`, { requestId }, { companyId });
+      return emit.mock.calls.find((c) => c[0] === CAMPAIGNS_ROUTE_EVENTS.approvalsRead || c[0] === CAMPAIGNS_ROUTE_EVENTS.approvalsFailed)?.slice(0, 3) as [string, string, Record<string, unknown>];
+    };
+    const [name, companyId, payload] = await ask(A);
+    expect([name, companyId, payload.approvals]).toEqual([CAMPAIGNS_ROUTE_EVENTS.approvalsRead, A, [{ icpId: "icp-1", approvalId: "issue-1" }]]);
+    expect((await ask(B))[2].approvals).toEqual([]);
+    // A plugin not on the caller list is not heard.
+    emit.mockClear();
+    await harness.emit(`plugin.partnersinbiz.crm.${CAMPAIGNS_ROUTE_EVENTS.approvalsRequested}`, { requestId: randomUUID() }, { companyId: A });
+    expect(emit.mock.calls.filter((c) => c[0] === CAMPAIGNS_ROUTE_EVENTS.approvalsRead)).toEqual([]);
+    // The read throws: failed, never an empty list.
+    const db = harness.ctx.db as unknown as { query: (sql: string, p?: unknown[]) => Promise<unknown[]> };
+    const query = db.query;
+    db.query = async (sql, p) => { if (sql.includes("approval_issue_id IS NOT NULL")) throw new Error("db down"); return query(sql, p); };
+    try {
+      const [failedName, , failed] = await ask(A);
+      expect([failedName, failed.reason]).toEqual([CAMPAIGNS_ROUTE_EVENTS.approvalsFailed, "db down"]);
+    } finally {
+      db.query = query;
+    }
+  });
+
   it("create-campaign takes icpId (tool and page): a draft in Safe, email steps only; Auto still refused", async () => {
     const made = await tool<{ data?: Record<string, unknown>; error?: string }>("create-campaign", { name: "UK dental", icpId: "icp-uk" });
     const out = (made.data ?? made) as Record<string, unknown>;

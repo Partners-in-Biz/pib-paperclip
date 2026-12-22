@@ -50,6 +50,15 @@ export const CAMPAIGNS_ROUTE_EVENTS = {
   suppressionsRequested: "suppressions.check.requested",
   /** Campaigns -> caller: `{ requestId, suppressed: string[] }`. */
   suppressionsRead: "suppressions.check.read",
+  /**
+   * Caller -> Campaigns (W2-13, the finder freeze): `{ requestId }`. Every ICP campaign of the company with a tranche
+   * approval asked for and not refused (requested or approved).
+   */
+  approvalsRequested: "tranche.approvals.requested",
+  /** Campaigns -> caller: `{ requestId, approvals: Array<{ icpId, approvalId }> }`. */
+  approvalsRead: "tranche.approvals.read",
+  /** Campaigns -> caller: `{ requestId, reason }`. */
+  approvalsFailed: "tranche.approvals.failed",
 } as const;
 
 /**
