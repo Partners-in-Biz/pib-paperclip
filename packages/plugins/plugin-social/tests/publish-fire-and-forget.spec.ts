@@ -46,10 +46,14 @@ afterEach(() => {
 });
 
 describe("publishPost fire-and-forget behavior", () => {
-  it("returns immediately even when saveToDrive never resolves", { timeout: 2000 }, async () => {
+  it.each([
+    ["org", 1],
+    ["personal", 0],
+  ])("returns immediately even when saveToDrive never resolves; a %s post makes %i Drive copies", { timeout: 2000 }, async (scope, copies) => {
+    saveToDriveCalls.length = 0;
     const post = {
       id: "p1", company_id: "co", body: "Hello", overrides: {}, media: [], status: "scheduled", scheduled_at: new Date(Date.now() - 60_000),
-      scope: "org", owner_user_id: "user-1", client_ref: null, client_name: "Acme", first_comment: null, source: "manual", source_ref: null,
+      scope, owner_user_id: "user-1", client_ref: null, client_name: "Acme", first_comment: null, source: "manual", source_ref: null,
       failure_issue_id: null as string | null, published_at: null, error: null, created_by_agent_id: null, created_at: new Date(), updated_at: new Date(),
     };
 
@@ -60,7 +64,7 @@ describe("publishPost fire-and-forget behavior", () => {
     };
 
     const account = {
-      id: "a1", company_id: "co", platform: "facebook", scope: "org", owner_user_id: null, status: "connected", secret_ref: null, display_name: "Acme Page",
+      id: "a1", company_id: "co", platform: "facebook", scope, owner_user_id: scope === "personal" ? "user-1" : null, status: "connected", secret_ref: null, display_name: "Acme Page",
       external_id: "page-1", handle: null, avatar_url: null, token_enc: sealJson({ accessToken: "page-token" }, keyring), refresh_token_enc: null,
       token_expires_at: null, scopes: [], client_kind: null, client_ref: null, client_name: null, last_error: null, meta: { pageId: "page-1" }, key_version: 1,
       created_by_user_id: "user-1", reconnect_issue_id: null, last_refreshed_at: null, created_at: new Date(), updated_at: new Date(),
@@ -128,7 +132,7 @@ describe("publishPost fire-and-forget behavior", () => {
     expect(result).toMatchObject({ attempted: 1, published: 1 });
     expect(dest.status).toBe("published");
     expect(dest.external_id).toBe("page-1_55");
-    // Verify saveToDrive was called (fire-and-forget in the background)
-    expect(saveToDriveCalls.length).toBeGreaterThan(0);
+    // A company post is copied in the background; a personal post never goes to the company Drive.
+    expect(saveToDriveCalls).toHaveLength(copies as number);
   });
 });

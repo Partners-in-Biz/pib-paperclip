@@ -1,5 +1,14 @@
 # Social changelog
 
+## 0.29.0
+
+- `store-rendered-asset` accepts the `postId` of a personal draft (PAR-22324). The image and its alt text go in the queue owner's personal media and on the draft; there is no Drive copy (`drive: null`) and no `media.added` event. Same access rule as `update-post`: only the agent that created the draft, only in status `draft`. An agent's edit no longer lands when the owner approves the post meanwhile.
+- Personal media fits only a personal post of the same owner. Before, its asset id also worked on a company post or in another person's queue; now it answers "Unknown media asset".
+- Only the owner can complete the approval of a personal post, whatever the company's approval policy says. Before, a Reviewer agent's pass on a personal draft it had made itself could approve it when the policy asked for no team member.
+- `request-review` on a personal draft opens no review issue, and `record-review-verdict` refuses a personal post: My Social has no review stage. Before, a set Reviewer got an issue for a post it could not open.
+- A published personal post is no longer copied to the company Drive.
+- `list-issue-attachments` and `import-media-from-attachment` still answer "not found" on a private issue: the host's attachment calls have no run-bound private read. The tool texts name the way around it. No migration, no new capability. Rollback: deploy 0.28.1.
+
 ## 0.28.0
 
 - Gemini Decisions spend rollup (PAR-21483 T3b, PAR-21597), kit 0.53.0: new nightly job `decisions-spend-rollup` (`15 1 * * *`) writes this plugin's Decisions spend per company and UTC day to the finance ledger as one `inference_charge` (key `decisions:<plugin>:<company>:<day>:<seq>`, `estimated`, an upper bound). New capability `finance.events.create` (stop-first release). New company setting `decisionsRollupEnabled` (default on) stops it at once. The first run per company backfills from the 1st of the previous month. No migration. Rollback: deploy 0.27.9.

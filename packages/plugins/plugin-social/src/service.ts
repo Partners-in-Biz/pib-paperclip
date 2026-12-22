@@ -502,7 +502,7 @@ export async function createPostRecord(ctx: PluginContext, viewer: Viewer, input
       onPurpose: params.namesClientOnPurpose,
     });
   }
-  const media = (await mediaFromAssetIds(ctx, viewer.companyId, params.mediaAssetIds, target.scope)) ?? [];
+  const media = (await mediaFromAssetIds(ctx, viewer.companyId, params.mediaAssetIds, target.scope, scope === "personal" ? viewer.userId : null)) ?? [];
   // Merge tags into overrides if provided
   const baseOverrides = (params.overrides as Record<string, unknown>) ?? {};
   const overridesWithTags = params.tags && Array.isArray(params.tags) ? { ...baseOverrides, tags: params.tags } : baseOverrides;
@@ -578,7 +578,7 @@ export async function updatePostRecord(ctx: PluginContext, viewer: Viewer, input
       onPurpose: params.namesClientOnPurpose,
     });
   }
-  const media = await mediaFromAssetIds(ctx, viewer.companyId, params.mediaAssetIds, target.scope);
+  const media = await mediaFromAssetIds(ctx, viewer.companyId, params.mediaAssetIds, target.scope, post.scope === "personal" ? post.owner_user_id : null);
   const accountIds = stringList(params, "accountIds");
   const accounts = accountIds ? await loadAccounts(ctx, viewer, accountIds) : [];
   const nextScope = { ...post, ...scopeColumns(target) };
@@ -600,7 +600,10 @@ export async function updatePostRecord(ctx: PluginContext, viewer: Viewer, input
   const growth = growthEnv(ctx);
   const tagInput = moving && params.experimentId === undefined && post.experiment_id ? { experimentId: null } : { experimentId: params.experimentId, arm: params.arm };
   const tag = await planExperimentTag(growth, viewer.companyId, nextScope, tagInput);
-  await updatePostContent(ctx, viewer.companyId, post.id, {
+  // The owner can approve while an agent is still writing: the agent's change then must not land on the approved post.
+  const draftOnly = viewer.isAgent && post.scope === "personal";
+  const changed = await updatePostContent(ctx, viewer.companyId, post.id, {
+    onlyStatus: draftOnly ? "draft" : undefined,
     body,
     media,
     overrides: overridesForEdit(post.overrides, params.overrides, params.tags),
@@ -609,6 +612,7 @@ export async function updatePostRecord(ctx: PluginContext, viewer: Viewer, input
     scheduledAt: proposedTime(params),
     ...changedTarget(params),
   });
+  if (draftOnly && !changed) throw new SocialError("The post changed while you were editing it. Reload and try again.");
   // Any edit voids the client's open links: they were made for the old version.
   await supersedePendingLinks(ctx, viewer.companyId, post.id);
   if (moving) {
