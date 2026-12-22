@@ -26,7 +26,7 @@ import { socialPath } from "./oauth/flow.js";
 import { cadenceGaps, cadenceSection, getCadence } from "./cadence.js";
 import { PLATFORM_LABELS, type SocialPlatform } from "./platforms.js";
 import { whenText } from "./schedule.js";
-import { inlineText, NOT_SCHEDULED, type EscalationTier } from "./readiness.js";
+import { inlineText, isNotScheduled, NOT_SCHEDULED, type EscalationTier } from "./readiness.js";
 import type { ReadinessAction } from "./readiness-escalation.js";
 
 const DAY_MS = 86_400_000;
@@ -69,6 +69,9 @@ export function openingOf(body: string): string | null {
   return text.length >= 15 ? text : null;
 }
 
+/** Waits on a person or agent: a proposed time only, or a stored `scheduled` with no destination (PAR-22500). */
+const notScheduled = (row: CalendarRow): boolean => isNotScheduled({ status: row.status, destinations: row.accounts });
+
 /** What the check reports for one scope's rows. Pure. */
 export function calendarFindings(rows: CalendarRow[], now: number): CalendarFindings {
   const missed: CalendarRow[] = [];
@@ -76,7 +79,7 @@ export function calendarFindings(rows: CalendarRow[], now: number): CalendarFind
   for (const row of rows) {
     const at = Date.parse(row.at);
     if (!Number.isFinite(at)) continue;
-    if (NOT_SCHEDULED.has(row.status) && at < now && at >= now - MISSED_WINDOW_MS) missed.push(row);
+    if (notScheduled(row) && at < now && at >= now - MISSED_WINDOW_MS) missed.push(row);
     const opening = openingOf(row.body);
     if (opening) byOpening.set(`${row.scopeKey}|${opening}`, [...(byOpening.get(`${row.scopeKey}|${opening}`) ?? []), row]);
   }
@@ -84,8 +87,8 @@ export function calendarFindings(rows: CalendarRow[], now: number): CalendarFind
   for (const [key, group] of byOpening) {
     if (group.length < 2) continue;
     // Something is still to do: a copy not out yet. A group that only went out is history.
-    if (!group.some((row) => NOT_SCHEDULED.has(row.status) || GOING_OUT.has(row.status))) continue;
-    const scheduled = group.filter((row) => GOING_OUT.has(row.status));
+    if (!group.some((row) => notScheduled(row) || GOING_OUT.has(row.status))) continue;
+    const scheduled = group.filter((row) => GOING_OUT.has(row.status) && !notScheduled(row));
     const doublePublish = scheduled.some((a, i) => scheduled.slice(i + 1).some((b) => a.accounts.some((acc) => b.accounts.includes(acc))));
     const sorted = [...group].sort((a, b) => a.at.localeCompare(b.at));
     duplicates.push({ opening: key.slice(key.indexOf("|") + 1), rows: sorted, doublePublish });
@@ -100,12 +103,14 @@ export function findingsEmpty(f: CalendarFindings): boolean {
   return f.missed.length === 0 && f.duplicates.length === 0;
 }
 
-function statusText(status: string): string {
+function statusText(row: CalendarRow): string {
+  const { status } = row;
+  if (status === "scheduled" && notScheduled(row)) return "not scheduled, no destination";
   return status === "review" ? "in review" : status.replace("_", " ");
 }
 
 function line(row: CalendarRow, timeZone: string): string {
-  return `- ${whenText(row.at, timeZone)} · ${statusText(row.status)} · \`${row.id.slice(0, 8)}\` · ${clip(row.body.replace(/\s+/g, " ").trim(), 70)}`;
+  return `- ${whenText(row.at, timeZone)} · ${statusText(row)} · \`${row.id.slice(0, 8)}\` · ${clip(row.body.replace(/\s+/g, " ").trim(), 70)}`;
 }
 
 function capped(lines: string[]): string[] {

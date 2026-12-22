@@ -19,7 +19,7 @@ import { signoffState } from "./approval-flow.js";
 import { localDayHour } from "./calendar-check.js";
 import { clientPrefix, formatClientParam, scopeOfRow } from "./clients.js";
 import { loadSocialConfig } from "./config.js";
-import { destinationsForPost, getAccountsByIds, getPost, iso, isManual, table, type PostRow } from "./db.js";
+import { destinationsForPost, getAccountsByIds, getPost, hasDestinationSql, iso, isManual, table, type PostRow } from "./db.js";
 import { agentStatusActive, createIssueSafely, ORIGIN_KIND, projectIdForRow, scopeLine, socialAgent } from "./issues.js";
 import { socialPath } from "./oauth/flow.js";
 import { isSocialPlatform, PLATFORM_LABELS, PLATFORM_LIMITS } from "./platforms.js";
@@ -48,7 +48,11 @@ export interface ReadinessPost extends ScopeRow {
   body: string;
   archived: boolean;
   createdByAgentId: string | null;
+  /** True when no account is attached: a stored `scheduled` then publishes nothing and still counts as waiting (PAR-22500). */
+  noDestination?: boolean;
 }
+
+const waits = (post: ReadinessPost): boolean => NOT_SCHEDULED.has(post.status) || (post.status === "scheduled" && post.noDestination === true);
 
 export interface Seat {
   assigneeAgentId?: string;
@@ -59,7 +63,7 @@ export interface Seat {
 /** Everything the run reads outside the issue, state and event clients; tests pass their own. */
 export interface ReadinessDeps {
   settings(ctx: PluginContext, companyId: string): Promise<{ enabled: boolean; timeZone: string }>;
-  /** Org posts in draft, review or approved, not archived, time in (now, now + 72 h]. */
+  /** Org posts in draft, review or approved (or stored `scheduled` with no destination), not archived, time in (now, now + 72 h]. */
   forwardPosts(ctx: PluginContext, companyId: string, now: Date): Promise<ReadinessPost[]>;
   post(ctx: PluginContext, companyId: string, postId: string): Promise<ReadinessPost | null>;
   facts(ctx: PluginContext, companyId: string, postId: string): Promise<ReadinessFacts>;
@@ -124,9 +128,9 @@ export const pibOrigin = (scopeKey: string, day: string) => `${READINESS_PIB_ORI
 export function reconcileDecision(post: ReadinessPost | null, epochMs: number, nowMs: number): { kind: "close"; why: string } | { kind: "missed" } | { kind: "keep" } {
   if (!post) return { kind: "close", why: "The post was deleted." };
   if (post.archived) return { kind: "close", why: "The post was archived." };
-  if (post.status === "scheduled" || post.status === "publishing") return { kind: "close", why: "The post is scheduled." };
+  if ((post.status === "scheduled" && !waits(post)) || post.status === "publishing") return { kind: "close", why: "The post is scheduled." };
   if (post.status === "published" || post.status === "partially_published") return { kind: "close", why: "The post was published." };
-  if (!NOT_SCHEDULED.has(post.status)) return { kind: "close", why: `The post is ${post.status.replace("_", " ")}; its own issue follows it.` };
+  if (!waits(post)) return { kind: "close", why: `The post is ${post.status.replace("_", " ")}; its own issue follows it.` };
   const at = post.at ? Date.parse(post.at) : Number.NaN;
   if (!Number.isFinite(at)) return { kind: "close", why: "The post has no proposed time any more." };
   if (at !== epochMs) {
@@ -260,7 +264,7 @@ function action(it: Item, tiers: EscalationTier[]): ReadinessAction {
 async function forwardItems(ctx: PluginContext, companyId: string, now: Date, deps: ReadinessDeps): Promise<Item[]> {
   const items: Item[] = [];
   for (const post of await deps.forwardPosts(ctx, companyId, now)) {
-    if (!post.at || post.archived || !NOT_SCHEDULED.has(post.status)) continue;
+    if (!post.at || post.archived || !waits(post)) continue;
     const hoursLeft = (Date.parse(post.at) - now.getTime()) / H;
     const reached = tiersReached(hoursLeft);
     if (!reached.length) continue;
@@ -530,6 +534,7 @@ interface QueryRow extends ScopeRow {
   body: string;
   archived_at: unknown;
   created_by_agent_id: string | null;
+  no_destination: boolean;
 }
 
 const fromRow = (row: QueryRow | PostRow): ReadinessPost => ({
@@ -539,6 +544,7 @@ const fromRow = (row: QueryRow | PostRow): ReadinessPost => ({
   body: row.body ?? "",
   archived: Boolean(row.archived_at),
   createdByAgentId: row.created_by_agent_id ?? null,
+  noDestination: "no_destination" in row && row.no_destination === true,
   client_kind: row.client_kind,
   client_ref: row.client_ref,
   client_name: row.client_name,
@@ -551,9 +557,10 @@ export const defaultReadinessDeps: ReadinessDeps = {
   },
   async forwardPosts(ctx, companyId, now) {
     const rows = await ctx.db.query<QueryRow>(
-      `SELECT id, status, scheduled_at, body, archived_at, created_by_agent_id, client_kind, client_ref, client_name
+      `SELECT id, status, scheduled_at, body, archived_at, created_by_agent_id, client_kind, client_ref, client_name,
+              NOT ${hasDestinationSql(ctx, table(ctx, "posts"))} AS no_destination
          FROM ${table(ctx, "posts")}
-        WHERE company_id = $1 AND scope = 'org' AND archived_at IS NULL AND status IN ('draft', 'review', 'approved')
+        WHERE company_id = $1 AND scope = 'org' AND archived_at IS NULL AND (status IN ('draft', 'review', 'approved') OR (status = 'scheduled' AND NOT ${hasDestinationSql(ctx, table(ctx, "posts"))}))
           AND scheduled_at > $2::timestamptz AND scheduled_at <= $2::timestamptz + interval '72 hours'
         ORDER BY scheduled_at`,
       [companyId, now.toISOString()],
@@ -570,7 +577,8 @@ export const defaultReadinessDeps: ReadinessDeps = {
   },
   async post(ctx, companyId, postId) {
     const row = await getPost(ctx, companyId, postId);
-    return row ? fromRow(row) : null;
+    if (!row) return null;
+    return { ...fromRow(row), noDestination: (await destinationsForPost(ctx, row.id)).length === 0 };
   },
   async facts(ctx, companyId, postId) {
     const post = await getPost(ctx, companyId, postId);

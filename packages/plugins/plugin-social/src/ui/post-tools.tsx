@@ -5,6 +5,7 @@ import { useEffect, useState } from "react";
 import { Button, TextArea, tokens, tone } from "@partnersinbiz/pib-plugin-ui";
 import { Avatar, Card, fmtDate, ignore, Muted, platformLabel, Row, SmallButton } from "./parts.js";
 import { atHandle } from "./preview-model.js";
+import { lacksDestination } from "../readiness.js";
 import type { Account, Post, RunAction, Snapshot } from "./types.js";
 
 /** A choice kept in this browser (the Posts view, the post's preview switch). Falls back to memory when storage is blocked. */
@@ -156,7 +157,7 @@ export function AskForChanges({ post, snapshot, run }: { post: Post; snapshot: S
         <>
           <Muted>
             Say what to change and {agent} fixes the post and sends it for review again.
-            {moves ? ` This post is ${post.status}: sending moves it back to draft, so it does not publish until it is approved again.` : post.status === "review" ? " The post goes back to draft." : ""}
+            {moves && lacksDestination(post) ? " This post has no destination, so it does not publish: sending moves it back to draft." : moves ? ` This post is ${post.status}: sending moves it back to draft, so it does not publish until it is approved again.` : post.status === "review" ? " The post goes back to draft." : ""}
           </Muted>
           <TextArea value={note} onChange={(e) => setNote(e.target.value)} rows={3} maxLength={2000} placeholder="For example: lead with the price, drop the last hashtag, use the team photo instead" aria-label="What to change" />
           <label style={{ display: "flex", gap: 8, alignItems: "center", fontSize: 12, color: tokens.fg, cursor: "pointer" }}>

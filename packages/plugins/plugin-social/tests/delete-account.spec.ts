@@ -15,15 +15,17 @@ const ctxWith = (account: Record<string, unknown> | null, published = 0) =>
   });
 
 describe("social.delete-account", () => {
-  it("deletes a disconnected account: inbox items, metrics and feed links first, the account row last (only if still disabled)", async () => {
+  it("deletes a disconnected account: inbox items, metrics and feed links first, then its posts are released, the account row last (only if still disabled)", async () => {
     const ctx = ctxWith(row());
     expect(await deleteAccountRecord(ctx, person, "a1")).toEqual({ accountId: "a1", deleted: true });
     const sqls = ctx.fakeDb.executes.map((e) => e.sql);
-    expect(sqls).toHaveLength(4);
+    expect(sqls).toHaveLength(6);
     expect(sqls[0]).toMatch(/DELETE FROM .*\.inbox_items/);
     expect(sqls[1]).toMatch(/DELETE FROM .*\.post_metrics/);
     expect(sqls[2]).toMatch(/UPDATE .*\.rss_feeds[\s\S]*array_remove/);
-    expect(sqls[3]).toMatch(/DELETE FROM .*\.accounts a WHERE a\.company_id = \$1 AND a\.id = \$2 AND a\.status = 'disabled' AND NOT EXISTS \(SELECT 1 FROM .*\.destinations d WHERE d\.account_id = a\.id AND d\.status = 'published'\)/);
+    expect(sqls[3]).toMatch(/UPDATE .*\.client_approvals SET status = 'superseded'/);
+    expect(sqls[4]).toMatch(/UPDATE .*\.posts SET status = 'draft'/);
+    expect(sqls[5]).toMatch(/DELETE FROM .*\.accounts a WHERE a\.company_id = \$1 AND a\.id = \$2 AND a\.status = 'disabled' AND NOT EXISTS \(SELECT 1 FROM .*\.destinations d WHERE d\.account_id = a\.id AND d\.status = 'published'\)/);
     for (const e of ctx.fakeDb.executes) expect(e.params).toEqual(["co", "a1"]);
   });
 

@@ -35,6 +35,12 @@ describe("calendarFindings", () => {
     expect(f.duplicates[1]).toMatchObject({ doublePublish: false });
   });
 
+  it("a stored scheduled post with no destination is missed once its time passes, and never reads as scheduled (PAR-22500)", () => {
+    const f = calendarFindings([row("n", "scheduled", -2, "Three clubs, three subdomains, four weeks.", [])], NOW);
+    expect(f.missed.map((r) => r.id[0])).toEqual(["n"]);
+    expect(calendarCheckDescription(f, "Africa/Johannesburg", "/social")).toContain("· not scheduled, no destination ·");
+  });
+
   it("ignores short openings", () => {
     expect(openingOf("Hi!")).toBeNull();
     expect(openingOf("  One codebase.   iOS and Android. ")).toBe("one codebase ios and android");

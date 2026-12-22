@@ -38,8 +38,15 @@ describe("missingSteps", () => {
   });
 
   it("a scheduled, published or failed post has nothing missing", () => {
-    for (const status of ["scheduled", "publishing", "published", "partially_published", "failed"]) expect(steps(status, { destinationCount: 0 })).toEqual([]);
+    expect(steps("scheduled")).toEqual([]);
+    for (const status of ["publishing", "published", "partially_published", "failed"]) expect(steps(status, { destinationCount: 0 })).toEqual([]);
     expect([...NOT_SCHEDULED].sort()).toEqual(["approved", "draft", "review"]);
+  });
+});
+
+describe("missingSteps: stored scheduled with no destination (PAR-22500)", () => {
+  it("asks for a destination and nothing else", () => {
+    expect(steps("scheduled", { destinationCount: 0 })).toEqual(["destination"]);
   });
 });
 

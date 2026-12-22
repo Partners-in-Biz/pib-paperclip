@@ -254,6 +254,11 @@ export async function myApproveAction(
     throw new SocialError("Only draft posts can be approved");
   }
 
+  // A post with nowhere to go is never scheduled (PAR-22500). Checked first, so a refusal leaves the draft as it is.
+  if (mode === "schedule" && (await destinationsForPost(ctx, post.id)).length === 0) {
+    throw new SocialError("Pick at least one account before scheduling this post");
+  }
+
   // Transition to approved (handles approval flow if needed)
   await approvePostByPerson(ctx, viewer, post);
 
