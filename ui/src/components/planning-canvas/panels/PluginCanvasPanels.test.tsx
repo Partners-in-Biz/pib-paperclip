@@ -11,7 +11,7 @@ import { PluginCanvasPanels } from "./PluginCanvasPanels";
 
 const hex = (digits: string) => `#${digits}`;
 
-vi.mock("@/context/CompanyContext", () => ({ useCompany: () => ({ selectedCompany: null }) }));
+vi.mock("@/context/CompanyContext", () => ({ useCompany: () => ({ selectedCompany: { issuePrefix: "PAR" } }) }));
 
 const contribution: PluginUiContribution = {
   pluginId: "fixture", pluginKey: "fixture.canvas", displayName: "Fixture", version: "1", uiEntryFile: "index.js",
@@ -50,6 +50,15 @@ it("mounts a canvasPanel slot with the board props, without an iframe", async ()
   await render();
   expect(container.querySelector('[data-testid="panel"]')?.textContent).toBe("b1|view|p1|n1,n2|function");
   expect(container.querySelector("iframe")).toBeNull();
+});
+
+it("gives a panel slot the company prefix", async () => {
+  client.setQueryData(queryKeys.plugins.uiContributionsFor("c1"), [contribution]);
+  registerPluginReactComponent("fixture.canvas", "Panel", (p: Record<string, unknown>) => (
+    <span data-testid="panel">{(p.context as { companyPrefix: string }).companyPrefix}</span>
+  ));
+  await render();
+  expect(container.querySelector('[data-testid="panel"]')?.textContent).toBe("PAR");
 });
 
 it("renders nothing without a canvasPanel slot", async () => {

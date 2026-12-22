@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { Library, PanelRightClose, PanelRightOpen, X } from "lucide-react";
 import { PluginSlotMount, usePluginSlots } from "@/plugins/slots";
+import { useCompany } from "@/context/CompanyContext";
 import type { PluginCanvasTheme } from "@paperclipai/plugin-sdk/ui";
 import { planningCanvasThemeApi } from "@/api/planning-canvas-theme";
 import { useBoardTheme } from "@/components/planning-canvas/panels/theme/useBoardTheme";
@@ -54,6 +55,8 @@ export function PluginCanvasPanels({ c }: { c: CanvasController }) {
   const { slots } = usePluginSlots({ slotTypes: ["canvasPanel"], companyId: c.selectedCompanyId });
   const board = useCanvasPluginProps(c);
   const { apply } = useBoardTheme(c.selectedCompanyId, board.boardId);
+  // Plugin links (`useHostNavigation`) need the prefix: without it they open "Organization not found".
+  const companyPrefix = useCompany().selectedCompany?.issuePrefix ?? null;
   const [sheetOpen, setSheetOpen] = useState(false);
   const [collapsed, setCollapsed] = useState<boolean>(readCollapsed);
 
@@ -128,7 +131,7 @@ export function PluginCanvasPanels({ c }: { c: CanvasController }) {
           <PluginSlotMount
             key={`${slot.pluginKey}:${slot.id}`}
             slot={slot}
-            context={{ companyId: c.selectedCompanyId, projectId: board.boardProjectId, entityId: board.boardId }}
+            context={{ companyId: c.selectedCompanyId, companyPrefix, projectId: board.boardProjectId, entityId: board.boardId }}
             componentProps={{
               ...board,
               // Edit level AND a plugin that declares `canvas.theme.write`; undefined otherwise (Q-11).

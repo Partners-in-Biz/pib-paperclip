@@ -1061,7 +1061,7 @@ describe("persistent agent directories", () => {
     await db.insert(environments).values({ id: environmentId, name: environmentId, driver: "sandbox" });
     await db.insert(environmentLeases).values({ ...lease, status: "released", releasedAt: new Date(), cleanupStatus: "success",
       metadata: stopped !== "missing" ? { remoteExecutionTermination: remoteTerminationReceipt(lease, { providerLeaseId: lease.providerLeaseId, state: stopped }) } : {} });
-    await db.update(heartbeatRuns).set({ status: "succeeded", runtimeMode: "native" }).where(eq(heartbeatRuns.id, copy.runId));
+    await db.update(heartbeatRuns).set({ status: "succeeded", runtimeMode: "native", finishedAt: new Date(Date.now() - 30 * 24 * 60 * 60_000) }).where(eq(heartbeatRuns.id, copy.runId));
     await db.update(agentInstructionWorkingCopies).set({ state: "unchanged_turn", location: `remote:${environmentId}`,
       executionRoot: path.posix.join(remoteCwd, ".paperclip-runtime", "agent-files", agentId, copy.runId),
       receipt: { ...copy.receipt, cleanup: { leaseId, remoteCwd } } }).where(eq(agentInstructionWorkingCopies.runId, copy.runId));
@@ -1081,6 +1081,8 @@ describe("persistent agent directories", () => {
       if (stopped === "stopped") {
         expect(recovered.errorCode).toBe("INSTRUCTION_STOPPED_REMOTE_COLLECTION_PENDING");
         expect(recovered.receipt?.baseline).toBeDefined();
+        // The run ended a month ago: look again tomorrow, not in 30 seconds.
+        expect(recovered.nextAttemptAt!.getTime() - Date.now()).toBeGreaterThan(23 * 60 * 60_000);
         await copies.release(companyId, copy.runId);
         await copies.recoverCaptured();
       }

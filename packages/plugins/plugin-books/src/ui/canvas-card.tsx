@@ -2,7 +2,7 @@
  * The Books cards of a planning-canvas embed node: `{ plugin, type: "card-book" | "card-series" | "card-niche" | "card-pen-name", assetId: <record id> }`.
  * The shared EntityCanvasCard draws each one (text only); the cards of one board share one batcher so they go out as one `resolve` call.
  */
-import type { PluginCanvasNodeProps } from "@paperclipai/plugin-sdk/ui";
+import { useHostNavigation, type PluginCanvasNodeProps } from "@paperclipai/plugin-sdk/ui";
 import { EntityCanvasCard, createCardBatcher, type CardBatcher, type CardsResolve } from "@partnersinbiz/pib-plugin-ui";
 import { useBooksAction } from "./actions.js";
 
@@ -21,10 +21,11 @@ function batcherFor(boardId: string, resolve: CardsResolve): CardBatcher {
 }
 
 function BooksCanvasCard({ props, type, kindLabel }: { props: PluginCanvasNodeProps; type: string; kindLabel: string }) {
+  const { linkProps } = useHostNavigation();
   const resolve = useBooksAction("canvas.cards.resolve") as CardsResolve;
   const batcher = batcherFor(props.boardId ?? props.context?.companyId ?? "board", resolve);
   if (!props.assetId) return null;
-  return <EntityCanvasCard batcher={batcher} type={type} id={props.assetId} kindLabel={kindLabel} />;
+  return <EntityCanvasCard linkProps={linkProps} batcher={batcher} type={type} id={props.assetId} kindLabel={kindLabel} />;
 }
 
 export const BookCanvasCard = (props: PluginCanvasNodeProps) => <BooksCanvasCard props={props} type="card-book" kindLabel="book" />;

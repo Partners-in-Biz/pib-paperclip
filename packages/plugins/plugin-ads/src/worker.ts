@@ -33,6 +33,7 @@ import {
 } from "@partnersinbiz/pib-plugin-kit";
 import { discoverAccounts, registerAccount, removeAccount } from "./accounts.js";
 import { agentSummary, hireOptions, onAdsAgentLinked, resumeHint, resyncAgent, tryLinkAdsHire } from "./agent.js";
+import { addBriefSource, briefRecord, briefsRecord, createBrief, removeLearning, savePreference, updateBrief } from "./briefs.js";
 import { checkCreative, checkCreativeWithRubric } from "./creative.js";
 import { cockpitSnapshot, publishCockpitSnapshots } from "./cockpit.js";
 import { refreshAllConnections, tokenFor } from "./connections.js";
@@ -233,6 +234,16 @@ async function dispatchTool(rt: AdsRuntime, v: Viewer, name: string, raw: Record
       return proposalsRecord(rt, p);
     case "list-variants":
       return variantsRecord(rt, p);
+    case "create-ad-brief":
+      return createBrief(rt, actor, p);
+    case "update-ad-brief":
+      return updateBrief(rt, actor, p);
+    case "get-ad-brief":
+      return briefRecord(rt, requiredString(p, "briefId", 100));
+    case "list-ad-briefs":
+      return briefsRecord(rt, p);
+    case "save-ad-preference":
+      return savePreference(rt, actor, p);
     case "get-ad-proposal":
       return proposalDetail(rt, requiredString(p, "proposalId"));
     case "record-ad-review": {
@@ -367,6 +378,8 @@ const ACTIONS: Record<string, ActionHandler> = {
     await acknowledgeAlert(rt, { userId: requireUser(v, "acknowledges an alert") }, requiredString(p, "alertId"), optionalString(p, "note", 400) ?? "Seen.");
     return { ok: true };
   },
+  "ads.add-brief-source": (_ctx, rt, v, p) => addBriefSource(rt, { userId: requireUser(v, "adds this source") }, p),
+  "ads.remove-learning": (_ctx, rt, v, p) => removeLearning(rt, { userId: requireUser(v, "removes a learning") }, requiredString(p, "learningId", 100)),
   // Hiring: a normal task spells out the agent; the plugin links it when it appears, or a person links one by hand.
   "ads.hire-options": (ctx, _rt, v) => {
     requireUser(v, "hires the ads agent");

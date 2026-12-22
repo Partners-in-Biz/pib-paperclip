@@ -8,17 +8,18 @@
  * - `client-or-first`: the same, but a page call that names none opens his first company (by name).
  * - `load`: the page load, one of his companies at a time; company-wide parts (connections, other scopes'
  *   accounts and audit, other clients' names) are left out.
- * - `proposal` / `alert` / `account`: the record named by id must sit in one of his scopes.
+ * - `proposal` / `alert` / `account` / `brief` / `learning`: the record named by id must sit in one of his scopes.
  *
  * A guessed id and another company's record get the same answer (`NOT_AMONG_YOUR_COMPANIES`).
  */
 import { NAME_YOUR_COMPANY, NOT_AMONG_YOUR_COMPANIES, isOwnClient, parseClientParam } from "@partnersinbiz/pib-plugin-kit";
 import { clientNames, getAccount, getAlert, getProposal, listScopes } from "./db.js";
+import { getBrief, getLearning } from "./briefs-db.js";
 import { OWN_SCOPE } from "./platforms.js";
 import { scopeFromParams } from "./records.js";
 import type { AdsRuntime } from "./runtime.js";
 
-type Rule = "client" | "client-or-first" | "load" | "proposal" | "alert" | "account";
+type Rule = "client" | "client-or-first" | "load" | "proposal" | "alert" | "account" | "brief" | "learning";
 
 /** Every key a limited person may reach in Ads, by how its scope is found. */
 export const OWN_SCOPE_RULES: Readonly<Record<string, Rule>> = Object.freeze({
@@ -32,6 +33,8 @@ export const OWN_SCOPE_RULES: Readonly<Record<string, Rule>> = Object.freeze({
   "ads.execute": "proposal",
   "ads.ack-alert": "alert",
   "ads.sync": "account",
+  "ads.add-brief-source": "brief",
+  "ads.remove-learning": "learning",
   "tool:list-ad-accounts": "client",
   "tool:get-ads-summary": "client",
   "tool:list-ad-campaigns": "client",
@@ -42,6 +45,11 @@ export const OWN_SCOPE_RULES: Readonly<Record<string, Rule>> = Object.freeze({
   "tool:list-variants": "client",
   "tool:check-ad-creative": "client",
   "tool:propose-ad-change": "client",
+  "tool:create-ad-brief": "client",
+  "tool:list-ad-briefs": "client",
+  "tool:save-ad-preference": "client",
+  "tool:get-ad-brief": "brief",
+  "tool:update-ad-brief": "brief",
   "tool:get-ad-proposal": "proposal",
   "tool:revise-ad-proposal": "proposal",
   "tool:record-ad-review": "proposal",
@@ -140,6 +148,14 @@ export async function limitToOwnScopes(rt: AdsRuntime, own: ReadonlySet<string>,
     case "alert": {
       const id = str(params, "alertId");
       return id ? mine((await getAlert(rt.ctx, rt.companyId, id))?.scope_key) : { refused: NOT_AMONG_YOUR_COMPANIES };
+    }
+    case "brief": {
+      const id = str(params, "briefId");
+      return id ? mine((await getBrief(rt.ctx, rt.companyId, id))?.scope_key) : { refused: NOT_AMONG_YOUR_COMPANIES };
+    }
+    case "learning": {
+      const id = str(params, "learningId");
+      return id ? mine((await getLearning(rt.ctx, rt.companyId, id))?.scope_key) : { refused: NOT_AMONG_YOUR_COMPANIES };
     }
     case "account": {
       // Without an account a sync reads every account of the company: a limited person names his.

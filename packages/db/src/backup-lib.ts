@@ -324,16 +324,38 @@ async function waitForChildExit(child: ReturnType<typeof spawn>, label: string):
   }
 }
 
+/**
+ * Connection for a PostgreSQL command-line tool with the password moved out of
+ * the arguments, which every local user can read in the process list, into the
+ * child's environment, which only the same user can.
+ */
+export function postgresCliConnection(connectionString: string): { dbname: string; env: { PGPASSWORD?: string } } {
+  try {
+    const url = new URL(connectionString);
+    // libpq lets a `password` query parameter override the one before the host.
+    const inQuery = url.searchParams.get("password");
+    const password = inQuery ?? (url.password ? decodeURIComponent(url.password) : null);
+    if (password === null) return { dbname: connectionString, env: {} };
+    url.password = "";
+    if (inQuery !== null) url.searchParams.delete("password");
+    return { dbname: url.toString(), env: { PGPASSWORD: password } };
+  } catch {
+    // Not a URL (a libpq keyword string): pass it on unchanged.
+    return { dbname: connectionString, env: {} };
+  }
+}
+
 async function runPgDumpBackup(opts: {
   connectionString: string;
   backupFile: string;
   connectTimeout: number;
 }): Promise<void> {
   const pgDumpBin = process.env.PAPERCLIP_PG_DUMP_PATH || "pg_dump";
+  const connection = postgresCliConnection(opts.connectionString);
   const child = spawn(
     pgDumpBin,
     [
-      `--dbname=${opts.connectionString}`,
+      `--dbname=${connection.dbname}`,
       "--format=plain",
       "--clean",
       "--if-exists",
@@ -344,6 +366,7 @@ async function runPgDumpBackup(opts: {
       stdio: ["ignore", "pipe", "pipe"],
       env: {
         ...process.env,
+        ...connection.env,
         PGCONNECT_TIMEOUT: String(opts.connectTimeout),
       },
     },
@@ -361,10 +384,11 @@ async function runPgDumpBackup(opts: {
 
 async function restoreWithPsql(opts: RunDatabaseRestoreOptions, connectTimeout: number): Promise<void> {
   const psqlBin = process.env.PAPERCLIP_PSQL_PATH || "psql";
+  const connection = postgresCliConnection(opts.connectionString);
   const child = spawn(
     psqlBin,
     [
-      `--dbname=${opts.connectionString}`,
+      `--dbname=${connection.dbname}`,
       "--set=ON_ERROR_STOP=1",
       "--quiet",
       "--no-psqlrc",
@@ -373,6 +397,7 @@ async function restoreWithPsql(opts: RunDatabaseRestoreOptions, connectTimeout: 
       stdio: ["pipe", "ignore", "pipe"],
       env: {
         ...process.env,
+        ...connection.env,
         PGCONNECT_TIMEOUT: String(connectTimeout),
       },
     },

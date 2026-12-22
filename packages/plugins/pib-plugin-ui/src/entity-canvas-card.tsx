@@ -3,7 +3,7 @@
  * and "Open". Every value is drawn as text (React escapes it; nothing is set as HTML). A closed record draws
  * "No access" whatever the reason; a failed load draws "Couldn't load" with a retry.
  */
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type AnchorHTMLAttributes } from "react";
 import { Lock } from "lucide-react";
 import { breakAnywhere, font, oneColumn, usePibBaseStyles } from "./base.js";
 import { Pill } from "./display.js";
@@ -55,7 +55,11 @@ const shell = {
   fontFamily: font,
 } as const;
 
-export function EntityCanvasCard({ batcher, type, id, kindLabel }: { batcher: CardBatcher; type: string; id: string; kindLabel?: string }) {
+/**
+ * `linkProps` is the host's `useHostNavigation().linkProps`. It is required: a card's `href` has no company
+ * prefix, so a plain `<a href>` opens "Organization not found" (PAR-22304).
+ */
+export function EntityCanvasCard({ batcher, type, id, kindLabel, linkProps }: { batcher: CardBatcher; type: string; id: string; kindLabel?: string; linkProps: (to: string) => AnchorHTMLAttributes<HTMLAnchorElement> }) {
   usePibBaseStyles();
   const { state, retry } = useEntityCard(batcher, type, id);
   const kind = kindLabel ?? type.replace(/^card-/, "");
@@ -101,7 +105,7 @@ export function EntityCanvasCard({ batcher, type, id, kindLabel }: { batcher: Ca
           ))}
         </dl>
       ) : null}
-      {isCardHref(card.href) ? <a href={card.href} style={{ justifySelf: "start", fontSize: 12.5, fontWeight: 600, color: tokens.primary }}>{ENTITY_CARD_TEXT.open}</a> : null}
+      {isCardHref(card.href) ? <a {...linkProps(card.href)} style={{ justifySelf: "start", fontSize: 12.5, fontWeight: 600, color: tokens.primary }}>{ENTITY_CARD_TEXT.open}</a> : null}
     </article>
   );
 }

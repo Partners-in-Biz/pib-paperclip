@@ -389,11 +389,13 @@ export function registerCockpit(ctx: PluginContext, env: Env = createEnv(ctx)): 
         ownerFilter: { activeAgentIds: [], hiddenIssueIds: [], setupRouted: false },
       };
     }
-    // The page never waits long for the skill sync (kit `soon`).
-    await env.skills.soon(companyId);
+    // The reads below do not depend on each other, so they run together with the skill sync (kit `soon`, 2 s at most).
     // The unassigned count leaves out the hidden issues; a failed read leaves none hidden.
-    const hidden = await ownerFilter(env, companyId).catch(() => ({ hiddenIssueIds: [] as string[], setupRouted: false, rights: undefined, degraded: ["ownerFilter"] }));
-    const [roles, saved, snapshots, setup, own, health, installed, asks, unassigned, warnings] = await Promise.all([
+    const hiddenRead = ownerFilter(env, companyId).catch(() => ({ hiddenIssueIds: [] as string[], setupRouted: false, rights: undefined, degraded: ["ownerFilter"] }));
+    const [hidden, agents, , roles, saved, snapshots, setup, own, health, installed, asks, unassigned, warnings] = await Promise.all([
+      hiddenRead,
+      listAgents(env, companyId),
+      env.skills.soon(companyId),
       getRoles(ctx, companyId),
       configSaved(ctx, companyId),
       listSnapshots(ctx, companyId, "cockpit"),
@@ -402,7 +404,7 @@ export function registerCockpit(ctx: PluginContext, env: Env = createEnv(ctx)): 
       getHealthIssue(ctx, companyId),
       readInstalled(ctx),
       openAskViews(env, companyId).catch(() => []),
-      listUnassigned(ctx, companyId, hidden.hiddenIssueIds),
+      hiddenRead.then((read) => listUnassigned(ctx, companyId, read.hiddenIssueIds)),
       warningSince(env, companyId),
     ]);
     const team = params.team === false ? null : await roleViews(env, companyId);
@@ -420,7 +422,7 @@ export function registerCockpit(ctx: PluginContext, env: Env = createEnv(ctx)): 
       unassigned,
       warningSince: warnings,
       // The same agent read as the brief (brief.ts loadCompanyData); hiddenIssueIds from owner-filter.ts.
-      ownerFilter: { activeAgentIds: activeAgentIdsOf(await listAgents(env, companyId)), hiddenIssueIds: hidden.hiddenIssueIds, setupRouted: hidden.setupRouted, rights: hidden.rights },
+      ownerFilter: { activeAgentIds: activeAgentIdsOf(agents), hiddenIssueIds: hidden.hiddenIssueIds, setupRouted: hidden.setupRouted, rights: hidden.rights },
     };
   });
 
