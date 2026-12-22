@@ -1,5 +1,11 @@
 # Cockpit changelog
 
+## 0.49.1
+
+- The Overview shows the last saved numbers as soon as `cockpit.load` answers, with a line that says so, and replaces each plugin's numbers as its live answer arrives. It was blank until the slowest plugin answered (8 to 13 seconds on 2026-12-22).
+- The page and the sidebar share each live snapshot: a full reload asked every plugin twice.
+- `cockpit.load` runs its independent reads together.
+
 ## 0.49.0
 
 - Gemini Decisions spend rollup (PAR-21483 T3b, PAR-21597), kit 0.53.0: new nightly job `decisions-spend-rollup` (`15 1 * * *`) writes this plugin's Decisions spend per company and UTC day to the finance ledger as one `inference_charge` (key `decisions:<plugin>:<company>:<day>:<seq>`, `estimated`, an upper bound). New capability `finance.events.create` (stop-first release). New company setting `decisionsRollupEnabled` (default on) stops it at once. The first run per company backfills from the 1st of the previous month. No migration. Rollback: deploy 0.48.0.

@@ -119,6 +119,13 @@ export function emptyViewText(state: { loading: boolean; error: string | null })
   return state.loading ? "Loading the Cockpit…" : "Nothing to show yet.";
 }
 
+/** The line above the overview while live answers are still coming in. */
+export function updatingText({ answered, total }: { answered: number; total: number }): string {
+  return total > 0 && answered < total
+    ? `Showing the last saved numbers while the live ones load (${answered} of ${total} in).`
+    : "Finishing the page…";
+}
+
 export const CockpitPage = withHelp(CockpitPageMain);
 
 /** The page asks `access.me` first; closed shows the "no access" page (the guard still refuses every call). */
@@ -297,7 +304,7 @@ function CockpitPageBody({ context }: PluginPageProps) {
       ) : view && effectiveTab === "flows" ? (
         <FlowsPanel view={view.flows} linkFor={linkFor} focus={location.hash} />
       ) : view ? (
-        <Overview view={view} load={data.raw!.load} runs={data.raw!.runs} scopedIssues={data.raw!.scopedIssues} linkFor={linkFor} windowHours={windowHours} onWindow={setWindowHours} onDismiss={(key) => void dismissCard({ id: key }).then(() => data.reload(), () => undefined)} />
+        <Overview view={view} updating={data.raw!.updating} load={data.raw!.load} runs={data.raw!.runs} scopedIssues={data.raw!.scopedIssues} linkFor={linkFor} windowHours={windowHours} onWindow={setWindowHours} onDismiss={(key) => void dismissCard({ id: key }).then(() => data.reload(), () => undefined)} />
       ) : emptyViewText(data) ? <Muted>{emptyViewText(data)}</Muted> : null}
     </Shell>
   );
@@ -305,10 +312,12 @@ function CockpitPageBody({ context }: PluginPageProps) {
 
 const NUMBER_GROUPS = ["money", "pipeline", "marketing", "delivery"] as const;
 
-export function Overview({ view, load, runs, scopedIssues, linkFor, windowHours, onWindow, onDismiss, now = new Date() }: {
+export function Overview({ view, updating, load, runs, scopedIssues, linkFor, windowHours, onWindow, onDismiss, now = new Date() }: {
   /** Dismiss an info card (a Tier A client send) by its waiting key. */
   onDismiss?: (key: string) => void;
   view: CockpitView;
+  /** Set while live answers are still coming in: the numbers shown may be the last saved ones. */
+  updating?: { answered: number; total: number };
   load: LoadResult;
   /** Host heartbeat runs, for the runs-per-day chart and the Today card's run line. */
   runs?: RunLite[];
@@ -337,6 +346,8 @@ export function Overview({ view, load, runs, scopedIssues, linkFor, windowHours,
       ))}
     </div>
   );
+  // Agents, activity and runs arrive together; until then an empty list means "not in yet", not "none".
+  const hostPending = Boolean(updating) && view.agents.length === 0 && !runs?.length;
   const agentAlerts = view.agents.filter((a) => a.alert).length;
   const activeAgents = view.agents.length ? view.agents.filter((a) => ["active", "running", "idle"].includes(a.status)).length : null;
   const failing = view.healthGroups.reduce((sum, g) => sum + g.checks.filter((c) => c.status !== "ok").length, 0);
@@ -386,6 +397,7 @@ export function Overview({ view, load, runs, scopedIssues, linkFor, windowHours,
   }
   return (
     <div style={{ display: "grid", gap: 16, minWidth: 0 }}>
+      {updating ? <div role="status"><Muted>{updatingText(updating)}</Muted></div> : null}
       <TodayHero health={view.health} today={view.today} waiting={view.waiting} problems={view.problems} warnings={warnings} agentAlerts={agentAlerts} activeAgents={activeAgents} runAlert={runLine} linkFor={linkFor}>
         {!load.roles?.operatorAgentId ? (
           <div style={{ display: "flex", gap: 10, alignItems: "center", flexWrap: "wrap", padding: "10px 12px", borderRadius: 12, background: accent.soft, border: `1px solid ${accent.border}` }}>
@@ -435,7 +447,7 @@ export function Overview({ view, load, runs, scopedIssues, linkFor, windowHours,
       </div>
 
       <Card title="What the agents did" icon={Activity} subtitle={windowHours === 24 ? "The last 24 hours" : "The last 7 days"} actions={toggle}>
-        <ActivityList groups={view.activity} linkFor={linkFor} now={now} runs={runs} />
+        {hostPending ? <Muted>Loading…</Muted> : <ActivityList groups={view.activity} linkFor={linkFor} now={now} runs={runs} />}
       </Card>
 
       <Card
@@ -445,7 +457,7 @@ export function Overview({ view, load, runs, scopedIssues, linkFor, windowHours,
         subtitle="Status, spend against budget, and quality this month."
         actions={<a {...linkFor("/costs")} style={{ display: "inline-flex", alignItems: "center", minHeight: 32, fontSize: 13, fontWeight: 600, color: tokens.primary, textDecoration: "none" }}>Costs →</a>}
       >
-        <AgentsTable rows={view.agents} linkFor={linkFor} now={now} />
+        {hostPending ? <Muted>Loading…</Muted> : <AgentsTable rows={view.agents} linkFor={linkFor} now={now} />}
       </Card>
 
       <Card

@@ -636,6 +636,36 @@ describeEmbeddedPostgres("executionWorkspaceService.getCloseReadiness", () => {
     } finally { scan.mockRestore(); }
   });
 
+  it("checks undelivered work of a long-closed task daily, without reads in between, until the task changes", async () => {
+    const seed = await seedTerminalWorkspace();
+    let clock = Date.now();
+    await db.update(issues).set({ completedAt: new Date(clock - 30 * 24 * 60 * 60_000) }).where(eq(issues.id, seed.sourceIssueId));
+    const service = executionWorkspaceService(db, {
+      workspaceReaperCooldownDays: 0, terminalWorkspaceInspectionBackoffMs: 300_000,
+      now: () => new Date(clock),
+    });
+    const scan = vi.spyOn(workspaceGitOperationScheduler, "run");
+    try {
+      expect(await service.sweepTerminalWorkspaces()).toMatchObject({ skippedUndelivered: 1 });
+      const initial = scan.mock.calls.length;
+      expect(initial).toBeGreaterThan(0);
+      clock += 23 * 60 * 60_000;
+      const select = vi.spyOn(db, "select");
+      expect(await service.sweepTerminalWorkspaces()).toMatchObject({ checked: 1, skippedBackoff: 1 });
+      // One page read; nothing per workspace.
+      expect(select).toHaveBeenCalledTimes(1);
+      select.mockRestore();
+      expect(await service.nextTerminalWorkspaceSweepAt()).toBe(clock + 60 * 60_000);
+      expect(scan).toHaveBeenCalledTimes(initial);
+      service.terminalWorkspaceWorkSettled(new Set([`issue:${seed.sourceIssueId}`]));
+      expect(await service.sweepTerminalWorkspaces()).toMatchObject({ skippedUndelivered: 1 });
+      expect(scan).toHaveBeenCalledTimes(initial * 2);
+      clock += 24 * 60 * 60_000;
+      expect(await service.sweepTerminalWorkspaces()).toMatchObject({ skippedUndelivered: 1 });
+      expect(scan).toHaveBeenCalledTimes(initial * 3);
+    } finally { scan.mockRestore(); }
+  });
+
   it("backs off every candidate when a rotation holds more than a few hundred terminal workspaces", async () => {
     const seed = await seedTerminalWorkspace();
     const [original] = await db.select().from(executionWorkspaces)

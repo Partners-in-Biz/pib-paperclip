@@ -25,6 +25,7 @@ import { resolveInstructionActor } from "./agent-instruction-authorization.js";
 import { assertInstructionPathSafe, instructionBytes, instructionPath, materializeInstructionBytes, MAX_INSTRUCTION_BYTES, readInstructionBytes, instructionGitExcludeProgram } from "./agent-instruction-files.js";
 import { hasNativeLocalProcessStop } from "./native-local-process-stop.js";
 import { remoteExecutionHasStopped } from "./remote-execution-termination.js";
+import { unsettledRetryDelayMs } from "./unsettled-retry-backoff.js";
 import type { AuthorizationActor } from "./authorization.js";
 import type { EnvironmentRuntimeService } from "./environment-runtime.js";
 import { logger } from "../middleware/logger.js";
@@ -388,7 +389,11 @@ export function agentInstructionWorkingCopyService(db: Db, options: { environmen
         AND ${copies.location} LIKE 'remote:%' AND ${copies.receipt}->>'schema' = 'paperclip.agent-files.v1'))`,
       inArray(heartbeatRuns.status, ["succeeded", "failed", "cancelled", "timed_out", "interrupted"]));
   }
-  async function collectRecovered(row: Copy, runtimeMode: string | null) {
+  async function collectRecovered(row: Copy, runtimeMode: string | null, finishedAt: Date | null) {
+    // Stop proof can arrive shortly after a run ends, and for some runs it never
+    // arrives. Retrying every such copy each 30 seconds made an instance with
+    // 29,000 of them rewrite about ten rows a second without end.
+    const unprovenRetryAt = () => new Date(Date.now() + unsettledRetryDelayMs(finishedAt, { minimumMs: 30_000, divisor: 4 }));
     if (row.state === "unavailable" && isAgentDirectoryCopy(row)) {
       await recoverDirectoryCleanup(row, () => directories.recoverUnavailable(row));
     } else if (row.state === "preparing" && isAgentDirectoryCopy(row)) {
@@ -410,16 +415,15 @@ export function agentInstructionWorkingCopyService(db: Db, options: { environmen
         await directories.release(await patch(unavailable, { processStoppedAt: unavailable.processStoppedAt ?? new Date() }));
       }
       } else {
-      if (isAgentDirectoryCopy(row)) await directories.recoverStoppedRemote(row);
+      if (isAgentDirectoryCopy(row)) await directories.recoverStoppedRemote(row, unprovenRetryAt());
       else await reportUnavailable(row.companyId, row.runId);
       }
     } else if (row.state === "prepared") {
       await patch(row, { state: "pending_collection", errorCode: "INSTRUCTION_STOP_UNCONFIRMED",
-        errorMessage: "The provider's stop has not been confirmed. Instruction collection is pending; no save is claimed.", nextAttemptAt: new Date(Date.now() + 30_000) });
+        errorMessage: "The provider's stop has not been confirmed. Instruction collection is pending; no save is claimed.", nextAttemptAt: unprovenRetryAt() });
     } else if (["warm_saved", "pending_collection", "unchanged_turn"].includes(row.state)) {
 
-
-      await patch(row, { nextAttemptAt: new Date(Date.now() + 30_000) });
+      await patch(row, { nextAttemptAt: unprovenRetryAt() });
     }
   }
   type CollectionEntry = { id: string; companyId: string; dueAt: number };
@@ -439,7 +443,7 @@ export function agentInstructionWorkingCopyService(db: Db, options: { environmen
     throw new Error("Instruction collection reconstruction stopped");
   }
   async function readCollection(entry: CollectionEntry) {
-    const [current] = await db.select({ copy: copies, runtimeMode: heartbeatRuns.runtimeMode }).from(copies)
+    const [current] = await db.select({ copy: copies, runtimeMode: heartbeatRuns.runtimeMode, finishedAt: heartbeatRuns.finishedAt }).from(copies)
       .innerJoin(heartbeatRuns, and(eq(heartbeatRuns.companyId, copies.companyId), eq(heartbeatRuns.id, copies.runId)))
       .where(and(collectionPredicate(), scope(entry.companyId, entry.id)));
     return current;
@@ -454,7 +458,7 @@ export function agentInstructionWorkingCopyService(db: Db, options: { environmen
       sql`EXISTS (SELECT 1 FROM ${heartbeatRuns} WHERE ${heartbeatRuns.id} = ${copies.runId}
         AND ${heartbeatRuns.companyId} = ${copies.companyId}
         AND ${heartbeatRuns.status} IN ('succeeded', 'failed', 'cancelled', 'timed_out', 'interrupted'))`);
-    if (claimed) await collectRecovered(claimed, current.runtimeMode);
+    if (claimed) await collectRecovered(claimed, current.runtimeMode, current.finishedAt);
     const remaining = await readCollection(entry);
     if (!remaining) return null;
     const next = { ...entry, dueAt: remaining.copy.nextAttemptAt?.getTime() ?? 0 };

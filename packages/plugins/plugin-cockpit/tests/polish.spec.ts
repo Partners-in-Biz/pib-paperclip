@@ -295,6 +295,53 @@ describe("loading once", () => {
     expect(loads).toBe(2);
   });
 
+  it("the page says when numbers are the saved ones, and shows agents and activity as loading, not as none", () => {
+    const view = buildView({ load, live: {}, agents: [], hostActivity: [], runs: [], windowHours: 24, now: NOW } as unknown as Parameters<typeof buildView>[0]);
+    const html = (updating?: { answered: number; total: number }) =>
+      renderToStaticMarkup(createElement(Overview, { view, updating, load, runs: [], linkFor, windowHours: 24, onWindow: () => undefined, now: NOW }));
+    expect(html({ answered: 1, total: 3 })).toContain("Showing the last saved numbers while the live ones load (1 of 3 in).");
+    expect(html({ answered: 1, total: 3 }).split("Loading…")).toHaveLength(3);
+    expect(html()).not.toContain("last saved numbers");
+    expect(html()).not.toContain("Loading…");
+  });
+
+  it("shows the stored numbers first, then each live answer, and asks each plugin once for page and sidebar", async () => {
+    clearSidebarCache();
+    const urls: string[] = [];
+    let answerBilling = () => {};
+    const billing = new Promise<void>((resolve) => { answerBilling = resolve; });
+    const reply = (body: unknown) => new Response(JSON.stringify(body), { status: 200, headers: { "content-type": "application/json" } });
+    globalThis.fetch = (async (input: string) => {
+      const url = String(input);
+      urls.push(url);
+      if (url === "/api/plugins") return reply([{ pluginKey: "partnersinbiz.billing", id: "b1", status: "ready" }, { pluginKey: "partnersinbiz.crm", id: "c1", status: "ready" }]);
+      if (url.includes("partnersinbiz.billing/api/cockpit")) { await billing; return reply(snap("partnersinbiz.billing", { title: "Billing live" })); }
+      if (url.includes("partnersinbiz.crm/api/cockpit")) return reply(snap("partnersinbiz.crm"));
+      return reply([]);
+    }) as typeof fetch;
+    const stored: LoadResult = { ...load, snapshots: { "partnersinbiz.billing": { snapshot: snap("partnersinbiz.billing", { title: "Billing stored" }), receivedAt: NOW.toISOString() } } };
+    const seen: Array<{ answered: number; total: number } | undefined> = [];
+    const sidebar = sharedSidebarView("co-progress", async () => stored);
+    let done = false;
+    const page = loadRawData("co-progress", async () => stored, false, { onProgress: (raw) => {
+      seen.push(raw.updating);
+      expect(raw.load.snapshots["partnersinbiz.billing"]).toBeDefined();
+    } }).then((raw) => { done = true; return raw; });
+    await expect.poll(() => seen.at(-1)).toEqual({ answered: 1, total: 2 });
+    expect(seen[0]).toEqual({ answered: 0, total: 2 });
+    expect(done).toBe(false);
+    // A second mount joins the running load and sees what is there already.
+    const late: number[] = [];
+    void loadRawData("co-progress", async () => stored, false, { onProgress: (raw) => late.push(raw.updating!.answered) });
+    expect(late).toEqual([1]);
+    answerBilling();
+    const raw = await page;
+    await sidebar;
+    expect(raw.updating).toBeUndefined();
+    expect(raw.live["partnersinbiz.billing"]?.title).toBe("Billing live");
+    expect(urls.filter((u) => u.includes("partnersinbiz.billing/api/cockpit"))).toHaveLength(1);
+  });
+
   it("the light load (widget, sidebar) reads live snapshots, not only the stored ones", async () => {
     const urls: string[] = [];
     globalThis.fetch = (async (url: string) => {

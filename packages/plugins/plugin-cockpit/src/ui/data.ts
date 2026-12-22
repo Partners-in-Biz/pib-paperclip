@@ -50,6 +50,8 @@ export interface RawData {
   hostActivity: HostActivityLite[];
   runs: RunLite[];
   backup: { mtime: string | null; ageHours: number | null } | null;
+  /** Set while the page still waits for live answers: the plugins that answered so far, of all it asked. */
+  updating?: { answered: number; total: number };
 }
 
 export interface CockpitData {
@@ -159,7 +161,12 @@ const FULL_TTL_MS = 5_000;
 type Entry<T> = { at: number; promise: Promise<T> };
 const baseCache = new Map<string, Entry<BaseData>>();
 const fullCache = new Map<string, Entry<RawData>>();
-const liveCache = new Map<string, Entry<Record<string, CockpitSnapshot | null>>>();
+/** One live snapshot per company and plugin: the sidebar and the page mount together and must not both ask. */
+const liveCache = new Map<string, Entry<CockpitSnapshot | null>>();
+
+/** What a running page load has so far, for every mount that waits for it. */
+interface Progress { latest: RawData | null; listeners: Set<(raw: RawData) => void> }
+const progress = new Map<string, Progress>();
 
 function shared<T>(cache: Map<string, Entry<T>>, key: string, ttl: number, now: () => number, fresh: boolean, run: () => Promise<T>): Promise<T> {
   const hit = cache.get(key);
@@ -178,7 +185,17 @@ function shared<T>(cache: Map<string, Entry<T>>, key: string, ttl: number, now: 
  * widget) skips agents, activity, runs and backups. `fresh`
  * (the Refresh button) asks again instead of reusing a recent load.
  */
-export async function loadRawData(companyId: string, loadAction: LoadAction, light: boolean, options: { fresh?: boolean; now?: () => number } = {}): Promise<RawData> {
+export async function loadRawData(
+  companyId: string,
+  loadAction: LoadAction,
+  light: boolean,
+  options: {
+    fresh?: boolean;
+    now?: () => number;
+    /** Called with the stored numbers as soon as the base is in, then again as each live answer arrives (page load only). */
+    onProgress?: (raw: RawData) => void;
+  } = {},
+): Promise<RawData> {
   const now = options.now ?? Date.now;
   const fresh = options.fresh === true;
   const base = () => shared(baseCache, companyId, BASE_TTL_MS, now, fresh, () => loadBase(companyId, loadAction));
@@ -187,25 +204,58 @@ export async function loadRawData(companyId: string, loadAction: LoadAction, lig
     // publishes an event, so a payment recorded in Billing left the Overdue tile stale (PAR-1905).
     const b = await base();
     if (b.load.scoped) return rawFrom(b);
-    const live = await shared(liveCache, companyId, BASE_TTL_MS, now, fresh, async () => {
-      const keys = await livePluginKeys(b, () => fetchUiContributions(companyId));
-      return Object.fromEntries(await Promise.all(keys.map(async (key) => [key, await fetchLiveSnapshot(key, companyId)] as const)));
-    });
-    return rawFrom(b, { live });
-  }
-  return shared(fullCache, companyId, FULL_TTL_MS, now, fresh, async () => {
-    const b = await base();
-    if (b.load.scoped) return rawFrom(b);
     const keys = await livePluginKeys(b, () => fetchUiContributions(companyId));
-    const [liveList, agents, hostActivity, runs, backup] = await Promise.all([
-      Promise.all(keys.map(async (key) => [key, await fetchLiveSnapshot(key, companyId)] as const)),
-      fetchAgents(companyId),
-      fetchActivity(companyId),
-      fetchRuns(companyId),
-      fetchBackup(),
-    ]);
-    return rawFrom(b, { live: Object.fromEntries(liveList), agents, hostActivity, runs, backup });
-  });
+    const live = await Promise.all(keys.map(async (key) => [key, await liveSnapshot(key, companyId, BASE_TTL_MS, now, fresh)] as const));
+    return rawFrom(b, { live: Object.fromEntries(live) });
+  }
+  const running = options.onProgress ? listen(companyId, options.onProgress) : null;
+  return shared(fullCache, companyId, FULL_TTL_MS, now, fresh, async () => {
+    const report = progress.get(companyId) ?? { latest: null, listeners: new Set() };
+    progress.set(companyId, report);
+    try {
+      const b = await base();
+      if (b.load.scoped) return rawFrom(b);
+      const keys = await livePluginKeys(b, () => fetchUiContributions(companyId));
+      const extra: Required<Pick<RawData, "live" | "agents" | "hostActivity" | "runs" | "backup">> = { live: {}, agents: [], hostActivity: [], runs: [], backup: null };
+      let answered = 0;
+      const show = () => {
+        report.latest = { ...rawFrom(b, { ...extra, live: { ...extra.live } }), updating: { answered, total: keys.length } };
+        for (const listener of report.listeners) listener(report.latest);
+      };
+      show();
+      await Promise.all([
+        ...keys.map(async (key) => {
+          extra.live[key] = await liveSnapshot(key, companyId, FULL_TTL_MS, now, fresh);
+          answered += 1;
+          show();
+        }),
+        // Shown together: the agents table and the activity list both read the runs.
+        Promise.all([fetchAgents(companyId), fetchActivity(companyId), fetchRuns(companyId), fetchBackup()]).then(([agents, hostActivity, runs, backup]) => {
+          Object.assign(extra, { agents, hostActivity, runs, backup });
+          show();
+        }),
+      ]);
+      return rawFrom(b, extra);
+    } finally {
+      if (progress.get(companyId) === report) progress.delete(companyId);
+    }
+  }).finally(() => running?.());
+}
+
+function liveSnapshot(key: string, companyId: string, ttl: number, now: () => number, fresh: boolean): Promise<CockpitSnapshot | null> {
+  return shared(liveCache, `${companyId}:${key}`, ttl, now, fresh, () => fetchLiveSnapshot(key, companyId));
+}
+
+/** Follows the page load of a company, from what it has already; returns the way to stop. */
+function listen(companyId: string, listener: (raw: RawData) => void): () => void {
+  const report = progress.get(companyId) ?? { latest: null, listeners: new Set() };
+  progress.set(companyId, report);
+  report.listeners.add(listener);
+  if (report.latest) listener(report.latest);
+  return () => {
+    report.listeners.delete(listener);
+    if (report.listeners.size === 0 && report.latest === null && progress.get(companyId) === report) progress.delete(companyId);
+  };
 }
 
 export function useCockpitData(companyId: string | null | undefined, options: { light?: boolean; windowHours?: number } = {}): CockpitData {
@@ -222,7 +272,11 @@ export function useCockpitData(companyId: string | null | undefined, options: { 
     setLoading(true);
     setError(null);
     try {
-      const next = await loadRawData(companyId, loadAction as LoadAction, light, { fresh });
+      const next = await loadRawData(companyId, loadAction as LoadAction, light, {
+        fresh,
+        // The first load shows the stored numbers at once; a refresh keeps the full page it already has.
+        ...(light || fresh ? {} : { onProgress: (partial: RawData) => { if (mine === token.current) setRaw(partial); } }),
+      });
       if (mine !== token.current) return;
       setRaw(next);
       // The sidebar follows a fresh page load.
@@ -275,6 +329,7 @@ export function clearSidebarCache(): void {
   baseCache.clear();
   fullCache.clear();
   liveCache.clear();
+  progress.clear();
 }
 
 /** True when the browser tab is in the background and a refresh would be wasted. */

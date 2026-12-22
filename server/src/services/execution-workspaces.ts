@@ -40,6 +40,7 @@ import type { SQL } from "drizzle-orm";
 import { nativeSessionProviderEvidence } from "./native-runtime/native-session-resume.js";
 import { hasWorkspaceRestoreFailure } from "@paperclipai/shared";
 import { notifyTerminalWorkspaceWork, TERMINAL_WORKSPACE_RETRY_MS } from "./terminal-workspace-work.js";
+import { unsettledRetryDelayMs } from "./unsettled-retry-backoff.js";
 import {
   deleteWorkspaceCompactionTrash,
   findRegenerableWorkspaceDirs,
@@ -1906,7 +1907,9 @@ export function executionWorkspaceService(db: Db, opts: ExecutionWorkspaceServic
   // an instance with thousands of terminal workspaces evicted each entry before
   // the next rotation reached it, so the backoff never applied and the reaper
   // ran git for every candidate about once a second.
-  const terminalInspections = new Map<string, { revision: string; issueIds: Set<string>; nextAt: number; parked?: boolean }>();
+  const terminalInspections = new Map<string, { revision: string; issueIds: Set<string>; nextAt: number; parked?: boolean;
+    /** Row version at the inspection; null while other work (compaction, a reopen) still needs the full path. */
+    settledRowAt: number | null }>();
   const terminalWorkspaceDeadlines = new Map<string, number>();
   const isolatedRehomeDeadlines = new Map<string, number>();
   const isolatedRehomeNotBefore = new Map<string, number>();
@@ -3745,6 +3748,14 @@ export function executionWorkspaceService(db: Db, opts: ExecutionWorkspaceServic
           await expireTaskDirectory(workspace, now());
           continue;
         }
+        // A waiting candidate needs no reads: the row is unchanged, and an issue,
+        // workspace or pull request change drops the entry (terminalWorkspaceWorkSettled).
+        const waiting = terminalInspections.get(workspace.id);
+        if (waiting && !waiting.parked && waiting.settledRowAt === workspace.updatedAt.getTime() && waiting.nextAt > now().getTime()) {
+          terminalWorkspaceDeadlines.set(workspace.id, waiting.nextAt);
+          result.skippedBackoff += 1;
+          continue;
+        }
         const issueTree = await listWorkspaceIssueTree(workspace);
         const sourceIssue = issueTree.find((issue) => issue.id === workspace.sourceIssueId);
         const reopenPending = metadataHasReopenPendingConsumption(
@@ -3826,7 +3837,7 @@ export function executionWorkspaceService(db: Db, opts: ExecutionWorkspaceServic
             const outcome = await compactTerminalWorkspace(workspace, signal);
             if (outcome === "compacted") result.compacted += 1;
             if (outcome !== "busy") {
-              if (compactedTerminalAt.size >= 4096) compactedTerminalAt.delete(compactedTerminalAt.keys().next().value!);
+              if (compactedTerminalAt.size >= TERMINAL_INSPECTION_TRACKED_LIMIT) compactedTerminalAt.delete(compactedTerminalAt.keys().next().value!);
               compactedTerminalAt.set(workspace.id, latestTerminalAt);
               terminalWorkspaceDeadlines.set(workspace.id, archiveDueAt);
             }
@@ -3926,7 +3937,13 @@ export function executionWorkspaceService(db: Db, opts: ExecutionWorkspaceServic
           if (terminalInspections.size >= TERMINAL_INSPECTION_TRACKED_LIMIT) terminalInspections.delete(terminalInspections.keys().next().value!);
           terminalInspections.set(workspace.id, {
             revision, issueIds: new Set(issueTree.map(issue => issue.id)),
-            nextAt: now().getTime() + opts.terminalWorkspaceInspectionBackoffMs,
+            // Work that was not delivered weeks after its task closed is checked
+            // daily, not every few minutes: a rotation over thousands of these ran
+            // git without pause and held the server's main thread.
+            nextAt: now().getTime() + (reopenPending ? opts.terminalWorkspaceInspectionBackoffMs
+              : unsettledRetryDelayMs(latestTerminalAt, { minimumMs: opts.terminalWorkspaceInspectionBackoffMs, divisor: 8, now: now().getTime() })),
+            settledRowAt: reopenPending || (compactionPending && compactedTerminalAt.get(workspace.id) !== latestTerminalAt)
+              ? null : workspace.updatedAt.getTime(),
           });
         }
         if (deliveryCandidate) {
