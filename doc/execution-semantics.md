@@ -700,6 +700,8 @@ Blocked issues should stay idle while blockers remain unresolved. Paperclip shou
 
 `cancelled` is terminal for the blocker issue itself, but it does not satisfy the dependency. A cancelled blocker edge remains unresolved until the edge is removed or replaced, and Paperclip must surface blocker attention on the dependent regardless of whether that dependent is currently displayed as `blocked`, `todo`, `backlog`, or another non-terminal agent-owned status.
 
+There is one exception to the idle rule. When a `todo` issue has been held only by cancelled blockers for 30 minutes, the cancelled-blocker sweep wakes its agent assignee into a dependency-blocked interaction run. The assignee removes the edge, replaces it, or closes the issue. The sweep sends one accepted wake per set of cancelled blockers and never changes an edge. A wake the queue refuses, for example because of a pause hold, is tried again after 24 hours, also when the hold ends sooner. The wake gate and the run-start check accept this wake only from the server's own sweep, and only while every unresolved blocker is cancelled.
+
 If a parent is truly waiting on a child, model that with blockers. Do not rely on the parent/child relationship alone.
 
 ### Child→Parent Reporting

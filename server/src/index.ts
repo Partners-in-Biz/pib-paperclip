@@ -84,6 +84,7 @@ import { instrumentationReady, shutdownInstrumentation } from "./instrumentation
 import { sentryReady, shutdownSentry, captureException } from "./sentry.js";
 import { installStreamWriteErrorNet } from "./stream-write-error-net.js";
 import { blockedIssueSweeper } from "./services/blocked-issue-sweeper.js";
+import { cancelledBlockerSweep } from "./services/cancelled-blocker-sweep.js";
 import { setSentryRunLinkResolver } from "./sentry-links.js";
 import { createSentryRunLinkResolver } from "./services/sentry-run-links.js";
 import { waitForPendingRunFailureReports } from "./services/run-failure-report.js";
@@ -1650,6 +1651,8 @@ async function startServerWithDatabaseTeardown(
     // blocked issue remains, and not at all while no issue is blocked (an issue moving to
     // blocked notifies this queue), so an idle server stays quiet.
     const blockedIssueSweep = blockedIssueSweeper(db as any, heartbeat);
+    // PAR-22607: the same duty wakes the assignee of a todo task only cancelled blockers hold.
+    const cancelledBlockers = cancelledBlockerSweep(db as any, heartbeat);
     registerExecutionControlWork(deliveryWork, [
       {
         queue: DELIVERY_QUEUES.pibBlockedIssueSweep,
@@ -1662,8 +1665,19 @@ async function startServerWithDatabaseTeardown(
           } catch (err) {
             logger.error({ err }, "blocked issue sweeper failed");
           }
+          try {
+            const result = await cancelledBlockers.sweep(new Date());
+            if (result.woken > 0) logger.info(result, "cancelled blocker sweep woke assignees");
+          } catch (err) {
+            logger.error({ err }, "cancelled blocker sweep failed");
+          }
         },
-        next: () => blockedIssueSweep.nextDueAt(new Date()),
+        next: async () => {
+          const now = new Date();
+          const due = [await blockedIssueSweep.nextDueAt(now), await cancelledBlockers.nextDueAt(now)]
+            .filter((at): at is number => at !== null);
+          return due.length > 0 ? Math.min(...due) : null;
+        },
       },
     ], () => !heartbeatSchedulerStopped && !isIdleTaskDrainActive() && !isWarmStandby());
 
