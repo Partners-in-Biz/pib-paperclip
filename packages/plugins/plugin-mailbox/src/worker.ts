@@ -1248,6 +1248,8 @@ async function checkSenderDomain(companyId: string, params: Record<string, unkno
       throw new MailboxError(`${MAX_WATCHED_DOMAINS} domains are already watched. Check this one with watch false, or ask the owner to clean up.`);
     }
     report = await checkAndStore(env2, companyId, target, { selectors });
+    // A launch held back by a lane domain is told to check it again: do not make it wait for the hourly announcement.
+    await announceColdLane(requireEnv(), companyId);
   }
   const espRow = await s.getEspDomain(companyId, domain);
   const guide = espRow ? espOnboarding(espRow, report, accounts[0]?.address ?? null) : onboardingGuide(domain, report, { gmail: target.gmail || target.mailboxes.length === 0, reportsMailbox: accounts[0]?.address ?? null });
