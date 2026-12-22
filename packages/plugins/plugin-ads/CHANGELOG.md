@@ -3,6 +3,7 @@
 ## 0.7.0
 
 - (PAR-22252): new proposal kind `create_campaign_set`: one approval for a whole Meta campaign (one ad set, 1 to 6 image ads), built from a brief and checked again before a run. The image check and the duplicate-name check read the ad account live. Running it comes in the next version; until then a run is refused before anything is sent. An unknown proposal kind now throws in every check instead of passing. Migration 015 only widens the kind check. No capability change. Rollback: deploy the version before; the migration may stay, but first cancel any open `create_campaign_set` proposal, which older code cannot show.
+- (PAR-22252): revising any proposal to another ad account of the same client now moves the proposal itself there, not only its numbers. The client's message in the "ask the client" task is now a text block to copy word for word.
 
 ## 0.6.5
 

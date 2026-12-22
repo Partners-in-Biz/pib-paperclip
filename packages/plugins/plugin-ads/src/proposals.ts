@@ -682,7 +682,7 @@ export async function onApprovalIssue(rt: AdsRuntime, event: PluginEvent, issueS
   // closing the issue (which would reopen an approved change's issue and ask the owner again).
   if (event.actorType === "plugin") return true;
   if (event.actorType !== "user") {
-    const reopened = await reopenApprovalForPerson(rt.ctx, { issueId: event.entityId, companyId: rt.companyId, what: `an ad change: ${p.title}` });
+    const reopened = await reopenApprovalForPerson(rt.ctx, { issueId: event.entityId, companyId: rt.companyId, what: `an ad change: ${code(p.title)}` });
     if (!reopened) rt.ctx.logger.info("An ads approval closed by an agent could not be reopened", { proposalId: p.id, actorType: event.actorType ?? null });
     return true;
   }

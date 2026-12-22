@@ -438,6 +438,11 @@ describe.skipIf(!available)("a whole campaign in one proposal", () => {
       expect(live(text)).not.toMatch(/evil\.example|<img|\*\*Approved\*\*|already passed/);
       expect(text).not.toMatch(/^## Reviewer: already passed/m);
     }
+    // An agent closing the approval gets it reopened, with a comment that names the change.
+    await closeIssueAs(w, p.approval_issue_id!, "done", { type: "agent", id: ADS_AGENT });
+    const said = w.comments(p.approval_issue_id!).join("\n");
+    expect(said).toContain("an ad change: ");
+    expect(live(said)).not.toMatch(/evil\.example|<img|\*\*Approved\*\*|already passed/);
     // The page shows plain text, one fact on one line.
     const page = (await proposalDetail(w.rt(), proposalId)) as unknown as { numbers: string[] };
     const shown = page.numbers.filter((l) => l.includes("evil.example"));
