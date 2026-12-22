@@ -1,5 +1,15 @@
 # Prospecting changelog
 
+## 0.21.0 (W2-18, PAR-21564: the vendor slot, G3)
+
+- Vendors are an optional extra, per company, off by default (D13, PiB: slot only). No vendor adapter ships: `src/vendors/registry.ts` is empty in production, so every `provider:*` run is refused as unknown and nothing can be enabled. A later ticket registers an adapter there.
+- `run-source` accepts a `provider:<key>` adapter. A run is written `refused` (no call, no spend) when the vendor is not registered, when the company's `adapter_settings` row is missing or off, when its cap is 0, or when `nativeDiscovery` is not `live` (G5: `off` and `fixtures` never reach a vendor). Every read on this path fails closed: a read that throws refuses.
+- A vendor run reserves `limit` rows of the vendor's unit price through `spend.ts` (run cap = the setting's `cap_cents`, then the pilot counter) before the call, and settles on the rows returned. The vendor reaches the network only through a transport that reads the gate again on every call; a call that never left is released, one that failed after it left is settled at the full reserve. Rows are stored with `source_kind: vendor`, `method: vendor` (the vendor's own claim is overwritten) and go through `normalizeCandidate` and the filter chain like every other adapter.
+- Page action `prospecting.set-adapter-setting` (`{adapterKey, enabled, capCents?}`, cap 0 to R100,000 per run): a signed-in person only; agents (key or run JWT) are refused. Turning on needs a registered vendor.
+- The `run-source` tool schema still offers only csv, agent, mock and the native adapters. The default stays native/free.
+- Tests: `tests/vendors/fake.ts` (tests only) and `tests/vendors/conformance.spec.ts`; the real route test is `server/src/__tests__/prospecting-adapter-setting-real-route.test.ts`.
+- No migration (`adapter_settings` is in 005). Rollback: reinstall 0.20.0; settings rows stay and are never read.
+
 ## 0.20.0
 
 - Gemini Decisions spend rollup (PAR-21483 T3b, PAR-21597), kit 0.53.0: new nightly job `decisions-spend-rollup` (`15 1 * * *`) writes this plugin's Decisions spend per company and UTC day to the finance ledger as one `inference_charge` (key `decisions:<plugin>:<company>:<day>:<seq>`, `estimated`, an upper bound). New capability `finance.events.create` (stop-first release). New company setting `decisionsRollupEnabled` (default on) stops it at once. The first run per company backfills from the 1st of the previous month. No migration. Rollback: deploy 0.19.0.

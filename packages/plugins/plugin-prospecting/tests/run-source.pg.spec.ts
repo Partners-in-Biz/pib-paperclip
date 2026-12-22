@@ -121,11 +121,13 @@ describe.skipIf(!available)("run cap and refusals", () => {
   });
 
   it("refuses a bad adapter, an unknown or other-company ICP, and a retired ICP", async () => {
-    expect((await call("run-source", { adapter: "provider:prospeo", limit: 5 })).error).toMatch(/adapter is one of/);
+    expect((await call("run-source", { adapter: "csv2", limit: 5 })).error).toMatch(/adapter is one of/);
+    // A well-formed vendor key nobody installed is a refused run (W2-18, G3), not a thrown error: it is on the record.
+    expect(await call("run-source", { adapter: "provider:prospeo", limit: 5 })).toMatchObject({ error: expect.stringMatching(/Unknown vendor provider:prospeo/), run: { status: "refused" } });
     expect((await call("run-source", { adapter: "mock", limit: 5 }, "co-2")).error).toMatch(/ICP not found/);
     await runProspectingTool(pg.ctx, "update-icp", { icpId, status: "retired" }, run("co-1"));
     expect((await call("run-source", { adapter: "mock", limit: 5 })).error).toMatch(/retired/);
-    expect(await runs()).toHaveLength(0);
+    expect(await runs()).toMatchObject([{ adapter: "provider:prospeo", status: "refused" }]);
   });
 
   it("a throwing adapter fails the run without echoing its message", async () => {

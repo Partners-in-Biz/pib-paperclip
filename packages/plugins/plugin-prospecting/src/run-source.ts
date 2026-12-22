@@ -11,6 +11,9 @@
  *   (passed, with a proposed basis) or gives it its reason. So `new` always means "passed the filter", even when the
  *   run stops half-way; the next `filter-candidates` takes the `unfiltered` rows. The scorer is W1-19. Nothing here
  *   sends, buys, or writes the CRM.
+ * - A `provider:*` run (a vendor, G3, W2-18) runs only when the vendor is registered, the company's `adapter_settings` row is
+ *   enabled with a cap above 0 and `nativeDiscovery` is `live`; it reserves through `spend.ts` before the call and settles
+ *   after it (`vendors/run.ts`). Every other case is written `refused` and nothing is called. The default stays native/free.
  * - A `native:*` run (W2-08, plan PAR-21470 17.11 V5b) is only written `queued` here, with its query, and returned: a native
  *   source is too slow for the 30 s tool call. The job in `native-runs.ts` claims it under a lease and runs it.
  */
@@ -26,13 +29,15 @@ import { getIcp, IcpError } from "./icps.js";
 import { NAMESPACE } from "./namespace.js";
 import { noticeDueBy, NoticeWindowError, readNoticeWindowDays } from "./notice-window.js";
 import { chQuery, CompaniesHouseError, CH_SOURCE_KEY } from "./adapters/native/companies-house.js";
+import { isVendorKey, VendorError, type VendorTransport } from "./vendors/registry.js";
+import { NO_TRANSPORT, preflightVendor, reserveVendorRun, vendorSource } from "./vendors/run.js";
 import { edgarSic, edgarTerms, EdgarError, EDGAR_SOURCE_KEY } from "./adapters/native/edgar.js";
 
 export const MAX_RUN_ROWS = 500;
 export const RUN_ADAPTERS = ["csv", "agent", "mock"] as const;
 /** Our own connectors: queued, then run by the job (`native-runs.ts`). */
 export const NATIVE_RUN_ADAPTERS = [CH_SOURCE_KEY, EDGAR_SOURCE_KEY] as const;
-export type RunAdapter = (typeof RUN_ADAPTERS)[number] | (typeof NATIVE_RUN_ADAPTERS)[number];
+export type RunAdapter = (typeof RUN_ADAPTERS)[number] | (typeof NATIVE_RUN_ADAPTERS)[number] | `provider:${string}`;
 const ALL_ADAPTERS: readonly string[] = [...RUN_ADAPTERS, ...NATIVE_RUN_ADAPTERS];
 
 export class RunSourceError extends Error {}
@@ -52,6 +57,8 @@ export interface RunSummary {
 export interface RunDeps {
   /** Tests only: replaces the adapter the input would build. */
   adapter?: SourceAdapter;
+  /** The vendors' only way to the network. Default: none (no vendor ships in this release). */
+  vendorTransport?: VendorTransport;
   now?: () => Date;
 }
 
@@ -81,7 +88,7 @@ export async function insertCandidate(ctx: PluginContext, companyId: string, icp
 export async function runSource(ctx: PluginContext, companyId: string, actor: string, input: Record<string, unknown>, deps: RunDeps = {}): Promise<RunSummary> {
   const now = deps.now ?? (() => new Date());
   const adapter = input.adapter;
-  if (typeof adapter !== "string" || !ALL_ADAPTERS.includes(adapter)) throw new RunSourceError(`adapter is one of ${ALL_ADAPTERS.join(", ")}`);
+  if (typeof adapter !== "string" || !(ALL_ADAPTERS.includes(adapter) || isVendorKey(adapter))) throw new RunSourceError(`adapter is one of ${ALL_ADAPTERS.join(", ")}`);
   if (typeof input.icpId !== "string" || !input.icpId) throw new RunSourceError("icpId is required");
   const icp = await getIcp(ctx, companyId, input.icpId);
   if (!icp) throw new RunSourceError("ICP not found");
@@ -92,14 +99,18 @@ export async function runSource(ctx: PluginContext, companyId: string, actor: st
   const runId = randomUUID();
   if (adapter === CH_SOURCE_KEY || adapter === EDGAR_SOURCE_KEY) return queueNativeRun(ctx, companyId, actor, runId, icp, adapter, limit, input);
   const query = { limit, keywords: icp.keywords, markets: icp.markets };
-  const refuse = limit < 1 || limit > MAX_RUN_ROWS;
+  const limitRefusal = limit < 1 || limit > MAX_RUN_ROWS ? `limit must be between 1 and ${MAX_RUN_ROWS} rows; nothing was requested` : null;
+  // A vendor is checked (registered, enabled, cap above 0, live) before the run row is written, so its row carries the cap.
+  const vendor = isVendorKey(adapter) && !limitRefusal ? await preflightVendor(ctx, companyId, adapter) : null;
+  const refusal = limitRefusal ?? (vendor && !vendor.ok ? vendor.refusal : null);
+  const refuse = refusal !== null;
   await ctx.db.execute(
-    `INSERT INTO ${NAMESPACE}.source_runs (id, company_id, icp_id, adapter, query, status, requested, error, created_by, started_at, finished_at)
-     VALUES ($1, $2, $3, $4, $5::jsonb, $6, $7, $8, $9, now(), $10)`,
-    [runId, companyId, icp.id, adapter, JSON.stringify(query), refuse ? "refused" : "running", Math.max(0, limit), refuse ? `limit must be between 1 and ${MAX_RUN_ROWS} rows; nothing was requested` : null, actor, refuse ? new Date().toISOString() : null],
+    `INSERT INTO ${NAMESPACE}.source_runs (id, company_id, icp_id, adapter, query, status, requested, error, created_by, started_at, finished_at, cap_cents)
+     VALUES ($1, $2, $3, $4, $5::jsonb, $6, $7, $8, $9, now(), $10, $11)`,
+    [runId, companyId, icp.id, adapter, JSON.stringify(query), refuse ? "refused" : "running", Math.max(0, limit), refusal, actor, refuse ? new Date().toISOString() : null, vendor?.ok ? vendor.capCents : null],
   );
   const base = { runId, adapter: adapter as RunAdapter, requested: Math.max(0, limit) };
-  if (refuse) return { ...base, status: "refused", found: 0, skipped: {}, filter: null, error: `limit must be between 1 and ${MAX_RUN_ROWS} rows; nothing was requested` };
+  if (refusal) return { ...base, status: "refused", found: 0, skipped: {}, filter: null, error: refusal };
 
   const skipped: RunSummary["skipped"] = {};
   const skip = (reason: SkipReason) => { skipped[reason] = (skipped[reason] ?? 0) + 1; };
@@ -107,7 +118,16 @@ export async function runSource(ctx: PluginContext, companyId: string, actor: st
   let filter: FilterSummary | null = null;
   const stored: string[] = [];
   try {
-    const source = deps.adapter ?? buildAdapter(adapter as (typeof RUN_ADAPTERS)[number], input, now);
+    let source: SourceAdapter;
+    if (vendor?.ok) {
+      // Reserve first; a refusal or a failed read ends the run before the vendor is called. deps.adapter never replaces a vendor.
+      const reservation = await reserveVendorRun(ctx, companyId, actor, runId, vendor.vendor, limit);
+      if (!reservation.ok) {
+        await finish(ctx, runId, "refused", 0, skipped, null, reservation.refusal);
+        return { ...base, status: "refused", found: 0, skipped, filter: null, error: reservation.refusal };
+      }
+      source = vendorSource(ctx, companyId, vendor.vendor, reservation, deps.vendorTransport ?? NO_TRANSPORT);
+    } else source = deps.adapter ?? buildAdapter(adapter as (typeof RUN_ADAPTERS)[number], input, now);
     const rows = (await source.find({ icpId: icp.id, keywords: icp.keywords, markets: icp.markets }, limit)) as unknown[];
     if (!Array.isArray(rows)) throw new RunSourceError("the adapter returned no list");
     const retrievedAt = now().toISOString();
@@ -129,7 +149,7 @@ export async function runSource(ctx: PluginContext, companyId: string, actor: st
     return { ...base, status: "done", found, skipped, filter, error: null };
   } catch (error) {
     // An adapter's own message can echo its input, so only our own error classes are passed on; the rest is generic.
-    const message = error instanceof RunSourceError || error instanceof CsvError || error instanceof IcpError || error instanceof NoticeWindowError ? (cleanText(error.message, 300) ?? "run failed") : "the source failed";
+    const message = error instanceof RunSourceError || error instanceof VendorError || error instanceof CsvError || error instanceof IcpError || error instanceof NoticeWindowError ? (cleanText(error.message, 300) ?? "run failed") : "the source failed";
     if (message === "the source failed") ctx.logger.error("Source run failed", { runId, adapter, error: error instanceof Error ? error.message.slice(0, 300) : "unknown" });
     await finish(ctx, runId, "failed", found, skipped, filter, message);
     return { ...base, status: "failed", found, skipped, filter, error: message };
