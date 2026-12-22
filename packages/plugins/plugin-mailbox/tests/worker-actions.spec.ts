@@ -276,3 +276,11 @@ describe("deleting a mailbox", () => {
     expect(executed.some((e) => e.sql.includes(`DELETE FROM ${NAMESPACE}.accounts`))).toBe(false);
   });
 });
+
+describe("the page's account view", () => {
+  it("says which mailbox is in the cold lane: the page hides it from compose and Reply by this", async () => {
+    const { act } = await boot({ accounts: [own, account("acc-lane", "hello@send.example", { cold_lane: true })] });
+    const out = await act("mailbox.load", {});
+    expect(out.accounts.map((a: Row) => [a.id, a.cold_lane])).toEqual([["acc-1", false], ["acc-lane", true]]);
+  });
+});

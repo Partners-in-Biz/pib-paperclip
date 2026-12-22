@@ -1,5 +1,9 @@
 # Mailbox changelog
 
+## 0.22.0
+
+- Cold lane panel on the Mailboxes tab (PAR-22269): each lane mailbox with status, sent today against today's cap, ramp day and pause reason, with Pause and Resume. A lane mailbox is no longer offered in New draft, in the agent access pickers, or for all module mail or a client; lane mail has no Reply, Reply all or Forward, and a lane draft cannot be sent. The account view returns `cold_lane`. No migration, no new action or capability: hot deploy. Rollback: reinstall 0.21.0.
+
 ## 0.21.0
 
 - Cold sending lane, mailboxes and slots (PAR-22264). New person-only actions `mailbox.cold-lane-add`, `-pause`, `-resume`, `-remove` and `-ceiling`, each written to the activity log, and the read `mailbox.cold-lane`. `reserveColdSlot` gives a send slot: 10 a day for the first 5 sending days, then 15, 20 and 25, never above the mailbox's ceiling; the ramp starts again after 14 days without a send; sends on one mailbox are at least 5 minutes apart. Three hard bounces in 7 days pause the mailbox. **Nothing calls `reserveColdSlot` yet and nothing here sends: live cold email stays refused.** A lane mailbox is never the default account, a normal campaign's sender, a draft sender or a delegated mailbox. A reply to one opens a task that hands it to a person, who answers from Gmail. New capability `activity.log.write`: **stop-first** release. No migration. Rollback: reinstall 0.20.1; pause or disconnect lane accounts first, because 0.20.1 treats them as ordinary accounts.

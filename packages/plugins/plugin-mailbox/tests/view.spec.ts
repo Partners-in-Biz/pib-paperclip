@@ -170,3 +170,10 @@ describe("what the page says about a lifted hold and about tracking (0.6.1)", ()
     expect(trackingLine({ tracking: { open: true, click: false } })).toMatch(/^open tracking is on/);
   });
 });
+
+describe("a cold lane mailbox", () => {
+  it("cannot send a draft, and says why", () => {
+    const accounts = [{ id: "a1", address: "cold@send.example", status: "connected", has_credential: true, cold_lane: true }];
+    expect(sendBlock({ status: "draft", account_id: "a1", to_addrs: [{ email: "x@acme.co.za" }] }, accounts)).toBe("cold@send.example is kept for the cold sending lane, so it cannot send other mail.");
+  });
+});

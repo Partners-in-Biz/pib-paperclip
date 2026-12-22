@@ -645,3 +645,11 @@ Deploy: **stop-first** (new capability `activity.log.write`). No migration. Noth
 - A reply to a lane mailbox opens a "Reply needed" task that tells the agent to open a child issue for a person, who answers from Gmail. The done check accepts that child issue, a sent reply, or a corrected triage; a draft does not count.
 - Only Gmail accounts may join: a Resend or SES account is refused.
 - Rollback: reinstall 0.20.1. Pause or disconnect lane accounts first: 0.20.1 treats them as ordinary accounts.
+
+## 0.22.0: cold lane panel
+
+Deploy: hot. No migration, no new capability or action.
+
+- Mailboxes tab: each lane mailbox with its status, sent today against today's cap, ramp day and pause reason, with Pause and Resume.
+- A lane mailbox is no longer offered in New draft, in the agent access pickers, or for all module mail or a client. Its mail has no Reply, Reply all or Forward, and a draft on it says why it cannot be sent.
+- Rollback: reinstall 0.21.0.
