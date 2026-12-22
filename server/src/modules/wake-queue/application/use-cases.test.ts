@@ -120,6 +120,7 @@ function createFakeTransaction(overrides: Partial<WakeQueueTransaction> = {}): W
     claimDeferredWakeForPromotion: vi.fn(async () => true),
     finalizePromotedWake: vi.fn(async (input) => runSummary(input.wakeId)),
     hasExistingExecutionPath: vi.fn(async () => false),
+    wasReviewRoundDecided: vi.fn(async () => false),
     hasExplicitBlockerPath: vi.fn(async () => false),
     isAutomaticRecoverySuppressedByPauseHold: vi.fn(async () => false),
     isImmediateRecoverySourceBlocked: vi.fn(async () => false),
@@ -777,6 +778,43 @@ describe("releaseIssueExecution", () => {
     });
     const result = await release({ companyId: RUN.companyId, runId: RUN.id, now: new Date("2026-12-17T19:54:48Z") });
     expect(result.outcome.kind).toBe(outcome);
+    expect(recovery.escalateStrandedAssignedIssue).toHaveBeenCalledTimes(outcome === "blocked" ? 1 : 0);
+  });
+
+  // PAR-22357: the reviewer recorded "changes requested" and the executor
+  // resubmitted before the reviewer's process settled. The marked retry must not
+  // become the new round's first run.
+  it.each([
+    ["retry", true, "released"],
+    ["retry", false, "blocked"],
+    ["first run", true, "released"],
+    ["first run", false, "queued_review_participant_recovery"],
+  ] as const)("charges a settled review %s only to its own round (round decided: %s)", async (kind, decided, outcome) => {
+    const transaction = createFakeTransaction({ wasReviewRoundDecided: vi.fn(async () => decided) });
+    const recovery = createFakeRecovery();
+    const release = createReleaseIssueExecution({
+      issueLock: createFakeIssueLock(createFakeHost(), transaction, {
+        ...ISSUE,
+        status: "in_review",
+        executionState: { status: "pending", currentParticipant: { type: "agent", agentId: RUN.agentId } },
+      }, {
+        ...RUN,
+        status: "cancelled",
+        errorCode: "issue_reassigned",
+        contextSnapshot: kind === "retry"
+          ? {
+              issueId: ISSUE.id,
+              wakeReason: "execution_review_participant_recovery",
+              retryReason: "execution_review_participant_recovery",
+            }
+          : { issueId: ISSUE.id, wakeReason: "execution_review_requested" },
+      }),
+      recovery,
+    });
+    const result = await release({ companyId: RUN.companyId, runId: RUN.id, now: new Date() });
+    expect(result.outcome.kind).toBe(outcome);
+    expect(transaction.queueReviewParticipantRecoveryRun)
+      .toHaveBeenCalledTimes(outcome === "queued_review_participant_recovery" ? 1 : 0);
     expect(recovery.escalateStrandedAssignedIssue).toHaveBeenCalledTimes(outcome === "blocked" ? 1 : 0);
   });
 
