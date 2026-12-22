@@ -44,15 +44,19 @@ export async function setCampaignCap(rt: AdsRuntime, actor: { userId: string | n
   return { ok: true, cap: capView(row, account.currency) };
 }
 
-/** What a create_campaign approval writes, once the campaign has an external id. `approvedBy` must be a person; the owner's delegate does not set caps. */
-export async function writeProposalCap(rt: AdsRuntime, input: { platform: string; externalCampaignId: string; capMinor: number; approvedBy: string; proposalId: string; scopeKey: string }): Promise<boolean> {
+/** What a create_campaign approval writes, once the campaign has an external id. `approvedBy` must be a person; the owner's delegate does not set caps.
+ * `repair` is the plugin trying again later: it never replaces a cap set in the meantime, and a refusal is not logged every hour. */
+export async function writeProposalCap(rt: AdsRuntime, input: { platform: string; externalCampaignId: string; capMinor: number; approvedBy: string; proposalId: string; scopeKey: string }, options: { repair?: boolean } = {}): Promise<boolean> {
   if (!input.approvedBy.startsWith("user:")) return false;
+  const userId = input.approvedBy.slice("user:".length);
   try {
-    await requireCapSetter(rt, input.approvedBy.slice("user:".length), "record a proposal cap");
+    if (!options.repair) await requireCapSetter(rt, userId, "record a proposal cap");
+    else if (!(await resolveAccess(rt.ctx, rt.companyId, { type: "user", userId })).bypass) return false;
   } catch {
     return false;
   }
-  await upsertCampaignCap(rt.ctx, rt.companyId, { platform: input.platform, externalCampaignId: input.externalCampaignId, capMinor: input.capMinor, setBy: input.approvedBy, proposalId: input.proposalId });
+  const written = await upsertCampaignCap(rt.ctx, rt.companyId, { platform: input.platform, externalCampaignId: input.externalCampaignId, capMinor: input.capMinor, setBy: input.approvedBy, proposalId: input.proposalId }, { keepExisting: options.repair });
+  if (!written) return false;
   await audit(rt.ctx, rt.companyId, { actor: input.approvedBy, action: "campaign.cap_set", scopeKey: input.scopeKey, subject: input.externalCampaignId, detail: { platform: input.platform, capMinor: input.capMinor, proposalId: input.proposalId } });
   return true;
 }

@@ -2,7 +2,7 @@
 
 ## 0.8.0
 
-- (PAR-22253): an approved `create_campaign_set` now runs: the campaign (daily budget on it), its cap row at once, the ad set with dates and no budget, each creative and ad with a `variants` row, all PAUSED, then a read-back from Meta. The step is saved on the proposal before each call and the new id after it. The first problem stops the run; nothing is retried. The read-back compares budgets, pixel, event, end time, status and each ad's copy; every mismatch is named and fails the run.
+- (PAR-22253): an approved `create_campaign_set` now runs: the campaign (daily budget on it), its cap row at once, the ad set with dates and no budget, each creative and ad with a `variants` row, all PAUSED, then a read-back from Meta. The step is saved on the proposal before each call and the new id after it. The first problem stops the run; nothing is retried. The read-back compares budgets, pixel, event, end time, status and each ad's copy; every mismatch is named and fails the run. When one of our own writes fails, the cap row and the brief's link are tried again right after the run and then hourly; one proposal that throws no longer stops the hourly check of the others.
 - (PAR-22253): `resume_campaign` is refused, when proposed and when run, for a campaign from a set that failed, was cut off, is still running or did not match. The owner or an admin clears it on the Ads page ("I checked it, clear it"), which changes nothing in Meta. Meta runs are tested on mocks only, not yet against live Meta. No migration, no capability change. Rollback: deploy the version before; it does not know this refusal, so first check every failed whole campaign in Meta and leave it paused.
 
 ## 0.7.1

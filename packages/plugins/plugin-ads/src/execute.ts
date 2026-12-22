@@ -14,7 +14,7 @@
  */
 import { capImpact, type SpendAddition } from "./budgets.js";
 import { releaseEndedBriefs } from "./briefs-db.js";
-import { runCampaignSet } from "./campaign-set-run.js";
+import { repairSetRecords, runCampaignSet } from "./campaign-set-run.js";
 import { assertSetsMayResume, setFailureText, type SetExecution } from "./campaign-set-state.js";
 import { assertApproverMaySetCap, assertCampaignSetStillHolds } from "./campaign-set.js";
 import { audit, consumeApproval, getAccount, getApproval, getCampaign, getConnection, getProposal, getScope, listApprovals, saveSetExecution, table, transitionProposal, updateProposal, type AccountRow, type ProposalRow } from "./db.js";
@@ -348,6 +348,8 @@ export async function executeProposal(rt: AdsRuntime, actor: ExecuteActor, input
     execution: set ? { ...set } : { startedAt, finishedAt: rt.now().toISOString(), by: actorText(actor), approvalId: approval.id, results },
     error: ok ? null : wrong ?? "Not every part ran.",
   });
+  // A write of our own that failed once is tried once more; the hourly sweep goes on from there. Nothing more is asked of Meta.
+  if (set && !ok) await repairSetRecords(rt, p, set).catch((error) => rt.ctx.logger.error("The cap or the brief of a stopped whole campaign could not be recorded; the hourly check tries again", { proposalId: p.id, error: errorMessage(error) }));
   // A set that failed before it had a campaign gives its brief back.
   if (set && !ok) await releaseEndedBriefs(rt.ctx, rt.companyId);
   await audit(rt.ctx, rt.companyId, { actor: actorText(actor), action: ok ? "write.executed" : "write.failed", scopeKey: p.scope_key, subject: p.id, detail: { kind: p.kind, results: results.map((r) => ({ what: r.what, ok: r.ok, error: r.error })) } });

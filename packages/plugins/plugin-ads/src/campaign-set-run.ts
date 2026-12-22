@@ -10,6 +10,7 @@ import type { SetAd } from "./campaign-set.js";
 import type { SetExecution } from "./campaign-set-state.js";
 import { getCampaignCap, createVariant, saveSetExecution, type AccountRow, type ProposalRow } from "./db.js";
 import { AdsError, errorMessage } from "./domain.js";
+import { formatMoney } from "./money.js";
 import { ProviderError } from "./providers/http.js";
 import type { AccountRef, AdsProvider, CampaignSetState, ProviderEnv, TokenBundle } from "./providers/types.js";
 import type { AdsRuntime } from "./runtime.js";
@@ -49,14 +50,14 @@ function surelyNotDone(error: unknown): boolean {
 const same = (a: string | null, b: string) => (a ?? "").replace(/\r\n/g, "\n").trim() === b.replace(/\r\n/g, "\n").trim();
 
 /** Every way in which what Meta has differs from what was approved, in words. Empty when all of it is right. */
-export function compareSet(x: SetPayload, created: SetExecution["created"], found: CampaignSetState): string[] {
+export function compareSet(x: SetPayload, created: SetExecution["created"], found: CampaignSetState, currency: string): string[] {
   const out: string[] = [];
   const paused = (what: string, status: string) => {
     if (status !== "PAUSED") out.push(`${what} is ${status || "in an unknown state"}, not PAUSED`);
   };
   paused("the campaign", found.campaign.status);
-  if (found.campaign.dailyBudgetMinor !== x.dailyBudgetMinor) out.push(`the campaign's daily budget is ${found.campaign.dailyBudgetMinor ?? "not set"}, not ${x.dailyBudgetMinor} (minor units)`);
-  if (found.campaign.lifetimeBudgetMinor !== null) out.push(`the campaign has a lifetime budget of ${found.campaign.lifetimeBudgetMinor} (minor units) that nobody approved`);
+  if (found.campaign.dailyBudgetMinor !== x.dailyBudgetMinor) out.push(`the campaign's daily budget is ${found.campaign.dailyBudgetMinor === null ? "not set" : formatMoney(found.campaign.dailyBudgetMinor, currency)}, not ${formatMoney(x.dailyBudgetMinor, currency)}`);
+  if (found.campaign.lifetimeBudgetMinor !== null) out.push(`the campaign has a lifetime budget of ${formatMoney(found.campaign.lifetimeBudgetMinor, currency)} that nobody approved`);
 
   if (!found.adSets.some((s) => s.externalId === created.adSetId)) out.push(`the ad set ${created.adSetId} is not in the campaign`);
   for (const s of found.adSets) {
@@ -132,7 +133,7 @@ export async function runCampaignSet(rt: AdsRuntime, p: ProposalRow, t: SetTarge
 
     doing = "Record the campaign's cap";
     if (!(await writeProposalCap(rt, { platform: t.account.platform, externalCampaignId: campaignId, capMinor: x.capMinor, approvedBy: run.approvedBy, proposalId: p.id, scopeKey: p.scope_key }))) throw new AdsError("The approver may no longer set a campaign cap, so none was recorded.", "approver_cannot_set_cap");
-    state.results.push({ what: `Recorded the campaign's cap of ${x.capMinor} (minor units)`, ok: true });
+    state.results.push({ what: `Recorded the campaign's cap of ${formatMoney(x.capMinor, t.account.currency)}`, ok: true });
     doing = "Link the brief to its campaign";
     await linkBriefCampaign(rt.ctx, rt.companyId, p.id, campaignId);
 
@@ -168,7 +169,7 @@ export async function runCampaignSet(rt: AdsRuntime, p: ProposalRow, t: SetTarge
     }
 
     doing = "Read everything back from Meta";
-    state.mismatches = compareSet(x, state.created, await provider.readCampaignSet!(env, token, ref, campaignId));
+    state.mismatches = compareSet(x, state.created, await provider.readCampaignSet!(env, token, ref, campaignId), t.account.currency);
     state.verified = state.mismatches.length === 0;
     if (state.verified) state.results.push({ what: "Read everything back: it is as approved, and paused", ok: true });
     else for (const m of state.mismatches) state.results.push({ what: doing, ok: false, error: m });
@@ -180,14 +181,18 @@ export async function runCampaignSet(rt: AdsRuntime, p: ProposalRow, t: SetTarge
 }
 
 /**
- * A run that was cut off right after its campaign was made may lack the cap row or the brief's link. Both are our own records and are written from what
- * the owner approved; a cap a person set since is left alone. Nothing is asked of Meta.
+ * A run that stopped right after its campaign was made may lack the cap row or the brief's link. Both are our own records and are written from what the
+ * owner approved; a cap a person set since is left alone, and a set a person cleared gets no cap any more. Nothing is asked of Meta. Each is tried even
+ * when the other fails; the first error is thrown after that.
  */
-export async function repairCutOffSet(rt: AdsRuntime, p: ProposalRow, x: SetExecution): Promise<void> {
+export async function repairSetRecords(rt: AdsRuntime, p: ProposalRow, x: SetExecution): Promise<void> {
   const campaignId = x.created.campaignId;
   if (!campaignId) return;
-  await linkBriefCampaign(rt.ctx, rt.companyId, p.id, campaignId);
   const platform = String(p.payload.platform);
-  if (await getCampaignCap(rt.ctx, rt.companyId, platform, campaignId)) return;
-  await writeProposalCap(rt, { platform, externalCampaignId: campaignId, capMinor: Number(p.payload.capMinor), approvedBy: x.approvedBy, proposalId: p.id, scopeKey: p.scope_key });
+  const cap = async () => {
+    if (x.cleared || (await getCampaignCap(rt.ctx, rt.companyId, platform, campaignId))) return;
+    await writeProposalCap(rt, { platform, externalCampaignId: campaignId, capMinor: Number(p.payload.capMinor), approvedBy: x.approvedBy, proposalId: p.id, scopeKey: p.scope_key }, { repair: true });
+  };
+  const failed = (await Promise.allSettled([cap(), linkBriefCampaign(rt.ctx, rt.companyId, p.id, campaignId)])).find((r) => r.status === "rejected");
+  if (failed) throw failed.reason;
 }

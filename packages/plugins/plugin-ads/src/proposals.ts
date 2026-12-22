@@ -12,7 +12,7 @@ import { approvalReviewerBrief, openApprovalIssue, readCompanyRoles, reopenAppro
 import { claimBrief, getBrief, listSources, markBriefBuilt, releaseEndedBriefs, saveProposedBrief, unclaimBrief } from "./briefs-db.js";
 import { capImpact } from "./budgets.js";
 import { assertApproverMaySetCap, assertFieldsCount, normalizeCampaignSet, revisedBrief } from "./campaign-set.js";
-import { repairCutOffSet } from "./campaign-set-run.js";
+import { repairSetRecords } from "./campaign-set-run.js";
 import { setExecutionOf, setFailureText } from "./campaign-set-state.js";
 import { assertClientAdsService } from "./client-service.js";
 import { checkCreative } from "./creative.js";
@@ -28,6 +28,7 @@ import {
   listApprovals,
   listProposals,
   proposalByIssue,
+  setProposalsToRepair,
   transitionProposal,
   updateProposal,
   type ProposalRow,
@@ -710,43 +711,53 @@ export const EXECUTING_STALE_MS = 2 * 3_600_000;
  * Hourly: proposals nobody decided in 7 days expire; an approval that lapsed sends its proposal back to waiting; a run that was cut off is closed
  * as failed, loudly, so it does not read "Running" for ever. Nothing is retried: the approval was used up when the run was claimed, and the
  * platform may or may not have done the change, so a person looks before anything is asked again.
+ * The cap row and the brief's link of a failed whole campaign are our own records, and are completed here. A row that throws is logged and left for the
+ * next hour; the others go on.
  */
 export async function sweepProposals(rt: AdsRuntime): Promise<{ expired: number; lapsed: number; interrupted: number }> {
-  let expired = 0;
-  let lapsed = 0;
-  let interrupted = 0;
+  const done = { expired: 0, lapsed: 0, interrupted: 0 };
+  const guarded = async (p: ProposalRow, work: () => Promise<void>) => {
+    try {
+      await work();
+    } catch (error) {
+      rt.ctx.logger.error("The hourly check of an ads proposal failed; it is tried again next hour", { proposalId: p.id, status: p.status, error: errorMessage(error) });
+    }
+  };
   for (const p of await listProposals(rt.ctx, rt.companyId, { limit: 300 })) {
-    if (p.status === "executing") {
-      const since = p.updated_at ? Date.parse(p.updated_at) : Number.NaN;
-      if (!Number.isFinite(since) || rt.now().getTime() - since <= EXECUTING_STALE_MS) continue;
-      const set = setExecutionOf(p);
-      // Our own records of a campaign that was made: its cap row and its brief. Meta is not asked for anything. Before the run is closed, so that a stop
-      // here leaves it for the next hour.
-      if (set) await repairCutOffSet(rt, p, set);
-      if (await transitionProposal(rt.ctx, rt.companyId, p.id, ["executing"], "failed")) {
-        const why = set ? `The run was cut off before it finished. ${setFailureText(set)}` : "The run was cut off before it recorded a result. The approval was used up when the run started and nothing is retried by itself. The change may or may not have happened in the ad platform: check the campaign there (and the next sync), then ask again with a new proposal if it is still wanted.";
-        await updateProposal(rt.ctx, rt.companyId, p.id, { status: "failed", executedNow: true, execution: { ...(p.execution ?? {}), interrupted: true }, error: why.slice(0, set ? 2000 : 400) });
-        await audit(rt.ctx, rt.companyId, { actor: "system", action: "write.interrupted", scopeKey: p.scope_key, subject: p.id, detail: { kind: p.kind, since: p.updated_at } });
-        await note(rt.ctx, rt.companyId, p.approval_issue_id, `**Run cut off.** ${why}`);
-        await closeRunIssue(rt.ctx, rt.companyId, p.id, `Closed: ${why}`);
-        interrupted += 1;
-      }
-      continue;
-    }
-    if (!OPEN_PROPOSAL_STATUSES.includes(p.status)) continue;
-    if (p.expires_at && Date.parse(p.expires_at) < rt.now().getTime()) {
-      await updateProposal(rt.ctx, rt.companyId, p.id, { status: "expired" });
-      await closeIssue(rt.ctx, rt.companyId, p.approval_issue_id, "cancelled", "Nobody decided this in 7 days, so it expired. Nothing was changed. Ask again if it is still wanted.");
-      await closeIssue(rt.ctx, rt.companyId, p.client_ask_issue_id, "cancelled", "The change expired; no need to ask the client.");
-      await audit(rt.ctx, rt.companyId, { actor: "system", action: "proposal.expired", scopeKey: p.scope_key, subject: p.id });
-      expired += 1;
-    } else if (p.status === "approved") {
-      const before = p.status;
-      const after = await refreshProposal(rt, p.id);
-      if (after.status !== before) lapsed += 1;
-    }
+    await guarded(p, async () => {
+      const what = await sweepOne(rt, p);
+      if (what) done[what] += 1;
+    });
   }
+  for (const p of await setProposalsToRepair(rt.ctx, rt.companyId)) await guarded(p, () => repairSetRecords(rt, p, setExecutionOf(p)!));
   await releaseEndedBriefs(rt.ctx, rt.companyId);
-  return { expired, lapsed, interrupted };
+  return done;
+}
+
+async function sweepOne(rt: AdsRuntime, p: ProposalRow): Promise<"expired" | "lapsed" | "interrupted" | null> {
+  if (p.status === "executing") {
+    const since = p.updated_at ? Date.parse(p.updated_at) : Number.NaN;
+    if (!Number.isFinite(since) || rt.now().getTime() - since <= EXECUTING_STALE_MS) return null;
+    const set = setExecutionOf(p);
+    // Before the run is closed, so that a stop here leaves it for the next hour. Meta is not asked for anything.
+    if (set) await repairSetRecords(rt, p, set);
+    if (!(await transitionProposal(rt.ctx, rt.companyId, p.id, ["executing"], "failed"))) return null;
+    const why = set ? `The run was cut off before it finished. ${setFailureText(set)}` : "The run was cut off before it recorded a result. The approval was used up when the run started and nothing is retried by itself. The change may or may not have happened in the ad platform: check the campaign there (and the next sync), then ask again with a new proposal if it is still wanted.";
+    await updateProposal(rt.ctx, rt.companyId, p.id, { status: "failed", executedNow: true, execution: { ...(p.execution ?? {}), interrupted: true }, error: why.slice(0, set ? 2000 : 400) });
+    await audit(rt.ctx, rt.companyId, { actor: "system", action: "write.interrupted", scopeKey: p.scope_key, subject: p.id, detail: { kind: p.kind, since: p.updated_at } });
+    await note(rt.ctx, rt.companyId, p.approval_issue_id, `**Run cut off.** ${why}`);
+    await closeRunIssue(rt.ctx, rt.companyId, p.id, `Closed: ${why}`);
+    return "interrupted";
+  }
+  if (!OPEN_PROPOSAL_STATUSES.includes(p.status)) return null;
+  if (p.expires_at && Date.parse(p.expires_at) < rt.now().getTime()) {
+    await updateProposal(rt.ctx, rt.companyId, p.id, { status: "expired" });
+    await closeIssue(rt.ctx, rt.companyId, p.approval_issue_id, "cancelled", "Nobody decided this in 7 days, so it expired. Nothing was changed. Ask again if it is still wanted.");
+    await closeIssue(rt.ctx, rt.companyId, p.client_ask_issue_id, "cancelled", "The change expired; no need to ask the client.");
+    await audit(rt.ctx, rt.companyId, { actor: "system", action: "proposal.expired", scopeKey: p.scope_key, subject: p.id });
+    return "expired";
+  }
+  if (p.status !== "approved") return null;
+  return (await refreshProposal(rt, p.id)).status !== p.status ? "lapsed" : null;
 }
 

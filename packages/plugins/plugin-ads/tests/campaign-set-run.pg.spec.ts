@@ -222,6 +222,119 @@ describe.skipIf(!available)("running a whole campaign", () => {
     await expect(askResume(made[0]!)).rejects.toThrow(/has no hard cap/);
   });
 
+  /** Makes our own database refuse the writes that match, from the `from`th (0-based) on, `times` times. */
+  const breakWrites = (match: RegExp, from = 0, times = 1, only: (params?: unknown[]) => boolean = () => true) => {
+    const real = w.ctx.db.execute.bind(w.ctx.db);
+    let seen = 0;
+    const broken = { hits: 0, stop: () => { times = 0; } };
+    vi.spyOn(w.ctx.db, "execute").mockImplementation((async (sql: string, params?: unknown[]) => {
+      if (match.test(sql) && only(params)) {
+        const n = seen++;
+        if (n >= from && n < from + times) { broken.hits += 1; throw new Error("database gone"); }
+      }
+      return real(sql, params);
+    }) as never);
+    return broken;
+  };
+  const recorded = async (p: { briefId: string }) => {
+    expect(await getCampaignCap(w.ctx, COMPANY, "meta", made[0]!)).toMatchObject({ cap_minor: 100_000 });
+    expect(await getBrief(w.ctx, COMPANY, p.briefId)).toMatchObject({ status: "built", campaign_external_id: made[0] });
+  };
+  const SAVE = /SET execution = \$3::jsonb/;
+  const CAP = /INSERT INTO \S*campaign_caps/;
+  const LINK = /ad_briefs\S* SET status = 'built'/;
+
+  // Two saves for each of the 6 creates, and one at the end. The first is before the campaign exists.
+  it.each<[string, RegExp, number, ((params?: unknown[]) => boolean)?]>([
+    ...Array.from({ length: 12 }, (_, i): [string, RegExp, number] => [`save ${i + 2} of the run's state`, SAVE, i + 1]),
+    ["the cap row", CAP, 0],
+    ["the final status", /proposals\S* SET .*status/, 0, (params) => !!params?.includes("executed")],
+    ["the brief's link", LINK, 0],
+    ["the first variant", /INSERT INTO \S*variants/, 0],
+    ["the second variant", /INSERT INTO \S*variants/, 1],
+  ])("our own write of %s fails once: the campaign has its cap and its brief, and a resume is refused", async (_what, match, from, only) => {
+    const p = await approvedSet();
+    at(-1, {});
+    const broken = breakWrites(match, from, 1, only);
+    await run(p).catch(() => undefined);
+    expect(broken.hits).toBe(1);
+    await recorded(p);
+    const sent = calls.length;
+    if ((await row(p.id)).status === "executing") {
+      await w.ctx.db.execute(`UPDATE ${table(w.ctx, "proposals")} SET updated_at = $2 WHERE id = $1`, [p.id, NOW.toISOString()]);
+      await sweepProposals(w.rt(undefined, LATER));
+    }
+    expect((await row(p.id)).status).toBe("failed");
+    expect(await savedIds(p.id)).toEqual(made);
+    await recorded(p);
+    expect(calls).toHaveLength(sent);
+    await syncIn(made[0]!);
+    expect(await code(askResume(made[0]!))).toBe("set_not_cleared");
+  });
+
+  it.each([["the cap row", CAP], ["the brief's link", LINK]])("%s fails for longer: the hourly sweep writes it once it can, without Meta", async (_what, match) => {
+    const p = await approvedSet();
+    at(-1, {});
+    const broken = breakWrites(match, 0, Infinity);
+    expect((await run(p)).status).toBe("failed");
+    await sweepProposals(w.rt(undefined, LATER));
+    expect(broken.hits).toBe(3);
+    broken.stop();
+    await sweepProposals(w.rt(undefined, LATER));
+    await recorded(p);
+    expect(calls).toEqual(["createCampaign"]);
+  });
+
+  it("an approver who may no longer set a cap: no cap, the brief is linked, and the hourly try is not logged as a refusal each time", async () => {
+    const p = await approvedSet();
+    at(0, { after: async () => { w.harness.seed({ accessMembers: [{ id: `${COMPANY}:${OWNER}`, companyId: COMPANY, principalType: "user", principalId: OWNER, status: "active", membershipRole: "member", grants: [] } as never] }); } });
+    const log = vi.spyOn(w.ctx.activity, "log");
+    expect((await run(p)).status).toBe("failed");
+    const refusals = () => log.mock.calls.filter(([entry]) => /^Refused/.test(entry.message)).length;
+    expect(refusals()).toBe(1);
+    await sweepProposals(w.rt(undefined, LATER));
+    expect(refusals()).toBe(1);
+    expect(await getCampaignCap(w.ctx, COMPANY, "meta", made[0]!)).toBeNull();
+    expect(await getBrief(w.ctx, COMPANY, p.briefId)).toMatchObject({ status: "built", campaign_external_id: made[0] });
+  });
+
+  it("a set a person cleared gets its brief linked, but no cap any more", async () => {
+    const p = await approvedSet();
+    at(-1, {});
+    const broken = breakWrites(/INSERT INTO \S*campaign_caps|ad_briefs\S* SET status = 'built'/, 0, Infinity);
+    await run(p);
+    await clearCampaignSet(w.rt(), { proposalId: p.id, userId: OWNER });
+    broken.stop();
+    await sweepProposals(w.rt(undefined, LATER));
+    expect(await getCampaignCap(w.ctx, COMPANY, "meta", made[0]!)).toBeNull();
+    expect(await getBrief(w.ctx, COMPANY, p.briefId)).toMatchObject({ status: "built", campaign_external_id: made[0] });
+  });
+
+  it.each(["executing", "failed"])("one %s set that always throws does not stop the sweep of the others", async (status) => {
+    const ids: string[] = [];
+    at(-1, {});
+    const broken = breakWrites(LINK, 0, Infinity);
+    for (const title of ["Spring kitchens", "Summer kitchens"]) {
+      const p = await approvedSet(title);
+      await run(p);
+      ids.push(p.id);
+    }
+    await w.ctx.db.execute(`UPDATE ${table(w.ctx, "proposals")} SET status = $1, updated_at = $2`, [status, NOW.toISOString()]);
+    // Whichever comes first keeps throwing; the other one can be written.
+    broken.stop();
+    vi.restoreAllMocks();
+    const order = (await w.ctx.db.query<{ id: string }>(`SELECT id FROM ${table(w.ctx, "proposals")} ORDER BY created_at ${status === "executing" ? "DESC" : "ASC"}`)).map((r) => r.id);
+    expect([...order].sort()).toEqual([...ids].sort());
+    const stuck = breakWrites(LINK, 0, Infinity, (params) => !!params?.includes(order[0]));
+    const swept = await sweepProposals(w.rt(undefined, LATER));
+    expect(stuck.hits).toBeGreaterThan(0);
+    expect(swept.interrupted).toBe(status === "executing" ? 1 : 0);
+    expect((await row(order[1]!)).status).toBe("failed");
+    expect((await row(order[0]!)).status).toBe(status);
+    const briefs = await w.ctx.db.query<{ proposal_id: string; status: string }>(`SELECT proposal_id, status FROM ${table(w.ctx, "ad_briefs")}`);
+    expect(Object.fromEntries(briefs.map((b) => [b.proposal_id, b.status]))).toEqual({ [order[0]!]: "proposed", [order[1]!]: "built" });
+  });
+
   it("an error Meta calls passing leaves the step in doubt, a plain no does not", async () => {
     const p = await approvedSet();
     at(1, { before: async () => { throw new ProviderError("Unknown error", { status: 400, code: "1", retryable: true }); } });
@@ -272,7 +385,7 @@ describe.skipIf(!available)("running a whole campaign", () => {
   });
 
   it.each<[string, (s: CampaignSetState) => void, RegExp]>([
-    ["campaign budget", (s) => { s.campaign.dailyBudgetMinor = 20_000; }, /campaign's daily budget is 20000, not 10000/],
+    ["campaign budget", (s) => { s.campaign.dailyBudgetMinor = 20_000; }, /campaign's daily budget is [A-Z]{3} 200\.00, not [A-Z]{3} 100\.00/],
     ["ad set budget", (s) => { s.adSets[0]!.dailyBudgetMinor = 500; }, /has its own budget/],
     ["pixel", (s) => { s.adSets[0]!.pixelId = "9"; }, /pixel is 9, not 444555666/],
     ["event", (s) => { s.adSets[0]!.customEventType = "PURCHASE"; }, /event is PURCHASE, not LEAD/],
@@ -304,6 +417,6 @@ describe.skipIf(!available)("running a whole campaign", () => {
   it("names every mismatch, not only the first", () => {
     const x = { dailyBudgetMinor: 1, pixelId: "p", event: "LEAD", endDate: "2026-10-29", ads: [{ body: "b", headline: "h" }] };
     const found: CampaignSetState = { campaign: { status: "ACTIVE", dailyBudgetMinor: 2, lifetimeBudgetMinor: null }, adSets: [], ads: [{ externalId: "a", status: "PAUSED", body: "b", headline: "z" }] };
-    expect(compareSet(x as never, { campaignId: "c", adSetId: "s", ads: [{ name: "n", creativeId: "k", adId: "a" }] }, found)).toHaveLength(4);
+    expect(compareSet(x as never, { campaignId: "c", adSetId: "s", ads: [{ name: "n", creativeId: "k", adId: "a" }] }, found, "ZAR")).toHaveLength(4);
   });
 });

@@ -1072,6 +1072,18 @@ export async function setProposalsOfCampaign(ctx: PluginContext, companyId: stri
   return rows.map(proposalRow);
 }
 
+/** Failed whole campaigns that were made in Meta while one of our own records lacks: the brief's link, or the cap row (not once a person cleared the set). */
+export async function setProposalsToRepair(ctx: PluginContext, companyId: string): Promise<ProposalRow[]> {
+  const rows = await ctx.db.query<Record<string, unknown>>(
+    `SELECT p.* FROM ${table(ctx, "proposals")} p WHERE p.company_id = $1 AND p.kind = 'create_campaign_set' AND p.status = 'failed' AND p.execution->'created'->>'campaignId' IS NOT NULL AND (
+       EXISTS (SELECT 1 FROM ${table(ctx, "ad_briefs")} b WHERE b.company_id = p.company_id AND b.proposal_id = p.id AND b.status = 'proposed')
+       OR (p.execution->'cleared' IS NULL AND NOT EXISTS (SELECT 1 FROM ${table(ctx, "campaign_caps")} k WHERE k.company_id = p.company_id AND k.platform = p.payload->>'platform' AND k.external_campaign_id = p.execution->'created'->>'campaignId')))
+     ORDER BY p.created_at, p.id`,
+    [companyId],
+  );
+  return rows.map(proposalRow);
+}
+
 /** Notes who cleared a failed whole campaign. False when it is not failed (any more). */
 export async function clearSetProposal(ctx: PluginContext, companyId: string, id: string, cleared: { by: string; at: string; note: string | null }): Promise<boolean> {
   const res = await ctx.db.execute(
@@ -1349,12 +1361,13 @@ function campaignCapRow(r: Record<string, unknown>): CampaignCapRow {
 }
 
 /** One row per campaign. Setting it again changes the cap and who set it; `created_at` (the start of the spend window) stays. */
-export async function upsertCampaignCap(ctx: PluginContext, companyId: string, c: { platform: string; externalCampaignId: string; capMinor: number; setBy: string; proposalId: string | null }): Promise<void> {
-  await ctx.db.execute(
+export async function upsertCampaignCap(ctx: PluginContext, companyId: string, c: { platform: string; externalCampaignId: string; capMinor: number; setBy: string; proposalId: string | null }, options: { keepExisting?: boolean } = {}): Promise<boolean> {
+  const res = await ctx.db.execute(
     `INSERT INTO ${table(ctx, "campaign_caps")} (id, company_id, platform, external_campaign_id, cap_minor, set_by, proposal_id) VALUES ($1, $2, $3, $4, $5, $6, $7)
-     ON CONFLICT (company_id, platform, external_campaign_id) DO UPDATE SET cap_minor = EXCLUDED.cap_minor, set_by = EXCLUDED.set_by, proposal_id = EXCLUDED.proposal_id`,
+     ON CONFLICT (company_id, platform, external_campaign_id) ${options.keepExisting ? "DO NOTHING" : "DO UPDATE SET cap_minor = EXCLUDED.cap_minor, set_by = EXCLUDED.set_by, proposal_id = EXCLUDED.proposal_id"}`,
     [randomUUID(), companyId, c.platform, c.externalCampaignId, c.capMinor, c.setBy, c.proposalId],
   );
+  return res.rowCount > 0;
 }
 
 export async function getCampaignCap(ctx: PluginContext, companyId: string, platform: string, externalCampaignId: string): Promise<CampaignCapRow | null> {

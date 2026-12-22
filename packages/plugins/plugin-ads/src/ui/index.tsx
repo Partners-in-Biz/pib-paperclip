@@ -625,7 +625,7 @@ function ProposalModal({ id, data, run, busy, onClose }: { id: string | null; da
           <Facts
             rows={[
               ["Sign-offs needed", d.signoffs.required.join(" and ")],
-              ["Given", Object.keys(d.signoffs.given).length ? Object.entries(d.signoffs.given).map(([r, g]) => `${r}: ${g.by.replace("user:", "a person")}${g.note ? ` (${g.note})` : ""}`).join("; ") : "None yet"],
+              ["Given", Object.keys(d.signoffs.given).length ? Object.entries(d.signoffs.given).map(([r, g]) => `${r}: ${g.by.replace(/^user:.*/, "a person")}${g.note ? ` (${g.note})` : ""}`).join("; ") : "None yet"],
               ["Still needed", d.signoffs.missing.length ? d.signoffs.missing.join(", ") : "Nothing"],
               ...(d.signoffs.refused ? ([["Refused", `${d.signoffs.refused.by}${d.signoffs.refused.note ? `: ${d.signoffs.refused.note}` : ""}`]] as Array<[string, ReactNode]>) : []),
               ["Next", d.next],
