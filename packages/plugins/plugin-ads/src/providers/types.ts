@@ -84,6 +84,22 @@ export interface InsightRow {
   valueMinor: number;
 }
 
+/** One ad's numbers for one day (Meta only). */
+export interface AdInsightRow {
+  campaignExternalId: string;
+  adExternalId: string;
+  /** `YYYY-MM-DD` in the account's own timezone. */
+  day: string;
+  spendMinor: number;
+  impressions: number;
+  clicks: number;
+  frequency: number;
+  /** Counted the same way as the campaign row. */
+  conversions: number;
+  /** Meta's own lists, so one named event can be counted (`resultOf`). */
+  raw: { actions?: unknown; conversions?: unknown };
+}
+
 export interface AdPolicyRow {
   externalId: string;
   name: string;
@@ -258,6 +274,8 @@ export interface AdsProvider {
   listAccounts(env: ProviderEnv, token: TokenBundle): Promise<ProviderAdAccount[]>;
   listCampaigns(env: ProviderEnv, token: TokenBundle, account: AccountRef): Promise<CampaignInfo[]>;
   insights(env: ProviderEnv, token: TokenBundle, account: AccountRef, range: { since: string; until: string }): Promise<InsightRow[]>;
+  /** Per ad and day. Absent on a platform that is not read at ad level. */
+  adInsights?(env: ProviderEnv, token: TokenBundle, account: AccountRef, range: { since: string; until: string }): Promise<AdInsightRow[]>;
   listAds(env: ProviderEnv, token: TokenBundle, account: AccountRef): Promise<AdPolicyRow[]>;
   accountCaps(env: ProviderEnv, token: TokenBundle, account: AccountRef): Promise<AccountCaps>;
   campaignHealth(env: ProviderEnv, token: TokenBundle, account: AccountRef, campaignExternalIds: string[]): Promise<CampaignHealth[]>;

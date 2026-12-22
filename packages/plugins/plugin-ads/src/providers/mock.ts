@@ -7,7 +7,7 @@
 import { AdsError } from "../domain.js";
 import { ProviderError } from "./http.js";
 import type { StoredPlatform } from "../platforms.js";
-import type { AccountCaps, AccountRef, ChildActivation, AddKeywordsRequest, AdPolicyRow, AdsProvider, CampaignHealth, CampaignInfo, CreateAdCreativeRequest, CreateAdGroupRequest, CreateAdRequest, CreateCampaignRequest, CreateResponsiveSearchAdRequest, InsightRow, ProviderAdAccount, TokenBundle } from "./types.js";
+import type { AccountCaps, AccountRef, ChildActivation, AddKeywordsRequest, AdInsightRow, AdPolicyRow, AdsProvider, CampaignHealth, CampaignInfo, CreateAdCreativeRequest, CreateAdGroupRequest, CreateAdRequest, CreateCampaignRequest, CreateResponsiveSearchAdRequest, InsightRow, ProviderAdAccount, TokenBundle } from "./types.js";
 
 export interface MockWrite {
   op: "create" | "status" | "budget" | "upload_image" | "upload_video" | "create_adset" | "create_ad_creative" | "create_ad" | "adGroup" | "keywords" | "responsive_search_ad" | "activate_children";
@@ -66,6 +66,8 @@ export class MockAdsProvider implements AdsProvider {
   campaigns: Record<string, CampaignInfo[]> = {};
   /** Fixed rows per account (tests). An account without any gets generated demo numbers. */
   insightRows: Record<string, InsightRow[]> = {};
+  /** Ad-level rows per account (tests). None are generated. */
+  adInsightRows: Record<string, AdInsightRow[]> = {};
   ads: AdPolicyRow[] = [];
   /** Per campaign: the paused ad sets and ads a resume switches on (tests). */
   children: Record<string, ChildActivation> = {};
@@ -76,7 +78,7 @@ export class MockAdsProvider implements AdsProvider {
   createStatuses: Array<{ op: string; status: string | undefined }> = [];
   reads: string[] = [];
   /** Set to make the next call of that kind throw. */
-  failNext: Partial<Record<"insights" | "listAccounts" | "listCampaigns" | "listAds" | "create" | "status" | "budget" | "refresh" | "caps" | "health" | "adGroup" | "keywords" | "responsiveSearchAd" | "children", ProviderError | AdsError>> = {};
+  failNext: Partial<Record<"insights" | "adInsights" | "listAccounts" | "listCampaigns" | "listAds" | "create" | "status" | "budget" | "refresh" | "caps" | "health" | "adGroup" | "keywords" | "responsiveSearchAd" | "children", ProviderError | AdsError>> = {};
   refreshed = 0;
   /** The clock the demo token expiry follows (tests move it). */
   clock: () => Date = () => new Date();
@@ -150,6 +152,12 @@ export class MockAdsProvider implements AdsProvider {
       for (let t = Date.parse(`${range.since}T00:00:00Z`); t <= Date.parse(`${range.until}T00:00:00Z`); t += 86_400_000) out.push(demoDay(account.externalId, campaign, new Date(t).toISOString().slice(0, 10)));
     }
     return out;
+  }
+
+  async adInsights(_env: unknown, _token: TokenBundle, account: AccountRef, range: { since: string; until: string }) {
+    this.reads.push(`adInsights:${account.externalId}:${range.since}:${range.until}`);
+    this.maybeFail("adInsights");
+    return (this.adInsightRows[account.externalId] ?? []).filter((r) => r.day >= range.since && r.day <= range.until);
   }
 
   async listAds(_env: unknown, _token: TokenBundle, account: AccountRef) {

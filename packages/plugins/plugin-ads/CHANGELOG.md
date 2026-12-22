@@ -1,5 +1,9 @@
 # Ads changelog
 
+## 0.6.4
+
+- src-only (PAR-22250): the sync also reads Meta ad-level numbers, one row per ad and day, into `ad_daily`; a failure there never fails the campaign sync. The campaign read also requests `conversions`, and Schedule is last in the default result list, so an account that only records Schedule starts showing results. Rows that already counted another event do not change. New `resultOf(row, event)` counts one named pixel event (LEAD, SCHEDULE, COMPLETE_REGISTRATION, PURCHASE). Not yet proven against live Meta. No migration, no capability change. Rollback: deploy the version before. (0.6.3 is taken by PR #1956.)
+
 ## 0.6.2
 
 - src-only (PAR-22249): a Meta creative (image or video) is sent to `/adcreatives` with `name` and `object_story_spec` as top-level fields, not wrapped in one `creative` field. Not yet proven by a live Meta write. No migration, no capability change. Rollback: deploy 0.6.1.

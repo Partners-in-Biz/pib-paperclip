@@ -6,7 +6,7 @@ import { sealJson } from "@partnersinbiz/pib-plugin-kit";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { discoverAccounts, registerAccount, removeAccount } from "../src/accounts.js";
 import { refreshAllConnections, tokenFor } from "../src/connections.js";
-import { budgetOverrides, dailyRows, getAccount, getConnection, getScope, insertAccount, insertConnection, listAccounts, listLedger, listCampaigns, setBudgetOverride, updateAccount } from "../src/db.js";
+import { budgetOverrides, dailyRows, getAccount, getConnection, getScope, insertAccount, insertConnection, listAccounts, listAdDaily, listLedger, listCampaigns, setBudgetOverride, updateAccount } from "../src/db.js";
 import { AdsError } from "../src/domain.js";
 import { ProviderError } from "../src/providers/http.js";
 import { summaryRecord } from "../src/records.js";
@@ -382,6 +382,38 @@ describe.skipIf(!available)("sign-in tokens", () => {
     expect(conn.token_enc).not.toContain("old-access");
     const dump = JSON.stringify((await pg.client.query(`SELECT * FROM ${w.ctx.db.namespace}.connections`)).rows);
     expect(dump).not.toContain("old-access");
+  });
+});
+
+describe.skipIf(!available)("ad-level numbers", () => {
+  const adRow = (ad: string, day: string, conversions: number) => ({ campaignExternalId: "c1", adExternalId: ad, day, spendMinor: 4000, impressions: 800, clicks: 30, frequency: 1.5, conversions, raw: {} });
+  const setup = async () => {
+    await pg.reset();
+    const w = await world(pg);
+    const a = await w.account({ externalId: "ext-1", currency: "ZAR" });
+    w.mock.campaigns["ext-1"] = [campaign("c1")];
+    w.mock.insightRows["ext-1"] = [row("c1", "2026-10-14", 10_000)];
+    return { w, accountId: a.accountId, sync: async () => syncAccount(w.rt(), (await getAccount(w.ctx, COMPANY, a.accountId))!) };
+  };
+
+  it("a sync fills ad_daily, a re-read rewrites it, and campaign spend and the ledger ignore it", async () => {
+    const { w, accountId, sync } = await setup();
+    w.mock.adInsightRows["ext-1"] = [adRow("a1", "2026-10-14", 2), adRow("a2", "2026-10-14", 0)];
+    expect(await sync()).toMatchObject({ ok: true, ledgerEntries: 1 });
+    w.mock.adInsightRows["ext-1"] = [adRow("a1", "2026-10-14", 3), adRow("a2", "2026-10-14", 0)];
+    expect(await sync()).toMatchObject({ ok: true, ledgerEntries: 0 });
+    const stored = await listAdDaily(w.ctx, COMPANY, accountId, "c1", "2026-10-01");
+    expect(stored.map((r) => [r.adExternalId, r.day, r.spendMinor, r.conversions, r.frequency]).sort()).toEqual([["a1", "2026-10-14", 4000, 3, 1.5], ["a2", "2026-10-14", 4000, 0, 1.5]]);
+    expect((await dailyRows(w.ctx, COMPANY, "2026-10-01", accountId)).map((r) => r.spend)).toEqual([10_000]);
+    expect(await listLedger(w.ctx, COMPANY, {})).toHaveLength(1);
+  });
+
+  it("a failed ad-level read leaves the campaign sync green", async () => {
+    const { w, accountId, sync } = await setup();
+    w.mock.failNext.adInsights = new ProviderError("ad-level read refused");
+    expect(await sync()).toMatchObject({ ok: true, ledgerEntries: 1 });
+    expect((await getAccount(w.ctx, COMPANY, accountId))!.last_sync_ok_at).not.toBeNull();
+    expect(await listAdDaily(w.ctx, COMPANY, accountId, "c1", "2026-10-01")).toEqual([]);
   });
 });
 

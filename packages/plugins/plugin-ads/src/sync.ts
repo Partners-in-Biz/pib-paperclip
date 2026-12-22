@@ -7,7 +7,7 @@
  * lasts 7 days), or whose platform was down, would otherwise come back with a hole in its numbers and every month-to-date figure (cap pacing, the
  * 90% pause request, the over-cap check) would understate spend. Only a read that covered all of that window moves the "last good read" forward.
  */
-import { audit, dailyRows, getConnection, listAccounts, recordDaily, updateAccount, updateConnection, upsertAd, upsertCampaign, type AccountRow } from "./db.js";
+import { audit, dailyRows, getConnection, listAccounts, recordAdDaily, recordDaily, updateAccount, updateConnection, upsertAd, upsertCampaign, type AccountRow } from "./db.js";
 import { addDays, daysBetween, monthOf, monthStart, todayIn } from "./dates.js";
 import { errorMessage } from "./domain.js";
 import { markConnected, markNeedsReconnect, tokenFor } from "./connections.js";
@@ -113,6 +113,15 @@ export async function syncAccount(rt: AdsRuntime, account: AccountRow, options: 
         if (old.day > until || seen.has(`${old.campaign_external_id}|${old.day}`) || (old.spend === 0 && old.impressions === 0 && old.clicks === 0 && old.installs === 0)) continue;
         ledgerEntries += (await recordDaily(rt.ctx, rt.companyId, account, { campaignExternalId: old.campaign_external_id, day: old.day, spendMinor: 0, impressions: 0, clicks: 0, conversions: 0, installs: 0, valueMinor: 0 })).ledgerEntry ? 1 : 0;
       }
+    }
+
+    try {
+      for (const { raw: _raw, ...row } of (await provider.adInsights?.(env, token, ref, { since, until })) ?? []) {
+        await recordAdDaily(rt.ctx, rt.companyId, { ...row, accountId: account.id, currency: account.currency });
+      }
+    } catch (error) {
+      // Ad-level numbers feed no spend, cap or ledger figure, so a failed read never fails the campaign sync.
+      rt.ctx.logger.info("Ads ad-level read failed (non-fatal)", { accountId: account.id, error: errorMessage(error) });
     }
 
     let adsCount = 0;

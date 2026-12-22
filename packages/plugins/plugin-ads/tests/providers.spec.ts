@@ -6,7 +6,7 @@ import { describe, expect, it } from "vitest";
 import { AdsError } from "../src/domain.js";
 import { googleProvider, GOOGLE_SCOPE } from "../src/providers/google.js";
 import { ProviderError, platformMessage, redactSecrets } from "../src/providers/http.js";
-import { conversionOf, DEFAULT_CONVERSION_ACTIONS, metaProvider } from "../src/providers/meta.js";
+import { conversionOf, DEFAULT_CONVERSION_ACTIONS, metaProvider, resultOf } from "../src/providers/meta.js";
 import type { ProviderApp, ProviderEnv } from "../src/providers/types.js";
 
 interface Seen {
@@ -112,6 +112,7 @@ describe("Meta: reading", () => {
     expect(rows).toEqual([{ campaignExternalId: "c1", campaignName: "Leads", day: "2026-10-14", spendMinor: 12_345, impressions: 10_000, clicks: 250, conversions: 7, valueMinor: 70_050 }]);
     const url = new URL(seen[0]!.url);
     expect(url.searchParams.get("level")).toBe("campaign");
+    expect(url.searchParams.get("fields")!.split(",")).toContain("conversions");
     expect(url.searchParams.get("time_increment")).toBe("1");
     expect(JSON.parse(url.searchParams.get("time_range")!)).toEqual({ since: "2026-10-12", until: "2026-10-14" });
     expect(seen[0]!.headers.Authorization).toBe(`Bearer ${token.accessToken}`);
@@ -137,6 +138,45 @@ describe("Meta: reading", () => {
     expect(conversionOf(row, "ZAR", ["lead"])).toEqual({ conversions: 9, valueMinor: 0 });
     expect(conversionOf({ actions: [{ action_type: "link_click", value: "5" }] }, "ZAR", [])).toEqual({ conversions: 0, valueMinor: 0 });
     expect(DEFAULT_CONVERSION_ACTIONS[0]).toBe("omni_purchase");
+  });
+
+  it("counts Schedule last, from either field, without changing rows that already count another event", () => {
+    expect(DEFAULT_CONVERSION_ACTIONS.slice(-2)).toEqual(["schedule_website", "schedule_total"]);
+    const scheduled = [{ action_type: "schedule_total", value: "4" }];
+    expect(conversionOf({ conversions: scheduled }, "ZAR", [])).toEqual({ conversions: 4, valueMinor: 0 });
+    expect(conversionOf({ actions: scheduled }, "ZAR", [])).toEqual({ conversions: 4, valueMinor: 0 });
+    expect(conversionOf({ actions: [{ action_type: "lead", value: "7" }], conversions: scheduled }, "ZAR", [])).toEqual({ conversions: 7, valueMinor: 0 });
+    // A key only in `conversions` never displaces one the row already had in `actions`, whatever the order says.
+    expect(conversionOf({ actions: [{ action_type: "complete_registration", value: "2" }], conversions: [{ action_type: "omni_purchase", value: "9" }] }, "ZAR", []).conversions).toBe(2);
+  });
+
+  it("resultOf counts only the event asked for: first matching key, never a sum, and no mapping is not zero", () => {
+    const row = {
+      actions: [{ action_type: "lead", value: "9" }, { action_type: "offsite_conversion.fb_pixel_lead", value: "6" }],
+      conversions: [{ action_type: "schedule_total", value: "5" }, { action_type: "schedule_website", value: "3" }],
+    };
+    expect(resultOf(row, "LEAD")).toBe(6);
+    expect(resultOf(row, "Schedule")).toBe(3);
+    expect(resultOf({ actions: [{ action_type: "schedule_total", value: "5" }] }, "SCHEDULE")).toBe(5);
+    expect(resultOf({ actions: [{ action_type: "lead", value: "9" }] }, "SCHEDULE")).toBe(0);
+    expect(resultOf(row, "PURCHASE")).toBe(0);
+    expect(resultOf(row, "CONTACT")).toBe("no mapping");
+    expect(resultOf(row, "toString")).toBe("no mapping");
+  });
+
+  it("reads ad insights one row per ad and day, asking for actions and conversions", async () => {
+    const { fetchImpl, seen } = scripted([
+      [/\/act_123456\/insights\?/, { body: { data: [
+        { campaign_id: "c1", ad_id: "a1", date_start: "2026-10-14", spend: "12.50", impressions: "1000", clicks: "20", frequency: "1.25", account_currency: "ZAR", conversions: [{ action_type: "schedule_website", value: "2" }] },
+        { campaign_id: "c1", date_start: "2026-10-14", spend: "1" },
+      ] } }],
+    ]);
+    const rows = await metaProvider.adInsights!(env(metaApp(), fetchImpl), token, accountRef, { since: "2026-10-12", until: "2026-10-14" });
+    expect(rows).toEqual([{ campaignExternalId: "c1", adExternalId: "a1", day: "2026-10-14", spendMinor: 1250, impressions: 1000, clicks: 20, frequency: 1.25, conversions: 2, raw: { conversions: [{ action_type: "schedule_website", value: "2" }] } }]);
+    const url = new URL(seen[0]!.url);
+    expect(url.searchParams.get("level")).toBe("ad");
+    expect(url.searchParams.get("time_increment")).toBe("1");
+    expect(url.searchParams.get("fields")!.split(",")).toEqual(expect.arrayContaining(["ad_id", "actions", "conversions"]));
   });
 
   it("maps campaign status and budgets (budgets are already minor units)", async () => {
