@@ -1,5 +1,11 @@
 # Prospecting changelog
 
+## 0.25.0 (W2-19, PAR-21570: data for the owner settings panel)
+
+- New read action `prospecting.settings-view` (access: `prospecting.settings` view): source policies with the age of `terms_checked_on`, native discovery, the notice window, vendor settings and the pilot spend counter. It writes nothing. Each part fails closed on its own. An agent gets `canEdit: false`; every write action still refuses agents.
+- A source policy now also carries `globalStatus`, the widest status a company row may choose.
+- No migration, no new capability. Deploy Prospecting first, then Campaigns 0.59.0. Rollback: deploy the previous version (the panel says it cannot be read).
+
 ## 0.24.0 (S5-07, PAR-22266: the promoted contacts of one approval)
 
 - A tranche request from Campaigns may name an `approvalId`. The answer then adds `promoted`: the CRM contacts added under that approval, each with its verified email, and how many are still pending. A promoted row with no contact id counts as pending. It reads only: nothing is bound or changed.

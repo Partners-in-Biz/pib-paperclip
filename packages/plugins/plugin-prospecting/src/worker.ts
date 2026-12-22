@@ -26,6 +26,7 @@ import { NOTICE_WINDOW_PERSON_ONLY, NoticeWindowError, setNoticeWindow } from ".
 import { NATIVE_DISCOVERY_PERSON_ONLY, NativeDiscoveryError, setNativeDiscovery } from "./native-discovery.js";
 import { ADAPTER_SETTING_PERSON_ONLY, setAdapterSetting } from "./vendors/settings.js";
 import { VendorError } from "./vendors/registry.js";
+import { settingsView } from "./settings-view.js";
 import { recordManualSpend, setSpendCap, SPEND_CAP_OWNER_ONLY, SPEND_RECORD_PERSON_ONLY, SPEND_SWEEP_JOB_KEY, SpendError, sweepSpend } from "./spend.js";
 
 function requiredCompany(context: PluginPerformActionContext): string {
@@ -129,6 +130,11 @@ const plugin = definePlugin({
       });
     }
     guard.action("prospecting.status", async (_params, context) => prospectingStatus(ctx, requiredCompany(context)));
+    // The owner settings panel (W2-19): read only. An agent gets the same data with no rights; the writes below refuse it.
+    guard.action("prospecting.settings-view", async (_params, context) => {
+      const canSetCap = (await spendCapRefusal(ctx, context)) === null;
+      return settingsView(ctx, requiredCompany(context), { canEdit: signedInUserId(context) !== null, canSetCap });
+    });
     // The Campaigns Leads tab (W1-20): list, reject, accept a tranche. A refusal is an answer, never a thrown 500.
     const leadsAction = (name: string, run: (companyId: string, params: Record<string, unknown>) => Promise<unknown>) =>
       guard.action(name, async (params, context) => {

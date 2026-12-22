@@ -63,6 +63,8 @@ export interface EffectivePolicy {
   termsCheckedOn: string | null;
   termsAgeDays: number | null;
   hasCompanyRow: boolean;
+  /** The global row's status: the widest a company row may choose. */
+  globalStatus: PolicyStatus;
 }
 
 const COLUMNS = `id, company_id, source_key, status, min_interval_ms, max_pages, may_store_fields, to_char(terms_checked_on, 'YYYY-MM-DD') AS terms_checked_on, checked_by, notes`;
@@ -86,7 +88,7 @@ export function normaliseSourceKey(value: unknown): string | null {
 
 /** Pure: the effective policy of one source from its global row and the company's own row. Default deny. */
 export function resolvePolicy(sourceKey: string, global: PolicyRow | null, company: PolicyRow | null, now: Date = new Date()): EffectivePolicy {
-  const base = { sourceKey, minIntervalMs: null, maxPages: null, mayStoreFields: [] as string[], termsCheckedOn: null, termsAgeDays: null, hasCompanyRow: company !== null };
+  const base = { sourceKey, minIntervalMs: null, maxPages: null, mayStoreFields: [] as string[], termsCheckedOn: null, termsAgeDays: null, hasCompanyRow: company !== null, globalStatus: asStatus(global?.status) };
   const refuse = (code: RefusalCode, reason: string, extra: Partial<EffectivePolicy> = {}): EffectivePolicy => ({ ...base, status: "refused", allowed: false, code, reason, ...extra });
   if (!global) return refuse("unknown_source", "No policy row for this source: an unknown source is refused.");
   const status = company ? (RANK[asStatus(company.status)] < RANK[asStatus(global.status)] ? asStatus(company.status) : asStatus(global.status)) : asStatus(global.status);

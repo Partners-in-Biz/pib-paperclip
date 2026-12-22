@@ -1,6 +1,6 @@
 import { withHelp } from "./help-page.js";
 import { snapshotPlaceholder } from "./placeholder.js";
-import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
 import {
   DataTable,
   useHostLocation,
@@ -54,6 +54,7 @@ import { CampaignsOverview, STATUS_LABEL, StatusPill, awaitingApproval, percent 
 import { WeeklyReview } from "./weekly-review.js";
 import { OutreachRulesEditor, type RulesChangeResult } from "./outreach-rules.js";
 import type { RulesView } from "../outreach-editor.js";
+import { LeadSourcingPanel } from "./lead-sourcing.js";
 import { runCrmAction, type AddPeopleApi, type ApplyResult, type ClientLeadsResult, type CrmCall, type ImportCounts, type ListMember, type PickResult, type PreviewResult } from "./add-people.js";
 import { prospectingCall, type LeadsApi, type LeadsPageData, type PromoteOutcome } from "./leads.js";
 import { CampaignDetail, ModePill, audienceText, type CampaignDetailData } from "./detail.js";
@@ -322,6 +323,12 @@ function CampaignsPageBody({ context }: PluginPageProps) {
   const [stepTemplate, setStepTemplate] = useState("");
   const [stepBody, setStepBody] = useState("");
   const [stepDelay, setStepDelay] = useState("0");
+
+  // The lead sourcing panel's Prospecting calls (W2-19), stable so the panel loads once.
+  const prospectingRun = useCallback(
+    (action: string, params: Record<string, unknown>) => runCrmAction(context.companyId!, prospectingCall(action, params)),
+    [context.companyId],
+  );
 
   async function refresh() {
     setSnapshot((await load({ client: scope, uiBase: await resolvePluginUiBase(PLUGIN_ID, import.meta.url) })) as Snapshot);
@@ -722,6 +729,7 @@ function CampaignsPageBody({ context }: PluginPageProps) {
       {tab === "preferences" ? (
         <OutreachRulesEditor load={() => loadRules({}) as Promise<RulesView>} change={(input) => changeRule(input) as Promise<RulesChangeResult>} />
       ) : null}
+      {tab === "preferences" && context.companyId ? <LeadSourcingPanel key={context.companyId} run={prospectingRun} /> : null}
 
       {tab === "campaigns" ? (
         <div style={{ display: "grid", gap: 12 }}>
