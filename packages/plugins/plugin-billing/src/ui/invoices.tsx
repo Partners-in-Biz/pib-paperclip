@@ -572,10 +572,24 @@ export function InvoiceDrawer({ invoiceId, onClose }: { invoiceId: string; onClo
 
       <Modal open={dialog === "pop"} title="Upload proof of payment" description="The invoice waits for a person to check the bank; nothing is recorded until then." onClose={() => setDialog(null)} footer={<Button type="button" variant="secondary" onClick={() => setDialog(null)}>Close</Button>}>
         <Field label={`Amount the customer says they paid (${cur})`}><Input value={amount} onChange={(e) => setAmount(e.target.value)} /></Field>
-        <FilePicker label="Choose PDF or image" disabled={busy} onFile={(file) => void act(async () => {
-          const up = await uploadFile(call, "pop", file);
-          await call("billing.register-pop", { invoiceId: inv.id, key: up.key, fileName: up.fileName, mime: up.mime, ...(amount ? { amountMinor: toMinor(amount) } : {}) });
-        }, "Proof of payment uploaded. A check issue was opened.")} />
+        <FilePicker label="Choose PDF or image" disabled={busy} onFile={(file) => {
+          setBusy(true);
+          void (async () => {
+            try {
+              const up = await uploadFile(call, "pop", file);
+              const res = await call<{ popId: string; created: boolean; issueId: string | null }>("billing.register-pop", { invoiceId: inv.id, key: up.key, fileName: up.fileName, mime: up.mime, ...(amount ? { amountMinor: toMinor(amount) } : {}) });
+              await reload();
+              say(res.created
+                ? "Proof of payment uploaded. A check issue was opened."
+                : "Proof of payment replaced on the existing pending check. Click 'Money is in' once it reflects in the bank.");
+              setDialog(null);
+            } catch (error: unknown) {
+              say(errorText(error));
+            } finally {
+              setBusy(false);
+            }
+          })();
+        }} />
       </Modal>
 
       <Modal open={dialog === "credit"} title="Credit note" description="Applied to what this invoice still owes; anything above stays with the customer as credit." onClose={() => setDialog(null)} footer={<>

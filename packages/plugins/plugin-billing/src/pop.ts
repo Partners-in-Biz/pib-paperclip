@@ -152,13 +152,14 @@ export async function recordPop(ctx: PluginContext, pop: NewPop, settings: Billi
     if (existing) {
       if (!pop.mailMessageId || existing.mail_message_id !== pop.mailMessageId) {
         const mergedAttachments = mergeAttachments(asArray(existing.attachments), pop.attachments ?? []);
+        const replaceFile = pop.source === "upload" && Boolean(pop.fileKey);
         await ctx.db.execute(
           `UPDATE ${table(ctx, "pops")}
               SET attachments = $2::jsonb,
-                  file_key = COALESCE(file_key, $3),
-                  file_name = COALESCE(file_name, $4),
-                  file_mime = COALESCE(file_mime, $5),
-                  amount_minor = COALESCE(amount_minor, $6),
+                  file_key = CASE WHEN $9 THEN $3 ELSE COALESCE(file_key, $3) END,
+                  file_name = CASE WHEN $9 THEN $4 ELSE COALESCE(file_name, $4) END,
+                  file_mime = CASE WHEN $9 THEN $5 ELSE COALESCE(file_mime, $5) END,
+                  amount_minor = CASE WHEN $9 THEN COALESCE($6, amount_minor) ELSE COALESCE(amount_minor, $6) END,
                   reference = COALESCE(reference, $7),
                   paid_on = COALESCE(paid_on, $8::date)
             WHERE id = $1 AND status = 'pending'`,
@@ -171,6 +172,7 @@ export async function recordPop(ctx: PluginContext, pop: NewPop, settings: Billi
             pop.amountMinor ?? null,
             pop.reference ?? null,
             pop.paidOn ?? null,
+            replaceFile,
           ],
         );
         if (existing.issue_id) {
