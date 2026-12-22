@@ -1739,7 +1739,9 @@ Per-agent schedule fields in `adapter_config`:
 
 The instance setting `general.maxConcurrentRuns` (integer `1..500`, unset by default) also limits
 normal runs across every agent and company. Agent limits stay as ceilings inside that shared pool.
-A freed slot goes to the agent whose startable run has waited longest. Voice turns use their
+A freed slot goes first to an agent with a startable run on a `critical` issue, then to the agent
+whose startable run has waited longest. An agent's own queue follows the same rule. A run that has
+waited two hours goes ahead even of critical work. Voice turns use their
 reserved slot and neither take nor wait for a shared slot. Lowering the limit does not stop running work.
 
 Scheduler must skip invocation when:

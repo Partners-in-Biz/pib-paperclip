@@ -7,6 +7,8 @@ import {
   companies,
   createDb,
   heartbeatRuns,
+  issueRelations,
+  issues,
 } from "@paperclipai/db";
 import {
   getEmbeddedPostgresTestSupport,
@@ -15,6 +17,8 @@ import {
 import { heartbeatService } from "../services/heartbeat.ts";
 import { instanceSettingsService } from "../services/instance-settings.ts";
 import {
+  CRITICAL_RUN_YIELD_AGE_MS,
+  criticalRunsFirst,
   rankWaitingAgents,
   reserveInstanceRunSlot,
   resetInstanceRunLimitStateForTests,
@@ -52,6 +56,22 @@ vi.mock("../adapters/index.ts", async () => {
 
 const embeddedPostgresSupport = await getEmbeddedPostgresTestSupport();
 const describeEmbeddedPostgres = embeddedPostgresSupport.supported ? describe : describe.skip;
+
+describe("criticalRunsFirst", () => {
+  it("puts critical runs first and lets an overdue run go ahead of them", () => {
+    const now = Date.parse("2026-12-22T12:00:00.000Z");
+    const run = (id: string, ageMs: number, critical = false) => ({ id, critical, createdAt: new Date(now - ageMs) });
+    const minute = 60_000;
+    const ordered = criticalRunsFirst([
+      run("overdue", CRITICAL_RUN_YIELD_AGE_MS),
+      run("aged", 60 * minute),
+      run("critical-older", 30 * minute, true),
+      run("young", 5 * minute),
+      run("critical-young", minute, true),
+    ], now);
+    expect(ordered.map((entry) => entry.id)).toEqual(["overdue", "critical-older", "critical-young", "aged", "young"]);
+  });
+});
 
 describe("rankWaitingAgents", () => {
   it("puts the longest wait first and agents with only passed-over runs last", () => {
@@ -115,7 +135,9 @@ describeEmbeddedPostgres("instance run limit", () => {
   }
 
   /** `minutesAgo` sets the queue position. A system wake without members cannot be claimed (422). */
-  async function queueRun(agent: { companyId: string; agentId: string }, minutesAgo: number, claimable = true) {
+  async function queueRun(
+    agent: { companyId: string; agentId: string }, minutesAgo: number, claimable = true, issueId?: string,
+  ) {
     const wakeupRequestId = randomUUID();
     const runId = randomUUID();
     await db.insert(agentWakeupRequests).values({
@@ -129,8 +151,16 @@ describeEmbeddedPostgres("instance run limit", () => {
     await db.insert(heartbeatRuns).values({
       id: runId, ...agent, invocationSource: "on_demand", triggerDetail: "manual", status: "queued",
       wakeupRequestId, createdAt: new Date(Date.now() - minutesAgo * 60_000),
+      ...(issueId ? { contextSnapshot: { issueId } } : {}),
     });
     return runId;
+  }
+
+  async function insertIssue(agent: { companyId: string; agentId: string }, priority: string) {
+    const [issue] = await db.insert(issues).values({
+      companyId: agent.companyId, title: `A ${priority} task`, status: "todo", priority, assigneeAgentId: agent.agentId,
+    }).returning();
+    return issue!.id;
   }
 
   async function idsWithStatus(status: string) {
@@ -175,6 +205,41 @@ describeEmbeddedPostgres("instance run limit", () => {
 
     await finish(b1);
     await vi.waitFor(async () => expect(await idsWithStatus("running")).toEqual([a2]), { timeout: 10_000 });
+  });
+
+  it("gives the slot to critical work before a longer wait", async () => {
+    await setLimit(1);
+    const [a, b] = [await insertAgent(), await insertAgent()];
+    const routine = await queueRun(a, 60, true, await insertIssue(a, "high"));
+    const urgent = await queueRun(b, 1, true, await insertIssue(b, "critical"));
+    await heartbeat.resumeQueuedRuns();
+    expect(await idsWithStatus("running")).toEqual([urgent]);
+    expect(await idsWithStatus("queued")).toEqual([routine]);
+  });
+
+  it("gives the slot to a run that waited two hours before critical work", async () => {
+    await setLimit(1);
+    const [a, b] = [await insertAgent(), await insertAgent()];
+    const overdue = await queueRun(a, 125, true, await insertIssue(a, "low"));
+    const urgent = await queueRun(b, 30, true, await insertIssue(b, "critical"));
+    await heartbeat.resumeQueuedRuns();
+    expect(await idsWithStatus("running")).toEqual([overdue]);
+    expect(await idsWithStatus("queued")).toEqual([urgent]);
+  });
+
+  it("does not let a blocked critical issue pull its agent's other work forward", async () => {
+    await setLimit(1);
+    const [a, b] = [await insertAgent(), await insertAgent()];
+    const blocked = await insertIssue(a, "critical");
+    const blocker = await insertIssue(a, "medium");
+    await db.insert(issueRelations).values({
+      companyId: a.companyId, issueId: blocker, relatedIssueId: blocked, type: "blocks",
+    });
+    await queueRun(a, 2, true, blocked);
+    await queueRun(a, 1);
+    const waiting = await queueRun(b, 10);
+    await heartbeat.resumeQueuedRuns();
+    expect(await idsWithStatus("running")).toEqual([waiting]);
   });
 
   it("keeps the agent's own limit and gives the rest of the pool to others", async () => {
