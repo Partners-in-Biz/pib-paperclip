@@ -367,6 +367,10 @@ const ACTIONS: Record<string, ActionHandler> = {
     const proposal = await markDoneManually(rt, { proposalId: requiredString(p, "proposalId"), userId: v.userId, note: optionalString(p, "note", 400) ?? null });
     return { proposalId: proposal.id, status: proposal.status };
   },
+  "ads.clear-campaign-set": async (_ctx, rt, v, p) => {
+    const proposal = await clearCampaignSet(rt, { proposalId: requiredString(p, "proposalId"), userId: v.userId, note: optionalString(p, "note", 400) ?? null });
+    return { proposalId: proposal.id, status: proposal.status };
+  },
   "ads.execute": async (_ctx, rt, v, p) => {
     const userId = requireUser(v, "runs an approved change from the page");
     const proposalId = requiredString(p, "proposalId");

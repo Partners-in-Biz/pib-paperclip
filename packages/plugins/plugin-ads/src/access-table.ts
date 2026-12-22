@@ -44,6 +44,8 @@ export const ACCESS_TABLE: AccessTable = Object.freeze({
   "ads.remove-account": settings("edit"),
   "ads.set-cap": settings("edit"),
   "ads.set-campaign-cap": settings("edit"),
+  // The handler lets only the owner or an admin through, like the cap.
+  "ads.clear-campaign-set": settings("edit"),
   "ads.set-allow-writes": settings("edit"),
   "ads.set-signoffs": settings("edit"),
   "ads.set-rules": settings("edit"),

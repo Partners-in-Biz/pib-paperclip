@@ -17,11 +17,11 @@ export function capView(row: CampaignCapRow, currency?: string) {
  * so is anyone whose role cannot be read (fail closed). The kit's `resolveAccess` reads the role from the host (`access.members.read`); `bypass` is true only
  * for owner, admin and the local board. Refusals go to the activity log (`activity.log.write`), best effort.
  */
-export async function requireCapSetter(rt: AdsRuntime, userId: string, what: string): Promise<void> {
+export async function requireCapSetter(rt: AdsRuntime, userId: string, what: string, refusal = "Only the company owner or an admin can set a campaign cap."): Promise<void> {
   const access = await resolveAccess(rt.ctx, rt.companyId, { type: "user", userId });
   if (access.bypass) return;
   await rt.ctx.activity.log({ companyId: rt.companyId, message: `Refused: ${userId} tried to ${what} (owner or admin only)`, entityType: "plugin_ads_cap", entityId: userId, metadata: { reason: access.reason ?? "not owner or admin" } }).catch(() => undefined);
-  throw new AdsError("Only the company owner or an admin can set a campaign cap.");
+  throw new AdsError(refusal);
 }
 
 /** Sets (or changes) the cap of a known campaign and returns the row read back from the table. */

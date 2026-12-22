@@ -232,6 +232,7 @@ export async function normalizeProposal(rt: AdsRuntime, scope: ScopeRow, input: 
     if (bad.length === targets.length) throw new AdsError(resume ? "Every campaign named is already active." : "Every campaign named is already paused or archived.");
     const useful = targets.filter((t) => !bad.includes(t));
     if (resume && useful.some((t) => t.dailyBudgetMinor === null)) throw new AdsError("A campaign to resume has no known daily budget, so the cap cannot be checked. Sync the account first.");
+    if (resume) await assertSetsMayResume(rt, useful);
     const names = useful.map((t) => `"${t.campaignName}"`).join(", ");
     return {
       kind,

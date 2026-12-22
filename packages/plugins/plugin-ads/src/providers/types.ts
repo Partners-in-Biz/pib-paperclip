@@ -253,6 +253,13 @@ export interface CampaignHealth {
   /** count of ads currently DISAPPROVED */
   disapprovedAds: number;
 }
+/** What the platform has of one campaign, as set by us (`status` is the configured one, not the effective one). Money in minor units, null when not set. */
+export interface CampaignSetState {
+  campaign: { status: string; dailyBudgetMinor: number | null; lifetimeBudgetMinor: number | null };
+  adSets: Array<{ externalId: string; status: string; dailyBudgetMinor: number | null; lifetimeBudgetMinor: number | null; pixelId: string | null; customEventType: string | null; endTime: string | null }>;
+  ads: Array<{ externalId: string; status: string; body: string | null; headline: string | null }>;
+}
+
 export interface ExchangeResult {
   token: TokenBundle;
   /** Who signed in, for the connection's label (never a secret). */
@@ -293,6 +300,8 @@ export interface AdsProvider {
   setCampaignBudget(env: ProviderEnv, token: TokenBundle, account: AccountRef, campaignExternalId: string, dailyBudgetMinor: number): Promise<void>;
   /** Read: which of these image hashes are in this ad account, with a link to look at each. Optional: a platform without it cannot have a whole campaign proposed. */
   adImages?(env: ProviderEnv, token: TokenBundle, account: AccountRef, hashes: string[]): Promise<Array<{ hash: string; url: string | null }>>;
+  /** Read: a campaign with all its ad sets, ads and copy, to compare with what was approved. Optional: a platform without it cannot run a whole campaign. */
+  readCampaignSet?(env: ProviderEnv, token: TokenBundle, account: AccountRef, campaignExternalId: string): Promise<CampaignSetState>;
   /** Write: upload an image for ads. Returns the image hash. */
   uploadAdImage(env: ProviderEnv, token: TokenBundle, account: AccountRef, params: { filename: string; imageBase64: string }): Promise<{ imageHash: string }>;
   /** Write: upload a video for ads. Returns the video id. */

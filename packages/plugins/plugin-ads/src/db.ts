@@ -1052,6 +1052,35 @@ export async function transitionProposal(ctx: PluginContext, companyId: string, 
   return res.rowCount > 0;
 }
 
+/** Saves how far a whole campaign's run is. `whileExecuting` saves only while the run is still open, and says whether it was. */
+export async function saveSetExecution(ctx: PluginContext, companyId: string, id: string, execution: object, options: { whileExecuting?: boolean } = {}): Promise<boolean> {
+  const res = await ctx.db.execute(
+    `UPDATE ${table(ctx, "proposals")} SET execution = $3::jsonb, updated_at = now() WHERE company_id = $1 AND id = $2${options.whileExecuting ? " AND status = 'executing'" : ""}`,
+    [companyId, id, json(execution)],
+  );
+  return res.rowCount > 0;
+}
+
+/** Whole-campaign runs that made this campaign, or that may have: their campaign call got no answer and asked for this name on this account. */
+export async function setProposalsOfCampaign(ctx: PluginContext, companyId: string, c: { accountId: string; campaignExternalId: string; name: string }): Promise<ProposalRow[]> {
+  const rows = await ctx.db.query<Record<string, unknown>>(
+    `SELECT * FROM ${table(ctx, "proposals")} WHERE company_id = $1 AND kind = 'create_campaign_set' AND (
+       execution->'created'->>'campaignId' = $2
+       OR (account_id = $3 AND execution->'created'->>'campaignId' IS NULL AND execution->>'step' IS NOT NULL AND lower(payload->>'name') = lower($4)))`,
+    [companyId, c.campaignExternalId, c.accountId, c.name.trim()],
+  );
+  return rows.map(proposalRow);
+}
+
+/** Notes who cleared a failed whole campaign. False when it is not failed (any more). */
+export async function clearSetProposal(ctx: PluginContext, companyId: string, id: string, cleared: { by: string; at: string; note: string | null }): Promise<boolean> {
+  const res = await ctx.db.execute(
+    `UPDATE ${table(ctx, "proposals")} SET execution = COALESCE(execution, '{}'::jsonb) || $3::jsonb, updated_at = now() WHERE company_id = $1 AND id = $2 AND kind = 'create_campaign_set' AND status = 'failed'`,
+    [companyId, id, json({ cleared })],
+  );
+  return res.rowCount > 0;
+}
+
 export interface ApprovalRow {
   id: string;
   proposal_id: string;

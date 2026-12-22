@@ -7,7 +7,7 @@
 import { AdsError } from "../domain.js";
 import { ProviderError } from "./http.js";
 import type { StoredPlatform } from "../platforms.js";
-import type { AccountCaps, AccountRef, ChildActivation, AddKeywordsRequest, AdInsightRow, AdPolicyRow, AdsProvider, CampaignHealth, CampaignInfo, CreateAdCreativeRequest, CreateAdGroupRequest, CreateAdRequest, CreateCampaignRequest, CreateResponsiveSearchAdRequest, InsightRow, ProviderAdAccount, TokenBundle } from "./types.js";
+import type { AccountCaps, AccountRef, ChildActivation, AddKeywordsRequest, AdInsightRow, AdPolicyRow, AdsProvider, CampaignHealth, CampaignInfo, CampaignSetState, CreateAdCreativeRequest, CreateAdGroupRequest, CreateAdRequest, CreateCampaignRequest, CreateResponsiveSearchAdRequest, InsightRow, ProviderAdAccount, TokenBundle } from "./types.js";
 
 export interface MockWrite {
   op: "create" | "status" | "budget" | "upload_image" | "upload_video" | "create_adset" | "create_ad_creative" | "create_ad" | "adGroup" | "keywords" | "responsive_search_ad" | "activate_children";
@@ -73,6 +73,9 @@ export class MockAdsProvider implements AdsProvider {
   images: Record<string, string[]> = {};
   /** Per campaign: the paused ad sets and ads a resume switches on (tests). */
   children: Record<string, ChildActivation> = {};
+  /** Per campaign: the ad sets and ads made here, as `readCampaignSet` gives them back. */
+  parts: Record<string, Omit<CampaignSetState, "campaign">> = {};
+  private creatives: Record<string, { body: string; headline: string }> = {};
   accountCapsData: Record<string, AccountCaps> = {};
   disapproved: Record<string, Record<string, number>> = {};
   writes: MockWrite[] = [];
@@ -211,6 +214,13 @@ export class MockAdsProvider implements AdsProvider {
     return (this.images[account.externalId] ?? []).filter((hash) => hashes.includes(hash)).map((hash) => ({ hash, url: `https://images.example/${hash}` }));
   }
 
+  async readCampaignSet(_env: unknown, _token: TokenBundle, account: AccountRef, campaignExternalId: string): Promise<CampaignSetState> {
+    this.reads.push(`readCampaignSet:${campaignExternalId}`);
+    const campaign = this.campaigns[account.externalId]?.find((c) => c.externalId === campaignExternalId);
+    if (!campaign) throw new ProviderError("The mock platform has no such campaign.", { status: 404 });
+    return structuredClone({ campaign: { status: campaign.rawStatus, dailyBudgetMinor: campaign.dailyBudgetMinor, lifetimeBudgetMinor: campaign.lifetimeBudgetMinor }, ...(this.parts[campaignExternalId] ?? { adSets: [], ads: [] }) });
+  }
+
   async uploadAdImage(_env: unknown, _token: TokenBundle, account: AccountRef, { filename }: { filename: string; imageBase64: string }) {
     const hash = `img-${(this.seq += 1)}`;
     (this.images[account.externalId] ??= []).push(hash);
@@ -228,12 +238,22 @@ export class MockAdsProvider implements AdsProvider {
     this.createStatuses.push({ op: "create_adset", status: request.status });
     const externalId = `mock-adset-${(this.seq += 1)}`;
     this.writes.push({ op: "create_adset", accountExternalId: account.externalId, campaignExternalId: request.campaignExternalId, name: request.name, lifetimeBudgetMinor: request.lifetimeBudgetMinor, ...(request.promotedObject ? { promotedObject: request.promotedObject } : {}), status: "paused" });
+    (this.parts[request.campaignExternalId] ??= { adSets: [], ads: [] }).adSets.push({
+      externalId,
+      status: request.status ?? "ACTIVE",
+      dailyBudgetMinor: null,
+      lifetimeBudgetMinor: request.lifetimeBudgetMinor ?? null,
+      pixelId: request.promotedObject?.pixelId ?? null,
+      customEventType: request.promotedObject?.customEventType ?? null,
+      endTime: request.endDate ? `${request.endDate}T23:59:59+0200` : null,
+    });
     return { externalId, name: request.name };
   }
 
   async createAdCreative(_env: unknown, _token: TokenBundle, account: AccountRef, request: CreateAdCreativeRequest) {
     const externalId = `mock-creative-${(this.seq += 1)}`;
     this.writes.push({ op: "create_ad_creative", accountExternalId: account.externalId, name: request.name, pageId: request.pageId, imageHash: request.imageHash ?? null, videoId: request.videoId ?? null, link: request.link, headline: request.headline, body: request.body, cta: request.cta });
+    this.creatives[externalId] = { body: request.body, headline: request.headline };
     return { externalId, name: request.name };
   }
 
@@ -241,6 +261,8 @@ export class MockAdsProvider implements AdsProvider {
     this.createStatuses.push({ op: "create_ad", status: request.status });
     const externalId = `mock-ad-${(this.seq += 1)}`;
     this.writes.push({ op: "create_ad", accountExternalId: account.externalId, name: request.name, adSetExternalId: request.adSetExternalId, creativeExternalId: request.creativeExternalId, ...(request.videoAd ? { videoAd: request.videoAd } : {}), status: request.status === "ACTIVE" ? "active" : "paused" });
+    const copy = this.creatives[request.creativeExternalId];
+    Object.values(this.parts).find((c) => c.adSets.some((a) => a.externalId === request.adSetExternalId))?.ads.push({ externalId, status: request.status ?? "ACTIVE", body: copy?.body ?? null, headline: copy?.headline ?? null });
     return { externalId, name: request.name };
   }
 

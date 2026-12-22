@@ -398,6 +398,26 @@ export const metaProvider: AdsProvider = {
       .map((r) => ({ hash: str(r.hash), url: str(r.permalink_url).startsWith("https://") ? str(r.permalink_url) : null }));
   },
 
+  async readCampaignSet(env, token, _account, campaignExternalId) {
+    // Meta sends "0" (or nothing) for a budget that is not set.
+    const budget = (v: unknown) => (v !== undefined && v !== null && int(v) > 0 ? int(v) : null);
+    const campaign = await get<Record<string, unknown>>(env, token, `/${campaignExternalId}`, { fields: "id,status,daily_budget,lifetime_budget" }, "Meta campaign read-back");
+    const adSets = await pages<Record<string, unknown>>(env, token, `/${campaignExternalId}/adsets`, { fields: "id,status,daily_budget,lifetime_budget,end_time,promoted_object", limit: 200 }, "Meta ad set read-back");
+    const ads = await pages<Record<string, unknown>>(env, token, `/${campaignExternalId}/ads`, { fields: "id,status,creative{id,body,title,object_story_spec}", limit: 200 }, "Meta ad read-back");
+    return {
+      campaign: { status: str(campaign.status), dailyBudgetMinor: budget(campaign.daily_budget), lifetimeBudgetMinor: budget(campaign.lifetime_budget) },
+      adSets: adSets.map((s) => {
+        const promoted = (s.promoted_object ?? {}) as Record<string, unknown>;
+        return { externalId: str(s.id), status: str(s.status), dailyBudgetMinor: budget(s.daily_budget), lifetimeBudgetMinor: budget(s.lifetime_budget), pixelId: str(promoted.pixel_id) || null, customEventType: str(promoted.custom_event_type) || null, endTime: str(s.end_time) || null };
+      }),
+      ads: ads.map((a) => {
+        const creative = (a.creative ?? {}) as { body?: unknown; title?: unknown; object_story_spec?: { link_data?: { message?: unknown; name?: unknown } } };
+        const link = creative.object_story_spec?.link_data;
+        return { externalId: str(a.id), status: str(a.status), body: str(link?.message ?? creative.body) || null, headline: str(link?.name ?? creative.title) || null };
+      }),
+    };
+  },
+
   async uploadAdImage(env, token, account, { filename, imageBase64 }) {
     const images = await post<{ images?: Record<string, { hash?: string }> }>(
       env,
