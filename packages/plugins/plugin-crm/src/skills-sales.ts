@@ -21,6 +21,13 @@ The CRM's **Today** tab is the one list a person works through: every contact an
 - **Weekly pipeline summary** (Mondays, issue titled "Weekly pipeline summary"): use \`list-deals\` and \`pipeline-forecast\`. pipeline-forecast covers the main pipeline; list-stages lists the others; forecast each by name. Comment 5-8 plain lines for the owner: new leads, deals moved, won and lost (with reasons), forecast, and what needs the owner. Link every deal you name. Then mark the issue done.
 - **Hand-offs** (a won deal without a client, an accepted quote without a deal): follow the steps in the issue.
 
+## Cadence math and stop rules
+- Manual load per rep per day = active prospects x manual touches / sequence length in working days. Automated load per mailbox per day = active prospects x automated touches / working days / mailboxes. If it does not fit: stagger cohort entry, then cut the active cohort, then drop the heaviest manual touch, then add mailboxes or reps.
+- Exit immediately, mid-sequence, on: any reply, meeting booked, opt-out, hard bounce, hostile response.
+- Suppress before enrolment: opt-outs, hard bounces, current customers, accounts with an open deal, prospects in another sequence or cooldown, channels with no consent basis.
+- B2B: 2 to 3 contacts per account, staggered, account-level pause when one replies. Breakup touch only at the end of a long B2B cadence.
+- Pre-commit the metric and review date before launch: reply rate first, then positive replies, then meetings per 100.
+
 ## Rules
 - Every open deal has a client and a value (\`update-deal\`), and its contact has a next step with a date.
 - Qualified deals needing a quote go to the Deal Desk; new unqualified people go to the Inbound Qualifier.

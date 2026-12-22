@@ -1,5 +1,9 @@
 # SEO changelog
 
+## 0.65.2
+
+- Src-only, skill text only (PAR-22281): `pib-seo-sprint` has a new reference, `references/prospect-audit.md`: the outside-in prospect website audit.
+
 ## 0.65.1
 
 - The Cockpit summary (`GET /cockpit`) reads its independent sections, job checks and sign-off checks side by side instead of one after another, so it answers faster when the host is busy. Same numbers.

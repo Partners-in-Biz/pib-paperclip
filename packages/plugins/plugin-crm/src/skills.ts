@@ -1,6 +1,6 @@
 import type { PluginManagedSkillDeclaration } from "@paperclipai/plugin-sdk";
 import { withFrontmatter } from "@partnersinbiz/pib-plugin-kit";
-import { CANARY_REFERENCE, DRIVE_REFERENCE, LEAD_CAPTURE_REFERENCE, NEW_CLIENT_REFERENCE, SERVICES_REFERENCE } from "./skills-references.js";
+import { CANARY_REFERENCE, DRIVE_REFERENCE, LEAD_CAPTURE_REFERENCE, LEAD_SIGNALS_REFERENCE, NEW_CLIENT_REFERENCE, SERVICES_REFERENCE } from "./skills-references.js";
 import { CARE_REFERENCE_FILES, CLIENT_CARE_SECTION } from "./skills-care.js";
 import { GROWTH_REFERENCE_FILES, GROWTH_SECTION } from "./skills-growth.js";
 import { DATA_STEWARD_SKILL, DEAL_DESK_SKILL, INBOUND_QUALIFY_SKILL, SALES_LEAD_SKILL } from "./skills-sales.js";
@@ -33,7 +33,7 @@ The CRM (\`partnersinbiz.crm\`) is the source of truth for clients. A client is 
 A company's billing details (billingEmail, phone, address, vatNumber, registrationNumber on create-company / update-company) print in the Bill to block of its quotes and invoices, and a set billing email receives them. Fill them at onboarding from the signed proposal or ask the client; never guess a VAT or registration number. A person can lock them like any field.
 
 ## The client lifecycle
-1. **Lead.** New person or company (lifecycle \`lead\`). Qualify: an owner-led business that needs what we sell, with budget and a reason to start soon. Not a fit: log why and set lifecycle \`churned\`.
+1. **Lead.** New person or company (lifecycle \`lead\`). Qualify: an owner-led business that needs what we sell, with budget and a reason to start soon. Not a fit: log why and set lifecycle \`churned\`. Lead signal tags: \`references/lead-signals.md\`.
 2. **Qualified.** Set lifecycle \`prospect\` and \`create-deal\` with the value and the client. Fix a deal later with \`update-deal\` (title, value, its client, its stage): a deal without its client or value cannot be quoted, and the CRM overview lists it.
 3. **Proposal.** Move the deal to the Proposal stage (\`list-stages\`, \`move-deal\`). Draft the quote in Billing (\`pib-invoice-draft\`) with the deal id, so the customer's acceptance closes the deal. A person approves sending.
 4. **Won.** When the customer accepts, Billing tells the CRM and the deal moves to won; or move it yourself (\`move-deal\` to \`won\`). The CRM sets lifecycle \`customer\`, logs the win and tells Billing and the Cockpit. On a first win the Cockpit opens onboarding.
@@ -108,6 +108,16 @@ When you close an issue this module opened, it checks the work; if it reopens, i
 - **Email not sent:** the address fixed, the contact reached and logged, or \`set-email-status\` bounced.
 - An opt-out or a stopped sequence also counts as finished.
 
+## Deliverability checklist (before a sequence sends)
+DNS first, copy review after.
+- SPF or DKIM for any sender; SPF + DKIM + aligned DMARC for bulk.
+- No deceptive sender, subject or domain.
+- The recipient region's consent and opt-out rules are met (POPIA for SA).
+- Gmail spam rate: target under 0.10%, stop the stream at 0.30%.
+- Every address verified safe: unknown, catch-all, role, risky or unchecked = hold.
+- Cold sends well under 100 per mailbox per day; new domains warmed for weeks first. No automated warm-up networks.
+- Opens are not a placement KPI (use replies).
+
 ## Merge tokens
 \`{{first_name}}\`, \`{{last_name}}\`, \`{{name}}\`, \`{{company}}\`, \`{{email}}\`. Add a fallback for empty values: \`{{first_name|there}}\`. An unknown token is sent as typed, so check the spelling.
 
@@ -138,6 +148,7 @@ export const SKILLS: PluginManagedSkillDeclaration[] = [
       { path: "references/new-client.md", content: NEW_CLIENT_REFERENCE },
       { path: "references/canary.md", content: CANARY_REFERENCE },
       { path: "references/drive.md", content: DRIVE_REFERENCE },
+      { path: "references/lead-signals.md", content: LEAD_SIGNALS_REFERENCE },
       ...CARE_REFERENCE_FILES.map((file) => ({ path: file.path, content: file.content })),
       ...GROWTH_REFERENCE_FILES.map((file) => ({ path: file.path, content: file.content })),
     ],
