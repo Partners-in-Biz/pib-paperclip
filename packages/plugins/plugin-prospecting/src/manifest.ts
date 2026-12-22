@@ -2,7 +2,7 @@ import type { JsonSchema, PaperclipPluginManifestV1 } from "@paperclipai/plugin-
 import { DECISIONS_ROLLUP_JOB, decisionsRollupSettingSchema, jevConfigSchema, secretField } from "@partnersinbiz/pib-plugin-kit";
 import { PROSPECTING_TOOLS } from "./tools.js";
 import { SKILLS } from "./skills.js";
-import { NATIVE_RUN_JOB_KEY, NATIVE_RUN_JOB_SCHEDULE, PURGE_JOB_KEY, PURGE_JOB_SCHEDULE } from "./jobs.js";
+import { FIND_EMAILS_JOB_KEY, FIND_EMAILS_JOB_SCHEDULE, NATIVE_RUN_JOB_KEY, NATIVE_RUN_JOB_SCHEDULE, PURGE_JOB_KEY, PURGE_JOB_SCHEDULE } from "./jobs.js";
 import { SPEND_SWEEP_JOB_KEY, SPEND_SWEEP_JOB_SCHEDULE } from "./spend.js";
 import { NAMESPACE_SLUG, PLUGIN_ID, PLUGIN_VERSION } from "./namespace.js";
 
@@ -52,6 +52,17 @@ const instanceConfigSchema: JsonSchema = {
       description: "Optional. The UK company register, for native:companies-house runs with native discovery set to live.",
       properties: { apiKey: secretField("Companies House API key", "A free REST API key from developer.company-information.service.gov.uk. Stored as a Paperclip secret.") as unknown as JsonSchema },
     },
+    // W2-13: the MillionVerifier key (a secret ref only) and the day's rate for the credit price. Used only with nativeDiscovery live.
+    millionVerifier: {
+      type: "object",
+      title: "MillionVerifier",
+      description: "Optional. Verifies lead emails after a person accepted them, with native discovery set to live. One credit per check is reserved against the pilot spend cap.",
+      properties: {
+        apiKey: secretField("MillionVerifier API key", "The single API key from app.millionverifier.com/api. Stored as a Paperclip secret.") as unknown as JsonSchema,
+        zarPerUsd: { type: "number", title: "ZAR per USD", description: "The day's rate used to price one credit (USD 37 per 10,000 credits), plus the card and VAT uplift." },
+        fxDate: { type: "string", title: "Date of the rate", description: "YYYY-MM-DD." },
+      },
+    },
   },
 };
 
@@ -87,6 +98,12 @@ const manifest: PaperclipPluginManifestV1 = {
       displayName: "Release stale spend reservations",
       description: "Every 5 minutes: a lead-data spend reservation older than 15 minutes is released. The pilot counter gives back only the cents it counted.",
       schedule: SPEND_SWEEP_JOB_SCHEDULE,
+    },
+    {
+      jobKey: FIND_EMAILS_JOB_KEY,
+      displayName: "Find and verify lead emails",
+      description: "Every 10 minutes: checks the address of accepted leads with MillionVerifier (the listed one, else up to 3 patterns), at most 3 attempts. Skips an ICP whose tranche approval is pending. Off unless a person set native discovery to fixtures or live; live reserves one credit per check.",
+      schedule: FIND_EMAILS_JOB_SCHEDULE,
     },
   ],
   database: { namespaceSlug: NAMESPACE_SLUG, migrationsDir: "migrations" },

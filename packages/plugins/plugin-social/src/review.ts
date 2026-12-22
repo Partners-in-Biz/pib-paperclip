@@ -386,6 +386,8 @@ export async function handoffTargets(ctx: PluginContext, companyId: string, post
 
 /** A post moved to review: route it by the scope's policy. Never throws. */
 export async function routePostReview(ctx: PluginContext, actor: ReviewActor, post: PostRow): Promise<string | null> {
+  // My Social has no review stage: only the owner approves, and the Reviewer cannot open the post.
+  if (post.scope === "personal") return null;
   const companyId = actor.companyId;
   try {
     const policy = await getPolicy(ctx, companyId, scopeOfRow(post));

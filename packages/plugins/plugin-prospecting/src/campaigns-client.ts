@@ -39,6 +39,9 @@ export function registerCampaignsClient(ctx: Pick<PluginContext, "events">): Cam
   answer(CAMPAIGNS_ROUTE_EVENTS.draftCreated, true);
   answer(CAMPAIGNS_ROUTE_EVENTS.draftFailed, false);
   answer(CAMPAIGNS_ROUTE_EVENTS.suppressionsRead, true);
+  // The finder freeze (W2-13): which ICPs have a tranche approval asked for and not refused.
+  answer(CAMPAIGNS_ROUTE_EVENTS.approvalsRead, true);
+  answer(CAMPAIGNS_ROUTE_EVENTS.approvalsFailed, false);
 
   const client: CampaignsClient = {
     ask: (name, companyId, body, timeoutMs = CAMPAIGNS_WAIT_MS) =>

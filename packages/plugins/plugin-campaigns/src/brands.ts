@@ -31,9 +31,12 @@ export function withBrand(text: unknown, brand: OwnBrand, own: boolean): string 
   return (own ? [...others, `${brand.id} ${brand.name.replace(/\s+/g, " ").trim()}`] : others).join("\n");
 }
 
-/** The CRM companies of this company that the owner marked as our own brands. Empty when none are marked. */
-export async function ownBrands(ctx: PluginContext, companyId: string): Promise<OwnBrand[]> {
-  const preferences = await readCampaignPreferences(ctx, companyId);
+/**
+ * The CRM companies of this company that the owner marked as our own brands. Empty when none are marked. `strict`: a
+ * failed read of the list throws, instead of answering the default (no brands).
+ */
+export async function ownBrands(ctx: PluginContext, companyId: string, options: { strict?: boolean } = {}): Promise<OwnBrand[]> {
+  const preferences = await readCampaignPreferences(ctx, companyId, options);
   const ids = brandIds(preferences.ownBrands);
   const brands: OwnBrand[] = [];
   // One read per marked company (a list of ids cannot be bound as one parameter), at most 50.

@@ -142,6 +142,8 @@ export async function completeApproval(ctx: PluginContext, actor: ReviewActor, p
   const companyId = actor.companyId;
   const fresh = await getPost(ctx, companyId, post.id);
   if (!fresh || fresh.status !== "review") throw new SocialError("The post is no longer in review. Reload and try again.");
+  // Every way to an approval ends here (a Reviewer's pass, a policy change): a personal post is only its owner's to approve.
+  requireCanActOnPost(actor, fresh, "approve");
   // PAR-18527: no approval, by anyone, on a pass that is missing, of another version or followed by a return.
   const refusal = await reviewGateRefusal(ctx, companyId, fresh);
   if (refusal) throw new SocialError(`Not approved: ${refusal.message}`);
@@ -529,6 +531,7 @@ export async function reusedMedia(ctx: PluginContext, companyId: string, post: P
 }
 
 export async function recordReviewerVerdict(ctx: PluginContext, companyId: string, post: PostRow, input: VerdictInput): Promise<{ recorded: boolean; verdict: string; next: string; refused?: boolean; blockers?: string[]; score?: number; warnings?: string[] }> {
+  if (post.scope === "personal") throw new SocialError("A personal post has no review stage: only its owner approves it.");
   const reviewer = await reviewerAgentId(ctx, companyId);
   if (reviewer !== input.agentId) {
     // The roles copy hides a Reviewer whose status is not "ok" or whose outward-review flag is off, and a stale copy can name someone

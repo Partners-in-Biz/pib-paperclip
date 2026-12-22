@@ -17,7 +17,8 @@ import { acceptTranche, LeadsError, listLeads, rejectLeads } from "./leads.js";
 import { registerTrancheRoute } from "./tranche.js";
 import { registerPromoteRoute } from "./promote.js";
 import { purgeCandidates } from "./retention.js";
-import { NATIVE_RUN_JOB_KEY, PURGE_JOB_KEY } from "./jobs.js";
+import { FIND_EMAILS_JOB_KEY, NATIVE_RUN_JOB_KEY, PURGE_JOB_KEY } from "./jobs.js";
+import { runFinderTick } from "./email/finder.js";
 import { runNativeTick } from "./native-runs.js";
 import { PolicyWriteError, setSourcePolicy } from "./policy.js";
 import { prepareRollback, RollbackError, ROLLBACK_PERSON_ONLY } from "./rollback.js";
@@ -115,6 +116,11 @@ const plugin = definePlugin({
     ctx.jobs.register(SPEND_SWEEP_JOB_KEY, async (job) => {
       const result = await trackJob(ctx, SPEND_SWEEP_JOB_KEY, () => sweepSpend(ctx));
       if (result.swept || result.counted) ctx.logger.info("Prospecting spend sweep", { ...result, trigger: job.trigger });
+    });
+    // The email finder (W2-13): accepted rows only, frozen ICPs skipped, every live check reserves a credit first.
+    ctx.jobs.register(FIND_EMAILS_JOB_KEY, async (job) => {
+      const result = await trackJob(ctx, FIND_EMAILS_JOB_KEY, () => runFinderTick(ctx));
+      if (result.companies) ctx.logger.info("Prospecting email finder tick", { ...result, trigger: job.trigger });
     });
     for (const tool of PROSPECTING_TOOLS) {
       guard.tool(tool.name, tool, async (params, run) => {

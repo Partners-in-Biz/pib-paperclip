@@ -9,11 +9,13 @@
 import { randomUUID } from "node:crypto";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { createTestHarness, type TestHarness } from "@paperclipai/plugin-sdk/testing";
-import { CAMPAIGNS_ROUTE_EVENTS, PIB_PLUGINS } from "@partnersinbiz/pib-plugin-kit";
+import { CAMPAIGNS_ROUTE_EVENTS, PIB_PLUGINS, savePreferences } from "@partnersinbiz/pib-plugin-kit";
 import { intersectWithRules, parsePoolPolicy } from "../src/icp-campaign.js";
 import manifest from "../src/manifest.js";
 import { NAMESPACE } from "../src/namespace.js";
+import { campaignsPreferences } from "../src/preferences.js";
 import { CAMPAIGN_TOOLS } from "../src/tools.js";
+import { trancheApprovals } from "../src/tranche-approval.js";
 import plugin from "../src/worker.js";
 import { embeddedAvailable, startPg, type PgHarness } from "./helpers/pg.js";
 
@@ -133,6 +135,69 @@ describe.skipIf(!available)("ICP campaigns, the Prospecting route and the pool p
     const requestId = randomUUID();
     await harness.emit(`plugin.${PIB_PLUGINS.prospecting}.${CAMPAIGNS_ROUTE_EVENTS.suppressionsRequested}`, { requestId, emails: ["old@hooli.test", "new@hooli.test"], senderKey: "own" }, { companyId: A });
     expect(emit.mock.calls.find((c) => c[0] === CAMPAIGNS_ROUTE_EVENTS.suppressionsRead)?.[2]).toEqual({ requestId, suppressed: ["old@hooli.test"] });
+  });
+
+  it("W2-13: the tranche approvals route answers the ICP approvals asked for and not refused, per company; a failed read answers failed", async () => {
+    const [first] = await request(PIB_PLUGINS.prospecting, { requestId: randomUUID(), name: "UK dental", icpId: "icp-1" });
+    await request(PIB_PLUGINS.prospecting, { requestId: randomUUID(), name: "Vets", icpId: "icp-2" });
+    const id = (first!.payload.campaign as { id: string }).id;
+    await q(`UPDATE ${N}.campaigns SET approval_issue_id = 'issue-1' WHERE id = $1`, [id]);
+    const ask = async (companyId: string) => {
+      emit.mockClear();
+      const requestId = randomUUID();
+      await harness.emit(`plugin.${PIB_PLUGINS.prospecting}.${CAMPAIGNS_ROUTE_EVENTS.approvalsRequested}`, { requestId }, { companyId });
+      return emit.mock.calls.find((c) => c[0] === CAMPAIGNS_ROUTE_EVENTS.approvalsRead || c[0] === CAMPAIGNS_ROUTE_EVENTS.approvalsFailed)?.slice(0, 3) as [string, string, Record<string, unknown>];
+    };
+    const [name, companyId, payload] = await ask(A);
+    expect([name, companyId, payload.approvals]).toEqual([CAMPAIGNS_ROUTE_EVENTS.approvalsRead, A, [{ icpId: "icp-1", approvalId: "issue-1" }]]);
+    expect((await ask(B))[2].approvals).toEqual([]);
+    // A plugin not on the caller list is not heard.
+    emit.mockClear();
+    await harness.emit(`plugin.partnersinbiz.crm.${CAMPAIGNS_ROUTE_EVENTS.approvalsRequested}`, { requestId: randomUUID() }, { companyId: A });
+    expect(emit.mock.calls.filter((c) => c[0] === CAMPAIGNS_ROUTE_EVENTS.approvalsRead)).toEqual([]);
+    // The read throws: failed, never an empty list.
+    const db = harness.ctx.db as unknown as { query: (sql: string, p?: unknown[]) => Promise<unknown[]> };
+    const query = db.query;
+    db.query = async (sql, p) => { if (sql.includes("approval_issue_id IS NOT NULL")) throw new Error("db down"); return query(sql, p); };
+    try {
+      const [failedName, , failed] = await ask(A);
+      expect([failedName, failed.reason]).toEqual([CAMPAIGNS_ROUTE_EVENTS.approvalsFailed, "db down"]);
+    } finally {
+      db.query = query;
+    }
+  });
+
+  it("W2-13: a client's approval stops freezing its ICP once approved; own and own-brand ones freeze until promoted", async () => {
+    const made: Record<string, string> = {};
+    for (const icp of ["own", "client", "brand", "asked", "done"]) {
+      const [r] = await request(PIB_PLUGINS.prospecting, { requestId: randomUUID(), name: icp, icpId: `icp-${icp}` });
+      made[icp] = (r!.payload.campaign as { id: string }).id;
+    }
+    const set = (icp: string, ref: string | null, snapshot: Record<string, unknown>) =>
+      q(`UPDATE ${N}.campaigns SET approval_issue_id = $2, client_kind = $3, client_ref = $4, icp_snapshot = $5::jsonb WHERE id = $1`, [made[icp], `issue-${icp}`, ref ? "company" : null, ref, JSON.stringify(snapshot)]);
+    const approved = (icp: string) => ({ approvedAt: "2026-12-22T00:00:00Z", approvalIssueId: `issue-${icp}` });
+    await q(`INSERT INTO ${N}.crm_companies (id, company_id, name, updated_at) VALUES ('velox-1', $1, 'Velox', now()), ('acme-1', $1, 'Acme', now())`, [A]);
+    await set("own", null, approved("own"));
+    await set("client", "acme-1", approved("client"));
+    await set("brand", "velox-1", approved("brand"));
+    await set("asked", "acme-1", approved("older")); // an older approval does not release the one asked for now
+    await set("done", null, { ...approved("done"), promotedAt: "2026-12-22T01:00:00Z" });
+    const state = harness.ctx.state;
+    const saved = await savePreferences(harness.ctx, { companyId: A, actor: { type: "user", userId: "local-board" } }, campaignsPreferences, { ownBrands: "velox-1 Velox" });
+    expect(saved.ok).toBe(true);
+    const frozen = async () => (await trancheApprovals(harness.ctx, A)).map((a) => a.icpId).sort();
+    expect(await frozen()).toEqual(["icp-asked", "icp-brand", "icp-own"]);
+    // The brand list cannot be read: a failure, never "no brands" (that would release the brand's ICP).
+    const get = state.get;
+    state.get = async () => { throw new Error("state down"); };
+    try {
+      await expect(frozen()).rejects.toThrow("state down");
+    } finally {
+      state.get = get;
+    }
+    // Over the limit: a failure, never a cut list.
+    await q(`INSERT INTO ${N}.campaigns SELECT (jsonb_populate_record(c, jsonb_build_object('id', gen_random_uuid(), 'icp_id', 'icp-n' || n))).* FROM ${N}.campaigns c, generate_series(1, 500) n WHERE c.id = $1`, [made.own]);
+    await expect(frozen()).rejects.toThrow("too_many_approvals");
   });
 
   it("create-campaign takes icpId (tool and page): a draft in Safe, email steps only; Auto still refused", async () => {

@@ -87,7 +87,7 @@ describe("store-rendered-asset", () => {
     r2Ok();
     for (const driveSave of [vi.fn<Drive>(async () => ({ status: "failed", requestId: "r", reason: "broker_down" })), vi.fn<Drive>(async () => { throw new Error("rpc closed"); }), vi.fn<Drive>(async () => ({ status: "no_ack", requestId: "r" }))]) {
       const out = await storeRenderedAsset(w.ctx, VIEWER, { contentBase64: bigPng().toString("base64"), altText: "A chart of leads" }, { driveSave });
-      expect(out.drive.ok).toBe(false);
+      expect(out.drive).toMatchObject({ ok: false });
       expect(out.asset).toMatchObject({ altText: "A chart of leads", client: null });
       expect(out.attached).toBeNull();
     }

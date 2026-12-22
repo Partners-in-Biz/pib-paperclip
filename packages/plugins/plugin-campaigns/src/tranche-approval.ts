@@ -14,6 +14,8 @@
 import { createHash, randomUUID } from "node:crypto";
 import type { PluginContext, PluginEvent } from "@paperclipai/plugin-sdk";
 import { PIB_PLUGINS, pluginEvent, PROSPECTING_ROUTE_EVENTS } from "@partnersinbiz/pib-plugin-kit";
+import { isOwnBrandCampaign, ownBrands } from "./brands.js";
+import { trancheApprovalRows } from "./db.js";
 import { CampaignError, type CampaignDraft } from "./domain.js";
 
 export const PROSPECTING_WAIT_MS = 10_000;
@@ -100,6 +102,19 @@ export const NO_SNAPSHOT = "This campaign's approval has no tranche snapshot (it
 export function trancheUnreadable(reason: string): string {
   const why = reason === "no_ack" ? "Prospecting did not answer" : reason === "icp_not_found" ? "Prospecting does not know this campaign's ICP" : "Prospecting could not be read";
   return `${why}, so the tranche and the ICP criteria could not be checked. Nothing was approved or sent. Try again in a few minutes; if it keeps happening, check that Prospecting is installed.`;
+}
+
+/**
+ * The approvals that freeze an ICP for Prospecting's email finder (W2-13): asked for or approved, and still to be
+ * promoted. A client's tranche is never promoted (`promote.ts`), so its approval stops counting once a person approved it.
+ * Throws when a read fails, the brand list included: read as "no brands", it would release an own brand's ICP too early.
+ */
+export async function trancheApprovals(ctx: PluginContext, companyId: string): Promise<Array<{ icpId: string; approvalId: string }>> {
+  const rows = await trancheApprovalRows(ctx, companyId);
+  const brands = rows.some((r) => r.approved && r.clientRef) ? await ownBrands(ctx, companyId, { strict: true }) : [];
+  return rows
+    .filter((r) => !(r.approved && r.clientRef && !isOwnBrandCampaign(brands, r)))
+    .map((r) => ({ icpId: r.icpId, approvalId: r.approvalId }));
 }
 
 type Ask = (companyId: string, icpId: string, timeoutMs?: number) => Promise<TrancheRead>;
