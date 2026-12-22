@@ -55,7 +55,7 @@ export async function createPersonalDraftRecord(ctx: PluginContext, viewer: View
       onPurpose: params.namesClientOnPurpose,
     });
   }
-  const media = (await mediaFromAssetIds(ctx, viewer.companyId, params.mediaAssetIds, null)) ?? [];
+  const media = (await mediaFromAssetIds(ctx, viewer.companyId, params.mediaAssetIds, null, targetUserId)) ?? [];
   const overrides = normalizeOverrides(params.overrides) ?? {};
   const targetFields = targetFromParams(params);
 

@@ -142,6 +142,8 @@ export async function completeApproval(ctx: PluginContext, actor: ReviewActor, p
   const companyId = actor.companyId;
   const fresh = await getPost(ctx, companyId, post.id);
   if (!fresh || fresh.status !== "review") throw new SocialError("The post is no longer in review. Reload and try again.");
+  // Every way to an approval ends here (a Reviewer's pass, a policy change): a personal post is only its owner's to approve.
+  requireCanActOnPost(actor, fresh, "approve");
   // PAR-18527: no approval, by anyone, on a pass that is missing, of another version or followed by a return.
   const refusal = await reviewGateRefusal(ctx, companyId, fresh);
   if (refusal) throw new SocialError(`Not approved: ${refusal.message}`);

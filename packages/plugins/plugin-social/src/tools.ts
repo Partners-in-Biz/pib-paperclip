@@ -383,7 +383,7 @@ export const SOCIAL_TOOLS: PluginToolDeclaration[] = [
   {
     name: "store-rendered-asset",
     displayName: "Store a rendered image",
-    description: `Put an image you rendered (a slide, a branded graphic) on R2, in the scope's Drive "02 Assets" folder, and on a post, in one call. Pass the file as contentBase64 (JPEG, PNG, GIF, WebP, MP4 or MOV; the type is read from its bytes) and an altText that says what it shows (required). With postId the asset is added to that post's media (the post's own client; leave client out). Returns the asset id, and reports a Drive or attach failure next to it: the R2 asset and its alt text are kept, so retry only the part that failed.${OWN}`,
+    description: `Put an image you rendered (a slide, a branded graphic) on R2, in the scope's Drive "02 Assets" folder, and on a post, in one call. Pass the file as contentBase64 (JPEG, PNG, GIF, WebP, MP4 or MOV; the type is read from its bytes) and an altText that says what it shows (required). With postId the asset is added to that post's media (the post's own client; leave client out). A personal draft you created works too, only while it is a draft: the asset goes in its owner's private media, with no Drive copy (drive is null). Returns the asset id, and reports a Drive or attach failure next to it: the R2 asset and its alt text are kept, so retry only the part that failed.${OWN}`,
     parametersSchema: schema(["contentBase64", "altText"], {
       contentBase64: text("The rendered file, base64 encoded"),
       altText: text("What the image shows, for screen readers"),
@@ -397,13 +397,13 @@ export const SOCIAL_TOOLS: PluginToolDeclaration[] = [
   {
     name: "list-issue-attachments",
     displayName: "List issue attachments",
-    description: "The files attached to an issue (usually the one you are working on): id, name, size and whether it looks like an importable image or video. No links, no bytes. Use it to find the attachment id for import-media-from-attachment.",
+    description: "The files attached to an issue (usually the one you are working on): id, name, size and whether it looks like an importable image or video. No links, no bytes. Use it to find the attachment id for import-media-from-attachment. A private issue answers \"not found\" here: read the file yourself and pass it to store-rendered-asset.",
     parametersSchema: schema(["issueId"], { issueId: text("Issue id or identifier") }),
   },
   {
     name: "import-media-from-attachment",
     displayName: "Import media from an issue attachment",
-    description: `Turn a file you attached to an issue (a carousel slide, a branded image, a short video you made) into a media asset on R2, so a post can use it. Takes the issue id and attachment id; returns the asset id (never a link to private storage). The type is read from the file's bytes (an attachment stored as application/octet-stream is fine); JPEG, PNG, GIF, WebP, MP4 or MOV up to 64 MB. Width, height and video length are read and shape problems reported (not 9:16, under 1080 px). Importing the same attachment again returns the same asset. To use a file from your workspace, attach it to the issue first.${OWN}`,
+    description: `Turn a file you attached to an issue (a carousel slide, a branded image, a short video you made) into a media asset on R2, so a post can use it. Takes the issue id and attachment id; returns the asset id (never a link to private storage). The type is read from the file's bytes (an attachment stored as application/octet-stream is fine); JPEG, PNG, GIF, WebP, MP4 or MOV up to 64 MB. Width, height and video length are read and shape problems reported (not 9:16, under 1080 px). Importing the same attachment again returns the same asset. To use a file from your workspace, attach it to the issue first. A private issue answers "not found": use store-rendered-asset with the file's bytes.${OWN}`,
     parametersSchema: schema(["issueId", "attachmentId"], {
       issueId: text("The issue the file is attached to"),
       attachmentId: text("Attachment id from list-issue-attachments"),

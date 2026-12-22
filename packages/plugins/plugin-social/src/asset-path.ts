@@ -8,6 +8,9 @@
  * Order matters: everything that can refuse (alt text, bytes, scope, post state) runs before the R2 write, so a refusal
  * never leaves an orphan. After the R2 write nothing throws away the asset: a Drive or attach failure is reported next
  * to the asset id and the asset keeps its alt text.
+ *
+ * A personal draft (PAR-22324): the asset is stored as the queue owner's own personal media and nothing goes to Drive, so it
+ * never shows in a company, client or other person's library. Only while the post is a draft, and only for whoever may edit it.
  */
 import type { PluginContext } from "@paperclipai/plugin-sdk";
 import { driveSave, formatClientParam, r2PutObject, sameClient, type DriveSaveOptions, type DriveSaveResult } from "@partnersinbiz/pib-plugin-kit";
@@ -38,6 +41,37 @@ function clean(value: string, max: number): string {
   return value.replace(/[\/\\]/g, "-").replace(/[\x00-\x1f\x7f]/g, "").trim().slice(0, max);
 }
 
+/** The Drive copy of a company or client asset. Never throws. */
+async function saveCopy(
+  ctx: PluginContext,
+  companyId: string,
+  file: { target: ResolvedScope; name: string; mime: string; bytes: Buffer; assetId: string },
+  deps: AssetPathDeps,
+): Promise<DriveOutcome> {
+  const { target, name, mime, bytes, assetId } = file;
+  let drive: DriveOutcome;
+  const date = (deps.now?.() ?? new Date()).toISOString().split("T")[0];
+  const label = clean(target.client?.name ?? "Partners in Biz", 60);
+  const fileName = `${date} ${label} ${clean(name.replace(/\.[a-z0-9]+$/i, ""), 80) || "rendered"} v01.${EXT[mime] ?? "bin"}`;
+  try {
+    const saved = await (deps.driveSave ?? driveSave)(ctx, {
+      companyId,
+      kind: "social",
+      name: fileName,
+      mimeType: mime,
+      bytes,
+      subfolder: "02 Assets",
+      timeoutMs: STORE_ASSET_DRIVE_ACK_MS,
+      ...(target.scope ? { client: { kind: target.scope.kind, ref: target.scope.id } } : { ownWork: true as const }),
+    });
+    drive = saved.status === "saved" ? { ok: true, url: saved.url, driveFileId: saved.driveFileId } : { ok: false, reason: saved.status === "failed" ? saved.reason : saved.status };
+  } catch (error) {
+    drive = { ok: false, reason: error instanceof Error ? error.message : String(error) };
+  }
+  if (!drive.ok) ctx.logger.warn("store-rendered-asset: could not save to Drive; the R2 asset is kept", { assetId, reason: drive.reason });
+  return drive;
+}
+
 export async function storeRenderedAsset(ctx: PluginContext, viewer: Viewer, params: Record<string, unknown>, deps: AssetPathDeps = {}) {
   const companyId = viewer.companyId;
   const altText = typeof params.altText === "string" ? params.altText.trim() : "";
@@ -55,8 +89,14 @@ export async function storeRenderedAsset(ctx: PluginContext, viewer: Viewer, par
   const post = postId ? await requirePost(ctx, viewer, postId) : null;
   let target: ResolvedScope;
   let existing: string[] = [];
+  /** The queue owner when the post is a personal draft: the asset is theirs alone. */
+  let ownerUserId: string | null = null;
   if (post) {
-    if (post.scope === "personal") throw new SocialError("store-rendered-asset is for company and client posts, not a personal draft");
+    if (post.scope === "personal") {
+      if (!post.owner_user_id) throw new SocialError("That personal draft has no owner, so its media has no library to go to");
+      if (post.status !== "draft") throw new SocialError("Media can be added to a personal post only while it is a draft");
+      ownerUserId = post.owner_user_id;
+    }
     assertEditable(post.status);
     const requested = scopeInput(params);
     const postScope = rowScope(post);
@@ -89,29 +129,10 @@ export async function storeRenderedAsset(ctx: PluginContext, viewer: Viewer, par
     kind: mediaKindFromMime(mime),
     altText,
     ...(target.scope ? { client: formatClientParam(target.scope) } : {}),
-  }, config);
+  }, config, ownerUserId);
 
-  // Drive: the scope's own folder. A failure is reported; the R2 asset stays.
-  let drive: DriveOutcome;
-  const date = (deps.now?.() ?? new Date()).toISOString().split("T")[0];
-  const label = clean(target.client?.name ?? "Partners in Biz", 60);
-  const fileName = `${date} ${label} ${clean(name.replace(/\.[a-z0-9]+$/i, ""), 80) || "rendered"} v01.${EXT[mime] ?? "bin"}`;
-  try {
-    const saved = await (deps.driveSave ?? driveSave)(ctx, {
-      companyId,
-      kind: "social",
-      name: fileName,
-      mimeType: mime,
-      bytes,
-      subfolder: "02 Assets",
-      timeoutMs: STORE_ASSET_DRIVE_ACK_MS,
-      ...(target.scope ? { client: { kind: target.scope.kind, ref: target.scope.id } } : { ownWork: true as const }),
-    });
-    drive = saved.status === "saved" ? { ok: true, url: saved.url, driveFileId: saved.driveFileId } : { ok: false, reason: saved.status === "failed" ? saved.reason : saved.status };
-  } catch (error) {
-    drive = { ok: false, reason: error instanceof Error ? error.message : String(error) };
-  }
-  if (!drive.ok) ctx.logger.warn("store-rendered-asset: could not save to Drive; the R2 asset is kept", { assetId: asset.id, reason: drive.reason });
+  // Drive: the scope's own folder. A failure is reported; the R2 asset stays. Personal media has no company copy.
+  const drive = ownerUserId ? null : await saveCopy(ctx, companyId, { target, name, mime, bytes, assetId: asset.id }, deps);
 
   // Attach: add the asset after the post's current media (same scope was checked above).
   let attached: { ok: true; postId: string } | { ok: false; postId: string; reason: string } | null = null;

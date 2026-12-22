@@ -148,14 +148,16 @@ export async function importFromUrl(ctx: PluginContext, companyId: string, param
 
 /**
  * Turn asset ids into the media array stored on a post (keeps the given
- * order). Every asset must belong to the post's scope.
+ * order). Every asset must belong to the post's scope. Personal media fits only
+ * a personal post of the same owner (`postOwnerUserId`); anywhere else it is
+ * reported as unknown, so its name and existence do not leak.
  */
-export async function mediaFromAssetIds(ctx: PluginContext, companyId: string, ids: unknown, scope: ClientScope): Promise<MediaRef[] | undefined> {
+export async function mediaFromAssetIds(ctx: PluginContext, companyId: string, ids: unknown, scope: ClientScope, postOwnerUserId: string | null = null): Promise<MediaRef[] | undefined> {
   if (ids === undefined) return undefined;
   if (ids === null) return [];
   if (!Array.isArray(ids) || ids.some((id) => typeof id !== "string")) throw new SocialError("mediaAssetIds must be a list of media asset ids");
   const unique = Array.from(new Set(ids as string[]));
-  const rows = await getMediaAssets(ctx, companyId, unique);
+  const rows = (await getMediaAssets(ctx, companyId, unique)).filter((row) => row.scope !== "personal" || (postOwnerUserId !== null && row.owner_user_id === postOwnerUserId));
   const byId = new Map(rows.map((row) => [row.id, row]));
   const missing = unique.filter((id) => !byId.has(id));
   if (missing.length) throw new SocialError(`Unknown media asset ${missing[0]}. Use list-media-assets or import-media-from-url.`);

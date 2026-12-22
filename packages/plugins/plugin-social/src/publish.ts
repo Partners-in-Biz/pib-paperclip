@@ -206,7 +206,8 @@ async function publishDestination(
     if (!outcome.ok && outcome.tokenInvalid) {
       await markNeedsReconnect(ctx, companyId, account, outcome.error ?? "The platform rejected the token");
     }
-    if (outcome.ok) {
+    // A personal post stays its owner's: no copy in the company Drive.
+    if (outcome.ok && post.scope !== "personal") {
       // Not awaited: publish returns immediately; Drive save continues in the background.
       void saveToDrive(ctx, {
         companyId,

@@ -884,6 +884,8 @@ export async function updatePostContent(ctx: PluginContext, companyId: string, i
   replyToUrl?: string | null;
   quoteUrl?: string | null;
   note?: string | null;
+  /** Write only while the post still has this status (0 rows when it moved on). */
+  onlyStatus?: PostStatus;
 }): Promise<number> {
   const result = await ctx.db.execute(
     `UPDATE ${table(ctx, "posts")}
@@ -899,7 +901,7 @@ export async function updatePostContent(ctx: PluginContext, companyId: string, i
             quote_url = CASE WHEN $16::boolean THEN $17 ELSE quote_url END,
             note = CASE WHEN $18::boolean THEN $19 ELSE note END,
             updated_at = now()
-      WHERE id = $1 AND company_id = $2`,
+      WHERE id = $1 AND company_id = $2 AND ($20::text IS NULL OR status = $20::text)`,
     [
       id, companyId, fields.body ?? null,
       fields.media ? JSON.stringify(fields.media) : null,
@@ -910,6 +912,7 @@ export async function updatePostContent(ctx: PluginContext, companyId: string, i
       fields.replyToUrl !== undefined, fields.replyToUrl ?? null,
       fields.quoteUrl !== undefined, fields.quoteUrl ?? null,
       fields.note !== undefined, fields.note ?? null,
+      fields.onlyStatus ?? null,
     ],
   );
   return result.rowCount;
