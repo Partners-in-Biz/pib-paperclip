@@ -193,6 +193,12 @@ describe.skipIf(!available)("a person limited to his own companies (enforce)", (
     expect(owner.limitedTo).toBeUndefined();
     expect(owner.accounts).toHaveLength(6);
   });
+
+  it("an agent run he limits for someone else names him and the way out (PAR-22316)", async () => {
+    limit(w);
+    const answer = await w.harness.executeTool<{ error?: string }>("list-ad-proposals", { client: "company:other" }, { companyId: COMPANY, agentId: ADS_AGENT, runId: RUN, projectId: "proj-1", ...runFor("user-owner", { people: ["user-owner", MEMBER] }) } as never);
+    expect(answer.error).toBe(`Access refused: another person on this run's tasks (user ${MEMBER}) may not do this (${NOT_AMONG_YOUR_COMPANIES}). An owner can take the task over to remove him from it, or change his access in Setup under People.`);
+  });
 });
 
 describe.skipIf(!available)("the same person with the switch off", () => {
@@ -207,4 +213,5 @@ describe.skipIf(!available)("the same person with the switch off", () => {
     expect(load.limitedTo).toBeUndefined();
     expect(load.accounts.map((a) => a.scopeKey).sort()).toEqual(["company:other", "own"]);
   });
+
 });

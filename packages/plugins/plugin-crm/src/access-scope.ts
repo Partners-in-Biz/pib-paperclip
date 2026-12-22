@@ -8,7 +8,7 @@
  * nothing here changes an answer.
  */
 import { AsyncLocalStorage } from "node:async_hooks";
-import { callerPersonId, type AccessCheck } from "@partnersinbiz/pib-plugin-kit";
+import { callerPersonId, ownCompanyRefusalText, type AccessCheck } from "@partnersinbiz/pib-plugin-kit";
 
 const current = new AsyncLocalStorage<AccessCheck>();
 
@@ -30,4 +30,15 @@ export function actingUserIdNow(): string | null {
 export function linkedCompanyIdsNow(): readonly string[] | null {
   const decision = current.getStore()?.decision;
   return decision && decision.scope === "linked" ? decision.companyIds : null;
+}
+
+/**
+ * The CRM's answers to a limited person for a record or client that is not among his companies. "Not found" is also
+ * the answer for one that does not exist, so both read the same.
+ */
+const OWN_COMPANY_ERROR = /^(That |The )?(company|contact|deal|client|project|enquiry|website|site|document|support case|feedback request|client action)\b.*\bnot found|you work only on your own companies/i;
+
+/** A tool error, naming the limited person when it is not the run's own (kit `ownCompanyRefusalText`, PAR-22316). */
+export function limitedErrorText(message: string, check: AccessCheck | undefined): string {
+  return OWN_COMPANY_ERROR.test(message) ? ownCompanyRefusalText(message.replace(/\.$/, ""), check, message) : message;
 }

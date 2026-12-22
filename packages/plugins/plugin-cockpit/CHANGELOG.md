@@ -1,5 +1,9 @@
 # Cockpit changelog
 
+## 0.49.3
+
+- A call limited to a person's own companies now names that person when the run is someone else's, with the way out (take the task over, or change access in Setup under People). Who is allowed or refused is unchanged (PAR-22316, kit 0.58.1).
+
 ## 0.49.2
 
 - `waiting-on-owner` and `company-brief` return `postId` on Social review and schedule rows, for both the owner and others lists (PAR-9994). No migration, no new capability. Rollback: deploy 0.49.1.

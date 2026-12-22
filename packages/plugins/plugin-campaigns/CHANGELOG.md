@@ -1,5 +1,9 @@
 # Campaigns changelog
 
+## 0.57.1
+
+- A call limited to a person's own companies now names that person when the run is someone else's, with the way out (take the task over, or change access in Setup under People). Who is allowed or refused is unchanged (PAR-22316, kit 0.58.1).
+
 ## 0.57.0
 
 - A cold email step the Mailbox cannot send yet (`retryAt`) is due again at that time, and every check runs again then (S5-06, PAR-22265). Waiting never counts as a failed attempt. The key is written before the request, and the `redeliver-mail` job recovers a step that a crash left between two writes.

@@ -310,6 +310,24 @@ d("company memory (Postgres)", () => {
       stats?: unknown;
     };
     const STEAN = limited(["nw"]);
+
+    it("on a run for someone else the refusals name the limited person and the way out (PAR-22316)", async () => {
+      await seedNorthwind();
+      h.addIssue({ id: "i-own", identifier: "PIB-82", title: "Tidy the internal checklist", originKind: "plugin:partnersinbiz.seo" });
+      const chain: AccessCheck = {
+        ...STEAN,
+        limitedUserId: "user-stean",
+        caller: { ...STEAN.caller, onBehalfOf: { userId: "user-runs-it", restricted: false, people: ["user-runs-it", "user-stean"] } },
+      };
+      const named = (reason: string) => `Access refused: another person on this run's tasks (user user-stean) may not do this (${reason}`;
+      expect((await as(chain, "memory-recall", { query: "approval", client: "company:ac" })).error).toContain(named(NOT_AMONG_YOUR_COMPANIES));
+      // The two "name your client" errors: recall with no client found, and search and review with none given.
+      for (const [tool, params] of [["memory-recall", { issueId: "PIB-82" }], ["memory-search", { query: "Sundays" }], ["memory-review", {}]] as const) {
+        const error = (await as(chain, tool, params)).error;
+        expect(error, tool).toContain(named(NAME_YOUR_COMPANY));
+        expect(error, tool).toContain("take the task over");
+      }
+    });
     const leaksAcme = (r: unknown) => JSON.stringify(r).includes("Acme");
 
     it("recall on his client's issue holds only his client's facts and the company-wide ones; another client is refused", async () => {

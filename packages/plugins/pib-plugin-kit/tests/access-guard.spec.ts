@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { PluginContext, ToolResult } from "@paperclipai/plugin-sdk";
-import { ADMIN_ONLY, ANY_MEMBER, actionCaller, createAccessGuard, toolCaller, type AccessCheck, type AccessTable } from "../src/access/guard.js";
+import { ADMIN_ONLY, ANY_MEMBER, actionCaller, createAccessGuard, ownCompanyRefusalText, toolCaller, type AccessCheck, type AccessTable } from "../src/access/guard.js";
 import { isRefusal } from "../src/access/refusal.js";
 import { noteAccessReceived } from "../src/access/cache.js";
 import { GROWTH_TOOL_NAMES, registerGrowthTools, type GrowthToolsHost } from "../src/growth/tools.js";
@@ -328,3 +328,36 @@ describe("acting person from the host (H3)", () => {
     expect(refused(await enf.act("admin", { ...user("r"), ...host("r", true) }))).toBe(true);
   });
 });
+
+describe("refusals that name the limited person (PAR-22316)", () => {
+  const run = (...ids: string[]) => people("person", ...ids);
+  it("carries the limited person on the check, and names him only when he is not the run's own person", async () => {
+    const f = fake("enforce", async () => []);
+    f.member("own", "owner");
+    f.member("a", "operator", LINKED_VIEW);
+    await f.act("scopedView", { ...agent(), ...run("own", "a") });
+    const other = f.seen.at(-1)!;
+    expect(other.limitedUserId).toBe("a");
+    expect(ownCompanyRefusalText("not among your companies", other, "today.")).toBe(
+      "Access refused: another person on this run's tasks (user a) may not do this (not among your companies). An owner can take the task over to remove him from it, or change his access in Setup under People.",
+    );
+    await f.act("scopedView", { ...agent(), ...run("a") });
+    expect(ownCompanyRefusalText("x", f.seen.at(-1), "today.")).toBe("today.");
+    await f.act("scopedView", user("a"));
+    expect(ownCompanyRefusalText("x", f.seen.at(-1), "today.")).toBe("today.");
+  });
+
+  it("several limited people: every one is named, whoever the run is for", async () => {
+    for (const ids of [["own", "a", "b"], ["a", "b"]]) {
+      const f = fake("enforce", async () => []);
+      f.member("own", "owner");
+      f.member("a", "operator", LINKED_VIEW);
+      f.member("b", "operator", LINKED_VIEW);
+      createAccessGuard(f.ctx, { pluginKey: PLUGIN, table: { "tool:own": { resource: "crm.contacts", action: "view", scoped: true } }, linkedCompanies: async () => [] })
+        .tool("own", { displayName: "Own", description: "Own", parametersSchema: { type: "object" } }, async () => ({ content: "ran" }));
+      const answer = await f.tools.get("own")!({}, { agentId: AGENT, runId: RUN, companyId: CO, projectId: "", ...run(...ids) });
+      expect(answer.error).toContain("more than one person on this run's tasks has limited access (users a, b)");
+    }
+  });
+});
+

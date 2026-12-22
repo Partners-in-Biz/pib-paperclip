@@ -10,6 +10,8 @@ import {
   memoryAreaForOrigin,
   NAME_YOUR_COMPANY,
   NOT_AMONG_YOUR_COMPANIES,
+  ownCompanyRefusalText,
+  type AccessCheck,
   parseClientParam,
   type MemoryArea,
   type MemoryKind,
@@ -114,12 +116,20 @@ export interface ClientResolution {
  */
 export interface MemoryLimit {
   allows(refs: readonly string[]): Promise<boolean>;
+  /** The guard's check, so a refusal can name the limited person (PAR-22316). */
+  check?: AccessCheck | null;
 }
+
+/** `message` is today's text; `reason` is what a refusal that names the limited person carries. */
+const limitRefusal = (limit: MemoryLimit, reason: string, message = `${reason}.`): MemoryError => new MemoryError(ownCompanyRefusalText(reason, limit.check, message));
+
+/** A limited call that names no client. */
+const nameYourClient = (limit: MemoryLimit): MemoryError => limitRefusal(limit, `${NAME_YOUR_COMPANY}: pass client ("company:<crm id>" or "contact:<crm id>")`);
 
 /** Refuses a resolved client that is not his (one answer for "not his" and "unknown", as elsewhere). */
 async function assertAllowed(limit: MemoryLimit | null | undefined, refs: readonly string[]): Promise<void> {
   if (!limit || (await limit.allows(refs))) return;
-  throw new MemoryError(refs.length ? `${NOT_AMONG_YOUR_COMPANIES}.` : `${NAME_YOUR_COMPANY}: pass client ("company:<crm id>" or "contact:<crm id>").`);
+  throw refs.length ? limitRefusal(limit, NOT_AMONG_YOUR_COMPANIES) : nameYourClient(limit);
 }
 
 /**
@@ -398,7 +408,7 @@ export async function search(
   if (!query) throw new MemoryError("query is required: say what you need to know, e.g. \"Northwind blog tone\".");
   const area = isMemoryArea(input.area) ? input.area : null;
   // A limited person names his client: no search across every client for him (PAR-20716).
-  if (options.limit && !text(input.client, 200)) throw new MemoryError(`${NAME_YOUR_COMPANY}: pass client ("company:<crm id>" or "contact:<crm id>").`);
+  if (options.limit && !text(input.client, 200)) throw nameYourClient(options.limit);
   const client = await resolveClients(env, companyId, input, { title: query, description: "", context: [] }, { allowJev: false });
   await assertAllowed(options.limit, client.refs);
   const limit = Math.max(1, Math.min(MEMORY_LIMITS.searchMaxResults, typeof input.limit === "number" ? Math.floor(input.limit) : MEMORY_LIMITS.searchMaxResults));
@@ -1001,7 +1011,7 @@ const staleFacts = (facts: MemoryFact[], now: number) =>
  * facts (own work: the company-wide ones). No company-wide numbers, briefs, feedback or agents: those span every client.
  */
 export async function reviewClient(env: Env, companyId: string, input: { client?: unknown }, limit: MemoryLimit) {
-  if (!text(input.client, 200)) throw new MemoryError(`${NAME_YOUR_COMPANY}: pass client ("company:<crm id>" or "contact:<crm id>").`);
+  if (!text(input.client, 200)) throw nameYourClient(limit);
   const client = await resolveClients(env, companyId, input, { title: "", description: "", context: [] }, { allowJev: false });
   await assertAllowed(limit, client.refs);
   const refs = new Set(client.refs);

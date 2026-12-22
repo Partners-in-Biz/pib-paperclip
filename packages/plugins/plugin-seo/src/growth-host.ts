@@ -28,6 +28,7 @@ import {
   formatClientParam,
   OPEN_EXPERIMENTS,
   normalizeToolResult,
+  ownCompanyRefusalText,
   type AccessCheck,
   type AccessGuard,
   type ApprovalClasses,
@@ -384,7 +385,7 @@ export function registerKitGrowthTools(ctx: PluginContext, guard: Pick<AccessGua
         ? undefined
         : guard.tool(name, declaration, async (params, runCtx, check) => {
             const limited = limit ? await limit(name, params, runCtx, check) : { params };
-            if ("refused" in limited) return normalizeToolResult({ error: `Access refused: ${limited.refused}.` });
+            if ("refused" in limited) return normalizeToolResult({ error: ownCompanyRefusalText(limited.refused, check) });
             return handler(limited.params, runCtx, check);
           }),
   };

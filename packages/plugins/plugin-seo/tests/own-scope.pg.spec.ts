@@ -212,6 +212,15 @@ describe.skipIf(!available)("a person limited to his own companies (enforce)", (
     expect(refusedWith(await act("seo.load", { client: "own" }))).toBe(NAME_YOUR_COMPANY);
   });
 
+  it("an agent run he limits for someone else names him and the way out, on SEO and Growth tools (PAR-22316)", async () => {
+    limit();
+    for (const [name, params] of [["list-backlinks", { sprintId: "sp-other" }], ["list-experiments", { scope: "client:company:other" }]] as const) {
+      const run = { companyId: COMPANY, agentId: SEO_AGENT, runId: "run-limited", projectId: "proj-1", ...runFor(OWNER, { people: [OWNER, MEMBER] }) };
+      const answer = await harness.executeTool<ToolOut>(name, params, run as never);
+      expect(answer.error, name).toBe(`Access refused: another person on this run's tasks (user ${MEMBER}) may not do this (${NOT_AMONG_YOUR_COMPANIES}). An owner can take the task over to remove him from it, or change his access in Setup under People.`);
+    }
+  });
+
   it("the client summary answers only for his clients", async () => {
     limit();
     const route = (id: string) =>

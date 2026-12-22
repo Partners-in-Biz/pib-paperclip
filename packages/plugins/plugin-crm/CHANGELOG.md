@@ -1,5 +1,9 @@
 # Crm changelog
 
+## 0.69.7
+
+- A call limited to a person's own companies now names that person when the run is someone else's, with the way out (take the task over, or change access in Setup under People). Who is allowed or refused is unchanged (PAR-22316, kit 0.58.1).
+
 ## 0.69.6
 
 - Speed-to-lead drafts no longer put the writing rule "No prices here." / "Geen pryse hier." in the email body; a draft whose body carries rule text is rejected (PAR-11172). No migration, no new capability. Rollback: deploy 0.69.5.

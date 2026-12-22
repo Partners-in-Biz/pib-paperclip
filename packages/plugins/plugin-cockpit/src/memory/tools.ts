@@ -21,6 +21,7 @@ export function memoryLimitOf(env: Env, companyId: string, check: AccessCheck | 
   const own = ownCompaniesOf(check, { ownWork: true });
   if (!own) return null;
   return {
+    check,
     async allows(refs) {
       if (refs.length === 0) return isOwnClient(env.ctx, NAMESPACE, companyId, own, null, { ownWork: true });
       for (const ref of refs) {

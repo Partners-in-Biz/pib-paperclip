@@ -1,4 +1,4 @@
-import { jobCompanyIds, createAccessGuard, listManagedCrmCompanyIds, normalizeToolResult, ownCompaniesOf, permissionRefusal, type AccessGuard } from "@partnersinbiz/pib-plugin-kit";
+import { jobCompanyIds, createAccessGuard, listManagedCrmCompanyIds, normalizeToolResult, ownCompaniesOf, ownCompanyRefusalText, permissionRefusal, type AccessCheck, type AccessGuard } from "@partnersinbiz/pib-plugin-kit";
 import {
   definePlugin,
   runWorker,
@@ -272,8 +272,9 @@ function toolContent(data: unknown): string {
   return json.length > 24_000 ? `${json.slice(0, 24_000)}\n... (truncated; narrow the request)` : json;
 }
 
-/** `own`: the companies a limited person's call is limited to (stage B2), null for no limit. */
-async function runTool(ctx: PluginContext, name: string, params: unknown, run: ToolRunContext, own: ReadonlySet<string> | null = null): Promise<ToolResult> {
+/** `check` is the guard's: a limited person's call is held to his own companies (stage B2). */
+async function runTool(ctx: PluginContext, name: string, params: unknown, run: ToolRunContext, check?: AccessCheck): Promise<ToolResult> {
+  const own = ownCompaniesOf(check);
   try {
     if (!(await adsOn(ctx, run.companyId))) return { error: MODULE_OFF_MESSAGE };
     await ensureCompany(ctx, run.companyId);
@@ -281,7 +282,7 @@ async function runTool(ctx: PluginContext, name: string, params: unknown, run: T
     let p = objectParams(params);
     if (own) {
       const limited = await limitToOwnScopes(rt, own, `tool:${name}`, p);
-      if ("refused" in limited) return { error: `Access refused: ${limited.refused}.` };
+      if ("refused" in limited) return { error: ownCompanyRefusalText(limited.refused, check) };
       p = limited.params;
     }
     const data = await dispatchTool(rt, toolViewer(run), name, p);
@@ -545,7 +546,7 @@ const plugin = definePlugin({
     });
     guard = g;
     for (const tool of ADS_TOOLS) {
-      g.tool(tool.name, tool, async (params, run, check) => normalizeToolResult(await runTool(ctx, tool.name, params, run, ownCompaniesOf(check))));
+      g.tool(tool.name, tool, async (params, run, check) => normalizeToolResult(await runTool(ctx, tool.name, params, run, check)));
     }
     for (const [key, handler] of Object.entries(ACTIONS)) {
       g.action(key, async (params, context, check) => {

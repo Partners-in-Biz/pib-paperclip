@@ -42,6 +42,7 @@ import {
   startHire,
   trackJob,
   unlinkAgent,
+  type AccessCheck,
   type AccessGuard,
   type ClientRef,
 } from "@partnersinbiz/pib-plugin-kit";
@@ -259,7 +260,7 @@ import {
   updateClientProfile,
   visibleCrmRecords,
 } from "./lookup.js";
-import { actingUserIdNow, linkedCompanyIdsNow, withAccessCheck } from "./access-scope.js";
+import { actingUserIdNow, limitedErrorText, linkedCompanyIdsNow, withAccessCheck } from "./access-scope.js";
 import { refuseOwnColumns, refuseOwnFields } from "./own-fields.js";
 import { companyPrefix, crmLink, refOf } from "./refs.js";
 import { contactAssignee } from "./mail.js";
@@ -340,7 +341,7 @@ const plugin = definePlugin({
       }));
     };
     for (const tool of CRM_TOOLS) {
-      guard.tool(tool.name, tool, (params, run, check) => withAccessCheck(check, async () => normalizeToolResult(await runTool(ctx, tool.name, params, run))));
+      guard.tool(tool.name, tool, (params, run, check) => withAccessCheck(check, async () => normalizeToolResult(await runTool(ctx, tool.name, params, run, check))));
     }
     // The manifest's API routes, each through the guard (`api:<routeKey>` rows).
     guard.apiRoute(SETUP_STATUS_ROUTE.routeKey, (input, check) => withAccessCheck(check, async () => ({ status: 200, body: await setupStatus(ctx, input.companyId) })));
@@ -755,7 +756,7 @@ const RECORD_TOOLS: Record<string, "company" | "contact"> = {
   "update-contact": "contact",
 };
 
-async function runTool(ctx: PluginContext, name: string, params: unknown, run: ToolRunContext): Promise<ToolResult> {
+async function runTool(ctx: PluginContext, name: string, params: unknown, run: ToolRunContext, check?: AccessCheck): Promise<ToolResult> {
   try {
     const viewer = await viewerFor(ctx, {
       companyId: run.companyId,
@@ -778,7 +779,7 @@ async function runTool(ctx: PluginContext, name: string, params: unknown, run: T
     }
     return { content: toolContent(data), data };
   } catch (error) {
-    return { error: error instanceof Error ? error.message : "CRM tool failed" };
+    return { error: error instanceof Error ? limitedErrorText(error.message, check) : "CRM tool failed" };
   }
 }
 

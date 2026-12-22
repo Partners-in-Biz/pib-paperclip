@@ -19,6 +19,7 @@ import {
   listCrmClients,
   listManagedCrmCompanyIds,
   ownCompaniesOf,
+  ownCompanyRefusalText,
   permissionRefusal,
   pluginUiBase,
   registerClientProjectWatch,
@@ -126,7 +127,7 @@ const plugin = definePlugin({
       const own = ownCompaniesOf(check, { ownWork: true });
       return own ? limitToOwnClients(e, run.companyId, own, `tool:${name}`, asParams(params)) : { params };
     };
-    registerSeoTools(ctx, g, SEO_TOOLS, (name, params, run, check) => runTool(e, name, params, run, ownCompaniesOf(check, { ownWork: true })), limitTool);
+    registerSeoTools(ctx, g, SEO_TOOLS, (name, params, run, check) => runTool(e, name, params, run, check), limitTool);
     registerActions(e, g);
     for (const routeKey of API_ROUTE_KEYS) g.apiRoute(routeKey, (input, check) => handleApiRoute(e, input, ownCompaniesOf(check, { ownWork: true })));
     registerDecisionsRollupJob(ctx, PLUGIN_ID);
@@ -328,8 +329,9 @@ async function toolActor(ctx: PluginContext, run: ToolRunContext): Promise<Actor
   return { kind: "agent", agentId: run.agentId, runId: run.runId ?? null, responsibleUserId };
 }
 
-/** `own`: the companies a limited person's call is limited to (stage B2-4), null for no limit. */
-async function runTool(e: Env, name: string, params: unknown, run: ToolRunContext, own: ReadonlySet<string> | null = null): Promise<ToolResult> {
+/** `check` is the guard's: a limited person's call is held to his own companies (stage B2-4). */
+async function runTool(e: Env, name: string, params: unknown, run: ToolRunContext, check?: AccessCheck): Promise<ToolResult> {
+  const own = ownCompaniesOf(check, { ownWork: true });
   let after: ((result: unknown) => unknown) | undefined;
   try {
     // Switched off in Setup: agents (and the SEO routines) get a clear refusal.
@@ -339,7 +341,7 @@ async function runTool(e: Env, name: string, params: unknown, run: ToolRunContex
     void e.skills.soon(run.companyId);
     if (own) {
       const limited = await limitToOwnClients(e, run.companyId, own, `tool:${name}`, asParams(params));
-      if ("refused" in limited) return toolFail(`Access refused: ${limited.refused}.`);
+      if ("refused" in limited) return toolFail(ownCompanyRefusalText(limited.refused, check));
       params = limited.params;
       after = limited.after;
     }

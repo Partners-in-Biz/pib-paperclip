@@ -10,6 +10,7 @@ import {
   listManagedCrmCompanyIds,
   NOT_AMONG_YOUR_COMPANIES,
   ownCompaniesOf,
+  ownCompanyRefusalText,
   parseClientParam,
   permissionRefusal,
   registerCanvasCards,
@@ -418,14 +419,15 @@ async function runTool(ctx: PluginContext, name: string, params: unknown, run: T
     let after: ((result: unknown) => unknown) | undefined;
     if (viewer.own) {
       const limited = await limitToOwnClients(ctx, viewer.companyId, viewer.own, `tool:${name}`, p);
-      if ("refused" in limited) return { error: `Access refused: ${limited.refused}.` };
+      if ("refused" in limited) return { error: ownCompanyRefusalText(limited.refused, check) };
       ({ params: p, after } = limited);
     }
     const result = await dispatchTool(ctx, viewer, name, p);
     const data = after ? after(result) : result;
     return { content: toolContent(name, data), data };
   } catch (error) {
-    return { error: error instanceof Error ? error.message : "Social tool failed" };
+    const message = error instanceof Error ? error.message : "Social tool failed";
+    return { error: message === NOT_AMONG_YOUR_COMPANIES ? ownCompanyRefusalText(message, check, message) : message };
   }
 }
 

@@ -1,5 +1,9 @@
 # Social changelog
 
+## 0.32.2
+
+- A call limited to a person's own companies now names that person when the run is someone else's, with the way out (take the task over, or change access in Setup under People). Who is allowed or refused is unchanged (PAR-22316, kit 0.58.1).
+
 ## 0.32.1
 
 - A post with no destinations never shows as scheduled (PAR-22500). `detach-destination` that removes the last destination from a `scheduled` or `approved` post puts it back to `draft`; the time stays as the proposed time. The calendar, Posts list, overview and the Posts tab badge show such a row as "Not scheduled: add a destination", whatever its stored status. Deleting an account does the same for a post it leaves with no destination, and My Social refuses to schedule a post with none. Such a row no longer counts as scheduled in the Cockpit, the CRM tile or the calendar check, and the readiness check follows it up. No migration, no new capability. Rollback: deploy 0.30.4.

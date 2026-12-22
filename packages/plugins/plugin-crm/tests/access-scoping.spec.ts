@@ -376,4 +376,13 @@ describe("PAR-15253: a limited person creates his own company under enforce", ()
     const out = await act("crm.create-company", { name: "Globex" }, OWNER);
     expect(out.matched).toBe(true);
   });
+
+  it("an agent run he limits for someone else names him and the way out; the record is not told apart (PAR-22316)", async () => {
+    const { harness } = await world("enforce");
+    const ask = async (companyRecordId: string) =>
+      (await harness.executeTool<{ error?: string }>("get-company", { companyRecordId }, { companyId: CO, agentId: "agent-1", runId: "run-1", ...runFor(OWNER, { people: [OWNER, JAN] }) })).error;
+    expect(await ask("globex")).toContain(`another person on this run's tasks (user ${JAN}) may not do this (`);
+    expect(await ask("globex")).toContain("take the task over");
+    expect(await ask("guess-1")).toBe(await ask("globex"));
+  });
 });
