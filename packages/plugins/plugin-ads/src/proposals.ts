@@ -11,7 +11,7 @@ import type { PluginContext, PluginEvent } from "@paperclipai/plugin-sdk";
 import { approvalReviewerBrief, openApprovalIssue, readCompanyRoles, reopenApprovalForPerson, resolveApprover, wakeIssue } from "@partnersinbiz/pib-plugin-kit";
 import { claimBrief, getBrief, listSources, markBriefBuilt, releaseEndedBriefs, saveProposedBrief, unclaimBrief } from "./briefs-db.js";
 import { capImpact } from "./budgets.js";
-import { assertApproverMaySetCap, normalizeCampaignSet, revisedBrief } from "./campaign-set.js";
+import { assertApproverMaySetCap, assertFieldsCount, normalizeCampaignSet, revisedBrief } from "./campaign-set.js";
 import { assertClientAdsService } from "./client-service.js";
 import { checkCreative } from "./creative.js";
 import {
@@ -34,14 +34,14 @@ import {
 import { AdsError, actorText, canonicalJson, clip, errorMessage, scopeLabelOf, sha256, validScopeKey } from "./domain.js";
 import { accountManagerAssignee, adsAssignee, closeIssue, closeRunIssue, note, openIssueOnce, ORIGIN_KIND, projectForScope } from "./issues.js";
 import { scopePace } from "./pacing.js";
-import { ADS_ORIGINS, OPEN_PROPOSAL_STATUSES, PROPOSAL_KIND_LABELS, SPEND_KINDS, type ProposalKind } from "./platforms.js";
+import { ADS_ORIGINS, NOT_RUNNABLE_YET, OPEN_PROPOSAL_STATUSES, PROPOSAL_KIND_LABELS, SPEND_KINDS, type ProposalKind } from "./platforms.js";
 import { normalizeProposal, type Normalized } from "./proposal-input.js";
 import { appInput } from "./providers/google-app.js";
 import { videoInput } from "./providers/google-video.js";
 import { videoAdInput } from "./providers/google-video-ad.js";
 import { assertPlatformCapsFor } from "./platformCaps.js";
 import { assertCampaignCap } from "./campaignCap.js";
-import { approvalIssueText, clientMessage, reviewerChecks } from "./proposal-text.js";
+import { approvalIssueText, clientMessage, code, codeBlock, reviewerChecks } from "./proposal-text.js";
 import type { AdsRuntime } from "./runtime.js";
 import { APPROVAL_TTL_MS, PROPOSAL_TTL_MS, reviewStands, signoffState, type Role } from "./signoffs.js";
 import { isSpendRaising, ownerDelegateAgentId, ownerRouteOf } from "./owner-route.js";
@@ -130,6 +130,7 @@ function precheckOf(scope: ScopeRow, n: Normalized): Record<string, unknown> {
 
 const writesNote = (scope: ScopeRow, kind: ProposalKind, writesEnabled: boolean): string => {
   if (kind === "creative_check") return "Clearing the copy changes nothing in any ad platform.";
+  if (NOT_RUNNABLE_YET.includes(kind)) return "**This version cannot run this change yet.** A yes is recorded for exactly these numbers and lapses after 72 hours; nothing is created in the ad platform.";
   if (!writesEnabled) return "Changes to ads are switched off for this company in the plugin settings: after approval someone makes the change in the ad platform and marks it done on the Ads page.";
   if (!scope.allow_writes) return "Changes to ads are switched off for this scope: after approval someone makes the change in the ad platform and marks it done on the Ads page, or a person switches changes on for this scope first.";
   return "Changes are on for this scope: after approval the ads agent runs it with the approval id.";
@@ -274,9 +275,9 @@ async function maybeOpenClientAsk(rt: AdsRuntime, p: ProposalRow, scope: ScopeRo
     description: [
       `${scopeLabelOf(p.scope_key, name)}'s ad change needs the client's own yes (this scope asks for it). Ask them through the CRM, not by a side email.`,
       "",
-      `1. \`partnersinbiz.crm:create-client-action\` with \`client\` \`${client}\`, \`kind\` \`approval\`, \`title\` "Approve our ad change: ${clip(p.title, 80)}" and this as \`message\`:`,
+      `1. \`partnersinbiz.crm:create-client-action\` with \`client\` \`${client}\`, \`kind\` \`approval\`, \`title\` ${code(`Approve our ad change: ${clip(p.title, 80)}`)} and this as \`message\`:`,
       "",
-      ...clientMessage(p, name, scope.currency).split("\n").map((l) => `> ${l}`),
+      codeBlock(clientMessage(p, name, scope.currency)),
       "",
       "2. Its email goes through the normal approval (the Reviewer checks it, a person approves it); the CRM then sends it and waits for the client.",
       `3. Tell the plugin which request it is: \`partnersinbiz.ads:record-client-request\` with \`proposalId\` \`${p.id}\` and the request's id. Then mark this issue done.`,
@@ -313,7 +314,7 @@ export async function refreshProposal(rt: AdsRuntime, proposalId: string, cause?
       const who = Object.values(state.valid).map((a) => `${a!.role} ${a!.decided_by}`).join(", ");
       await note(rt.ctx, rt.companyId, p.approval_issue_id, next === "cleared" ? `Copy cleared (${who}). Nothing changed in any ad platform.` : `Approved by ${who}. The numbers are locked: changing them cancels these approvals. ${writesNote(scope, p.kind, rt.config.writesEnabled)}`);
       await closeIssue(rt.ctx, rt.companyId, p.approval_issue_id, "done", "Decision recorded.");
-      if (next === "approved") await openRunIssue(rt, (await getProposal(rt.ctx, rt.companyId, p.id))!, scope, cause);
+      if (next === "approved" && !NOT_RUNNABLE_YET.includes(p.kind)) await openRunIssue(rt, (await getProposal(rt.ctx, rt.companyId, p.id))!, scope, cause);
     }
   } else if (p.status === "approved") {
     // An approval lapsed (72 hours) or the review no longer stands: back to waiting for a yes.
@@ -539,6 +540,7 @@ export async function reviseProposal(rt: AdsRuntime, actor: ProposalActor, propo
   if (!p) throw new AdsError("That proposal was not found.");
   if (!["needs_changes", "in_review", "approved"].includes(p.status)) throw new AdsError(`This proposal is ${p.status}; it cannot be revised. Make a new one.`);
   const scope = (await getScope(rt.ctx, rt.companyId, p.scope_key))!;
+  if (p.kind === "create_campaign_set") assertFieldsCount(changes, true);
   const base = inputFromPayload(p);
   const merged: Record<string, unknown> = { ...base };
   for (const [key, value] of Object.entries(changes)) {
@@ -551,6 +553,7 @@ export async function reviseProposal(rt: AdsRuntime, actor: ProposalActor, propo
   const impact = await computeImpact(rt, scope, n);
   const precheck = precheckOf(scope, n);
   if (brief) {
+    await assertPlatformCapsFor(rt, n.kind, n.payload);
     await assertCampaignCap(rt, n.kind, n.payload);
     // The brief first: if this stops before the proposal is saved, the two differ and a run refuses it.
     if (brief.changed && !(await saveProposedBrief(rt.ctx, rt.companyId, brief.read, p.id, brief.next))) throw new AdsError("The brief changed while you were working on it. Read the proposal again, then revise it.", "brief_taken");
@@ -565,6 +568,8 @@ export async function reviseProposal(rt: AdsRuntime, actor: ProposalActor, propo
     status: blockers > 0 || reviewerHolds ? "needs_changes" : "in_review",
     title: clip(n.title, 200),
     summary: n.summary,
+    // The account may be another of the same client's: the run and the duplicate check read this column.
+    accountId: n.accountId,
     payload: n.payload,
     impact: impact.snapshot,
     contentHash,

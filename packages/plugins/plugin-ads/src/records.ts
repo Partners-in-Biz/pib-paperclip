@@ -39,7 +39,7 @@ import { describeAccounts } from "./accounts.js";
 import { derive, emptyTotals, sumRows, withDerived, type Totals } from "./metrics.js";
 import { currencyExponent, formatMoney, pct } from "./money.js";
 import { scopePace } from "./pacing.js";
-import { OWN_SCOPE, PROPOSAL_KIND_LABELS, STATUS_LABELS, platformLabel, type ScopeKey } from "./platforms.js";
+import { NOT_RUNNABLE_YET, OWN_SCOPE, PROPOSAL_KIND_LABELS, STATUS_LABELS, platformLabel, type ScopeKey } from "./platforms.js";
 import { impactLines, impactOf, numberLines, clientMessage } from "./proposal-text.js";
 import type { AdsRuntime } from "./runtime.js";
 import { ownerDelegateAgentId } from "./owner-route.js";
@@ -327,6 +327,7 @@ function nextStep(p: ProposalRow, missing: string[]): string {
     case "in_review":
       return p.review_state === "pending" ? "Waiting for the Reviewer, then a person." : `Waiting for a person's yes${missing.length ? ` (still needed: ${missing.join(", ")})` : ""}.`;
     case "approved":
+      if (NOT_RUNNABLE_YET.includes(p.kind)) return "Approved, but this version cannot run this change yet. Do not call execute-ad-change; the approval lapses after 72 hours.";
       return "Approved. execute-ad-change with this proposalId and the approvalId, if changes are switched on for the scope; otherwise a person makes the change and marks it done.";
     case "cleared":
       return "The copy is cleared. Use it in a create_campaign proposal.";

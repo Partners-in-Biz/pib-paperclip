@@ -103,6 +103,9 @@ export const ALERT_LABELS: Record<AlertKind, string> = {
   daily_report: "Daily results",
 };
 
+/** Kinds this version can propose and approve but not run. Nothing may tell anyone to run one. */
+export const NOT_RUNNABLE_YET: readonly ProposalKind[] = ["create_campaign_set"];
+
 /** Origin id prefixes of the issues this plugin opens (stable: the done-checks match on them). */
 export const ADS_ORIGINS = {
   /** A person decides (the Reviewer checks first): `ads-approval:<proposalId>`. Contains "approv" so the kit treats it as an approval only a person may close. */

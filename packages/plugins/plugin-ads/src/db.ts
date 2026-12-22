@@ -992,6 +992,7 @@ export interface ProposalPatch {
   impact?: Record<string, unknown>;
   contentHash?: string;
   precheck?: Record<string, unknown>;
+  accountId?: string | null;
   reviewState?: ProposalRow["review_state"];
   reviewNotes?: string | null;
   reviewBy?: string | null;
@@ -1017,6 +1018,7 @@ export async function updateProposal(ctx: PluginContext, companyId: string, id: 
   if (patch.status !== undefined) add("status", patch.status);
   if (patch.title !== undefined) add("title", patch.title);
   if (patch.summary !== undefined) add("summary", patch.summary);
+  if (patch.accountId !== undefined) add("account_id", patch.accountId, "::text");
   if (patch.payload !== undefined) add("payload", json(patch.payload), "::jsonb");
   if (patch.impact !== undefined) add("impact", json(patch.impact), "::jsonb");
   if (patch.contentHash !== undefined) add("content_hash", patch.contentHash);

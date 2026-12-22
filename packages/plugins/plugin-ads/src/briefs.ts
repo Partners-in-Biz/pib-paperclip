@@ -115,6 +115,9 @@ const INPUTS: { [K in keyof Required<BriefInputs>]: (p: Params) => Required<Brie
   },
 };
 
+/** Every field `contentFrom` reads. */
+export const BRIEF_FIELDS: readonly string[] = ["title", "goal", "accountId", "angles", "draftAds", ...Object.keys(INPUTS)];
+
 /** The saved inputs with this call's changes: a key left out stays, `null` clears it. */
 function mergeInputs(saved: BriefInputs, p: Params): BriefInputs {
   const next: Record<string, unknown> = { ...saved };

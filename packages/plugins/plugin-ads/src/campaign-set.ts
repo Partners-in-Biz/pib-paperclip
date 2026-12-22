@@ -4,20 +4,29 @@
  * in the same scope, on the same account, with every image still in that account.
  */
 import { activeProposalNamed, getBrief, listSources, type BriefContent, type BriefRow, type DraftAd } from "./briefs-db.js";
-import { BRIEF_EVENTS, contentFrom, dailyBudgetMinor, missingOf } from "./briefs.js";
+import { BRIEF_EVENTS, BRIEF_FIELDS, contentFrom, dailyBudgetMinor, missingOf } from "./briefs.js";
 import { requireCapSetter } from "./campaign-caps.js";
 import { tokenFor } from "./connections.js";
 import { addDays, daysBetween, todayIn } from "./dates.js";
 import { getAccount, getConnection, type AccountRow, type ProposalRow, type ScopeRow } from "./db.js";
 import { AdsError, canonicalJson, errorMessage, optionalString, requiredString } from "./domain.js";
+import { formatMoney } from "./money.js";
 import type { Normalized } from "./proposal-input.js";
 import { providerEnv, type AdsRuntime } from "./runtime.js";
 
 const KIND = "create_campaign_set";
 const MAX_ADS = 6;
 
-/** Fields of the other kinds that would be ignored here. Refused, so nobody thinks they counted. */
-const NOT_HERE = ["dailyBudgetMinor", "lifetimeBudgetMinor", "capMinor", "objective", "audience", "targeting", "creative", "headline", "body", "imageHash", "link"] as const;
+/** What a proposal of this kind reads itself, and what says where it goes. */
+const OWN_FIELDS = ["briefId", "name", "notes", "reason", "status"];
+const ROUTING_FIELDS = ["kind", "client", "scopeKey", "origin", "originRef"];
+
+/** Any other field would be ignored, so it is refused: nobody may think it counted. A revision may also change the brief's own fields. */
+export function assertFieldsCount(given: Record<string, unknown>, revising: boolean): void {
+  const read = [...OWN_FIELDS, ...(revising ? BRIEF_FIELDS : ROUTING_FIELDS)];
+  const ignored = Object.keys(given).filter((key) => given[key] !== undefined && !read.includes(key));
+  if (ignored.length) throw new AdsError(`A whole campaign takes its account, numbers, audience and ads from its brief. Leave out ${ignored.join(", ")}: ${revising ? "it is not a field of the brief" : "put it in the brief first (update-ad-brief)"}.`, "field_not_read");
+}
 
 export interface SetAd {
   name: string;
@@ -72,8 +81,7 @@ async function lookAtAccount(rt: AdsRuntime, account: AccountRow, name: string, 
  */
 export async function normalizeCampaignSet(rt: AdsRuntime, scope: ScopeRow, input: Record<string, unknown>, held?: { proposalId: string; brief?: BriefRow }): Promise<Normalized> {
   if (input.status !== undefined && input.status !== null && input.status !== "PAUSED") throw new AdsError("Everything is created PAUSED; leave status out. Switching the campaign on is a separate proposal.", "not_paused");
-  const elsewhere = NOT_HERE.filter((key) => input[key] !== undefined && input[key] !== null);
-  if (elsewhere.length) throw new AdsError(`A whole campaign takes its numbers, audience and ads from its brief. Leave out ${elsewhere.join(", ")} and put it in the brief (totalBudgetMinor, campaignCapMinor, countries, draftAds...).`);
+  if (!held) assertFieldsCount(input, false);
   const briefId = requiredString(input, "briefId", 100);
   const brief = held?.brief ?? (await getBrief(rt.ctx, rt.companyId, briefId));
   // One answer for another client's brief and for none at all.
@@ -96,6 +104,7 @@ export async function normalizeCampaignSet(rt: AdsRuntime, scope: ScopeRow, inpu
 
   const name = optionalString(input, "name", 120) ?? brief.title;
   if (name.length < 3 || name.length > 120) throw new AdsError("The campaign's name must be 3 to 120 characters. Give a name (the brief's title is used when it is left out).");
+  if (/[\p{Cc}\u2028\u2029]/u.test(name)) throw new AdsError("The campaign's name must be one line, without line breaks or tabs.", "name_not_one_line");
   if (await activeProposalNamed(rt.ctx, rt.companyId, account.id, name, held?.proposalId ?? null)) throw new AdsError(`Another open proposal already asks for a campaign called "${name}" on this ad account.`, "duplicate");
   const images = await lookAtAccount(rt, account, name, [...new Set(brief.draft_ads.map((ad) => ad.imageHash!))]);
 
@@ -134,7 +143,8 @@ export async function normalizeCampaignSet(rt: AdsRuntime, scope: ScopeRow, inpu
       creates: "campaign, ad set and ads, all paused",
     },
     title: `Whole campaign "${name}"`,
-    summary: `Create "${name}" on ${account.name}: one campaign, one ad set and ${ads.length} image ad${ads.length === 1 ? "" : "s"}, at ${dailyMinor} minor units a day from ${i.startDate} to ${i.endDate}. Everything is created paused; switching it on is a separate approved change.`,
+    // No free text: the approval issue shows this as markdown. The name and the account are in the numbers.
+    summary: `One campaign, one ad set and ${ads.length} image ad${ads.length === 1 ? "" : "s"}, at ${formatMoney(dailyMinor, account.currency)} a day from ${i.startDate} to ${i.endDate}. Everything is created paused; switching it on is a separate approved change.`,
     addition: { dailyMinor, fromDay: i.startDate > addDays(today, 1) ? i.startDate : null, toDay: i.endDate },
     creative: { headline: ads[0]!.headline, primaryText: ads[0]!.body, description: null, callToAction: ads[0]!.cta, landingUrl: i.landingUrl },
     extraCopy: ads.slice(1).flatMap((ad, n) => [

@@ -29,10 +29,32 @@ const money = (minor: unknown, currency: string) => (typeof minor === "number" ?
 /** A kind nobody wrote words for must not reach an approver with another kind's words. */
 const noText = (kind: string) => new AdsError(`There is no approval text for a "${kind}" change, so it cannot be proposed.`, "text_unchecked");
 
-const oneLine = (v: unknown) => String(v).replace(/\s*[\r\n]+\s*/g, " / ");
+const oneLine = (v: unknown) => String(v).replace(/\s*[\r\n\v\f\u0085\u2028\u2029]+\s*/g, " / ");
 
-/** The number lines an approver reads, one per fact. */
-export function numberLines(p: ProposalRow, currency: string): string[] {
+/** The backticks that hold this text, one more than it has in a row itself. */
+const ticks = (text: string, least: number) => "`".repeat(Math.max(least, ...(text.match(/`+/g) ?? []).map((run) => run.length + 1)));
+
+/** Free text in an issue: a code span, so nothing in it can be a heading, a link, an image or a mention. */
+export function code(v: unknown): string {
+  const text = oneLine(v);
+  const fence = ticks(text, 1);
+  const pad = /^[`\s]|[`\s]$/.test(text) ? " " : "";
+  return `${fence}${pad}${text}${pad}${fence}`;
+}
+
+/** Text to copy word for word, line breaks and all. */
+export function codeBlock(text: string): string {
+  const fence = ticks(text, 3);
+  return `${fence}text\n${text}\n${fence}`;
+}
+
+const issueLink = (url: string) => (/[<>\s]/.test(url) ? code(url) : `<${url}>`);
+
+/** The number lines an approver reads, one per fact. The Ads page shows them as plain text; an issue is markdown, so there free text is fenced in. */
+export function numberLines(p: ProposalRow, currency: string, where: "page" | "issue" = "page"): string[] {
+  const free = where === "issue" ? code : oneLine;
+  const quoted = where === "issue" ? code : (v: unknown) => `"${oneLine(v)}"`;
+  const link = where === "issue" ? issueLink : (url: string) => url;
   const x = p.payload;
   const lines: string[] = [];
   if (p.kind === "create_campaign") {
@@ -118,21 +140,20 @@ export function numberLines(p: ProposalRow, currency: string): string[] {
     const ads = (Array.isArray(x.ads) ? x.ads : []) as SetAd[];
     const images = new Map(((p.impact.images as Array<{ hash: string; url: string | null }> | undefined) ?? []).map((i) => [i.hash, i.url]));
     const categories = Array.isArray(x.specialAdCategories) ? x.specialAdCategories : [];
-    lines.push(`Campaign: **${oneLine(x.name)}** (${String(x.objective)}) on ${String(x.accountName)} (${String(x.platform)})`);
-    lines.push(`Goal: ${oneLine(x.goal)}`);
+    lines.push(`Campaign: ${free(x.name)} (${String(x.objective)}) on ${free(x.accountName)} (${String(x.platform)})`);
+    lines.push(`Goal: ${free(x.goal)}`);
     lines.push(`Budget: **${money(x.totalBudgetMinor, currency)}** in total, **${money(x.dailyBudgetMinor, currency)}** a day`);
     lines.push(`Hard cap on the campaign: **${money(x.capMinor, currency)}** (your yes sets it)`);
     lines.push(`Runs: ${String(x.startDate)} to ${String(x.endDate)} (${String(x.plannedDays)} days)`);
     lines.push(`Facebook page: ${String(x.pageId)}`);
     lines.push(`Pixel: ${String(x.pixelId)}, event **${String(x.event)}**`);
-    lines.push(`Landing page: ${String(x.landingUrl)}`);
+    lines.push(`Landing page: ${link(String(x.landingUrl))}`);
     lines.push(`Audience: ${((x.countries as string[]) ?? []).join(", ")}, ages ${String(x.ageMin)} to ${String(x.ageMax)}`);
     lines.push(`Special ad categories: ${categories.length ? categories.join(", ") : "none"}`);
     ads.forEach((ad, n) => {
       const url = images.get(ad.imageHash);
-      lines.push(`Ad ${n + 1} (${oneLine(ad.angle)}): headline "${oneLine(ad.headline)}"; text "${oneLine(ad.body)}"; button ${ad.cta}`);
-      // Plain text: the Ads page shows these lines without markdown.
-      lines.push(`Ad ${n + 1} image: Studio asset ${oneLine(ad.studioAssetId)}, Meta image ${oneLine(ad.imageHash)}${url ? `, see it at ${url}` : ""}`);
+      lines.push(`Ad ${n + 1} (${free(ad.angle)}): headline ${quoted(ad.headline)}; text ${quoted(ad.body)}; button ${ad.cta}`);
+      lines.push(`Ad ${n + 1} image: Studio asset ${free(ad.studioAssetId)}, Meta image ${free(ad.imageHash)}${url ? `, see it at ${link(url)}` : ""}`);
     });
     lines.push("Everything is created **paused**. Switching it on is a separate change with its own approval.");
   } else if (p.kind === "create_ad_set") {
@@ -152,7 +173,7 @@ export function numberLines(p: ProposalRow, currency: string): string[] {
     if (creative.callToAction) lines.push(`Button: ${creative.callToAction}`);
     if (creative.landingUrl) lines.push(`Landing page: ${creative.landingUrl}`);
   }
-  if (typeof x.reason === "string" && x.reason) lines.push(`Why: ${x.reason}`);
+  if (typeof x.reason === "string" && x.reason) lines.push(`Why: ${free(x.reason)}`);
   return lines;
 }
 
@@ -242,7 +263,7 @@ export function approvalIssueText(p: ProposalRow, input: { scopeLabel: string; c
     p.summary,
     "",
     "## The numbers",
-    ...numberLines(p, input.currency).map((l) => `- ${l}`),
+    ...numberLines(p, input.currency, "issue").map((l) => `- ${l}`),
     "",
     "## Budget",
     ...impactLines(p).map((l) => `- ${l}`),
