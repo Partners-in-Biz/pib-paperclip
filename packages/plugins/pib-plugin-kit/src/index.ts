@@ -20,6 +20,7 @@ export * from "./client-sites.js";
 export * from "./agent-hire.js";
 export * from "./grants.js";
 export * from "./contracts.js";
+export * from "./cold-window.js";
 export * from "./partner-approvals.js";
 export * from "./outbox.js";
 export * from "./finance-outbox.js";
