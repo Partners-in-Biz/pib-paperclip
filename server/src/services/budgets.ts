@@ -1332,16 +1332,30 @@ export async function reconcileDueBudgetPolicies(db: Db, options: { startup?: bo
   return { nextCursor: rows.length === 100 ? rows[rows.length - 1].id : null, ...(hadFailures ? { hadFailures: true } : {}) };
 }
 
+/** Operator policy writes in one company all fence the same policy rows under
+ * REPEATABLE READ, so any two that overlap abort one of them; a handful at once
+ * outlasts the transaction retry and answers 500. Queue them in this process
+ * without holding a connection; the retry still covers other writers. */
+const policyWriteTails = new Map<string, Promise<unknown>>();
+function inCompanyPolicyWriteOrder<T>(companyId: string, write: () => Promise<T>): Promise<T> {
+  const result = (policyWriteTails.get(companyId) ?? Promise.resolve()).then(write);
+  const tail: Promise<unknown> = result.catch(() => {}).then(() => {
+    if (policyWriteTails.get(companyId) === tail) policyWriteTails.delete(companyId);
+  });
+  policyWriteTails.set(companyId, tail);
+  return result;
+}
+
 export function budgetService(db: Db, _hooks: BudgetServiceHooks = {}) {
   const mutate = <T>(companyId: string, work: (service: ReturnType<typeof budgetServiceInTransaction>) => Promise<T>,
-    scope?: { scopeType: string; scopeId: string }) => withOperationAccountingTransaction(db, companyId, async (tx, publications) => {
+    scope?: { scopeType: string; scopeId: string }) => inCompanyPolicyWriteOrder(companyId, () => withOperationAccountingTransaction(db, companyId, async (tx, publications) => {
       const now = new Date();
       const policies = await fenceBudgetPolicies(tx, companyId, scope);
       const result = await work(budgetServiceInTransaction(tx, publications, { evaluate: true, now }));
       if ((policies.some(policy => policy.windowKind === "calendar_month_utc") || scope) && Date.now() >= currentUtcMonthWindow(now).end.getTime())
         throw Object.assign(new Error("Budget window changed during publication"), { code: "40001" });
       return result;
-    });
+    }));
   return {
     listPolicies: (companyId: string) => withAccountingReadSnapshot(db, companyId,
       tx => budgetServiceInTransaction(tx).listPolicies(companyId)),

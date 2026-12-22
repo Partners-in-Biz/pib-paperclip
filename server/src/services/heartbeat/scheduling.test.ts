@@ -584,8 +584,12 @@ describe.skipIf(!postgres.supported)("heartbeat scheduling database boundary", (
     }
     async function quiet() {
 
-      await advance(31_000);
-      if (!draining) await vi.waitFor(() => {
+      if (draining) await advance(31_000);
+      // advance() moves the fake clock about 200 times faster than real database
+      // work. A pass still running here finishes "later" on that clock and arms
+      // its 30 s follow-up from then, so each check crosses one more window.
+      else await vi.waitFor(async () => {
+        await advance(31_000);
         expect(idleWorkSnapshot().active).toBe(0);
         expect(coordinator!.nextWakeAt()).toBeNull();
       }, { timeout: 5000 });

@@ -70,6 +70,14 @@ const support = await getEmbeddedPostgresTestSupport();
     expect(await pending(f.companyId)).toHaveLength(0);
   });
 
+  it("applies every one of a burst of simultaneous policy edits in one company", async () => {
+    const f = await fixture();
+    const results = await Promise.allSettled(Array.from({ length: 16 }, (_, i) => budgetService(db).upsertPolicy(f.companyId,
+      i % 2 ? { scopeType: "agent", scopeId: f.agentId, amount: 100 + i } : { scopeType: "company", scopeId: f.companyId, amount: 100 + i },
+      "operator")));
+    expect(results.filter(result => result.status === "rejected")).toEqual([]);
+  });
+
   it("rolls back old-window publication and retains its inputs when UTC rollover interrupts every attempt", async () => {
     const before = new Date("2026-11-30T23:59:59.900Z"), after = new Date("2026-12-01T00:00:00.100Z");
     vi.useFakeTimers({ toFake: ["Date"] });
