@@ -203,6 +203,26 @@ export interface MailSendRequested {
    * company is in dry run (the mock outbox records it). Always set together with `marketing`.
    */
   cold?: boolean;
+  /**
+   * The cold lane's facts for this send (kit 0.58.0, PAR-22262), sent with `cold`. Optional: a request without them is
+   * still a cold request, and never a reason to send it any other way.
+   */
+  coldSend?: ColdSend;
+}
+
+/** What the Mailbox needs to apply the cold window and caps. Campaigns fills it in at each attempt. */
+export interface ColdSend {
+  /** The lead's zones (`coldTimeZones`); the window must be open in all of them (`isInColdWindow`). */
+  timeZones: string[];
+  /** When Campaigns last checked that this step may still go out (ISO). */
+  checkedAt: string;
+  campaignId: string;
+  enrollmentId: string;
+  step: "first" | "follow_up";
+  /** The most new leads this campaign may start per lane day (first steps only); null: only the mailbox cap applies. */
+  poolDailyCap?: number | null;
+  /** With step `first`: the company's cold follow-ups due by the end of the lane day, which get their slots first. */
+  followUpsDue?: Array<{ key: string; enrollmentId: string }>;
 }
 
 /**
@@ -303,6 +323,11 @@ export interface MailSendResult {
   error?: string | null;
   /** True when the failure will not go away on retry (bad address, no account). */
   permanent?: boolean;
+  /**
+   * With status `failed` and `permanent: false` on a cold send (PAR-22262): not sent yet, ask again at this time (ISO)
+   * under the same key. Waiting is not a failed attempt.
+   */
+  retryAt?: string | null;
   context: MailSendRequested["context"];
   /** The email provider that took the message (`resend`); absent for Gmail. A provider send has no Gmail `threadId` or Message-ID. */
   provider?: string | null;
