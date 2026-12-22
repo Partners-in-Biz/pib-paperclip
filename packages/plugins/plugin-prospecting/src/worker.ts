@@ -23,6 +23,8 @@ import { PolicyWriteError, setSourcePolicy } from "./policy.js";
 import { prepareRollback, RollbackError, ROLLBACK_PERSON_ONLY } from "./rollback.js";
 import { NOTICE_WINDOW_PERSON_ONLY, NoticeWindowError, setNoticeWindow } from "./notice-window.js";
 import { NATIVE_DISCOVERY_PERSON_ONLY, NativeDiscoveryError, setNativeDiscovery } from "./native-discovery.js";
+import { ADAPTER_SETTING_PERSON_ONLY, setAdapterSetting } from "./vendors/settings.js";
+import { VendorError } from "./vendors/registry.js";
 import { recordManualSpend, setSpendCap, SPEND_CAP_OWNER_ONLY, SPEND_RECORD_PERSON_ONLY, SPEND_SWEEP_JOB_KEY, SpendError, sweepSpend } from "./spend.js";
 
 function requiredCompany(context: PluginPerformActionContext): string {
@@ -189,6 +191,19 @@ const plugin = definePlugin({
         return { ok: true, pilot };
       } catch (error) {
         if (error instanceof SpendError) return { ok: false, error: error.message };
+        throw error;
+      }
+    });
+    // The vendor slot (W2-18, G3): a signed-in person turns a vendor on or off and sets its cap per run. Every agent is refused.
+    guard.action("prospecting.set-adapter-setting", async (params, context) => {
+      const userId = signedInUserId(context);
+      if (!userId) return { ok: false, error: ADAPTER_SETTING_PERSON_ONLY };
+      try {
+        const setting = await setAdapterSetting(ctx, requiredCompany(context), `user:${userId}`, params && typeof params === "object" ? (params as Record<string, unknown>) : {});
+        ctx.logger.info("Prospecting vendor setting set", { companyId: context.companyId, adapterKey: setting.adapterKey, enabled: setting.enabled, capCents: setting.capCents, setBy: setting.setBy });
+        return { ok: true, setting };
+      } catch (error) {
+        if (error instanceof VendorError) return { ok: false, error: error.message };
         throw error;
       }
     });

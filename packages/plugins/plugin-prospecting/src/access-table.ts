@@ -54,6 +54,8 @@ export const PROSPECTING_ACCESS_TABLE: AccessTable = Object.freeze({
   "prospecting.set-notice-window": settings("edit"),
   // The pilot spend cap (W2-16): the company owner only (the worker reads the role and refuses everyone else, every agent too).
   "prospecting.set-spend-cap": settings("edit"),
+  // The vendor slot (W2-18): a signed-in person only (the worker refuses every agent as well).
+  "prospecting.set-adapter-setting": settings("edit"),
   // A person's manual ledger entry, a purchase already paid (W2-16): a signed-in person only (the worker refuses every agent as well).
   "prospecting.record-spend": settings("edit"),
 });
