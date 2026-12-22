@@ -91,6 +91,10 @@ not_approved (status is not approved) / bad_approval (not the owner's yes for th
 
 spend_spike (a day above 2.5 times the usual, and above the minimum), zero_delivery (active, delivered before, nothing yesterday), cpa_over_target (7-day cost per result more than 25% over the target, or real spend and no result), budget_90 / budget_100 (pause request), on_track_to_exceed (information), sync_failed (numbers stopped updating), daily_report (information only: yesterday's spend, impressions, clicks, installs, cost per install, conversions and CPA for one scope and platform; read it, no action needed, and cost per install is n/a until the platform reports installs). One alert per key; an alert not seen for a week resolves itself.
 
+## Briefs and learnings
+
+A brief belongs to one client (or our own ads) from the moment \`create-ad-brief\` makes it, and gets only that client's saved winners and preferences. \`update-ad-brief\` changes a draft, \`get-ad-brief\` and \`list-ad-briefs\` read them, \`save-ad-preference\` saves what a client wants or does not want. A person removes a learning, and a person adds links to Meta's Ad Library, Hellopeter and Google Maps; Reddit links are refused.
+
 ## Records
 
 Every switch, cap, approval, refusal and platform call is in the audit trail on the Ads page (no secret is ever in it). Spend changes are in the append-only spend ledger.

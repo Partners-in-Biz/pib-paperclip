@@ -4,7 +4,7 @@
  * the account is listed by the platform itself, so an id the connection cannot see is refused.
  */
 import type { PluginContext } from "@paperclipai/plugin-sdk";
-import { clientServiceRefusal, hasCrmClientService, parseClientParam } from "@partnersinbiz/pib-plugin-kit";
+import { assertClientAdsService } from "./client-service.js";
 import { audit, budgetOverrides, clearBudgetOverrides, clientName, ensureScope, findAccount, getAccount, getScope, insertAccount, listAccounts, listConnections, updateAccount, updateScope, type AccountRow, type ScopeRow } from "./db.js";
 import { AdsError, actorText, scopeLabelOf, validScopeKey } from "./domain.js";
 import { requireConnection, tokenFor } from "./connections.js";
@@ -44,11 +44,7 @@ export async function registerAccount(rt: AdsRuntime, actor: Actor, input: { con
     if (!name) {
       throw new AdsError(`The CRM has no client ${scopeKey}. Use list-ad-accounts or the CRM's list of clients for the id, not a name.`);
     }
-    const ref = parseClientParam(scopeKey);
-    if (ref && !ref.id.startsWith("canary-")) {
-      const enabled = await hasCrmClientService(rt.ctx, rt.ctx.db.namespace, rt.companyId, ref, "ads");
-      if (!enabled) throw new AdsError(clientServiceRefusal(name, ref, "ads", "Paid ads"));
-    }
+    await assertClientAdsService(rt, scopeKey);
   }
   // Refused before anything is changed (the currency step below can clear a cap).
   if (existing && existing.scope_key !== scopeKey) {
