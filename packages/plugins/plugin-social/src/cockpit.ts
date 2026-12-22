@@ -63,6 +63,8 @@ export const SOCIAL_JOBS: Array<{ key: string; title: string; everyMinutes: numb
 type Scoped = { client_kind: string | null; client_ref: string | null; client_name: string | null };
 
 const POSTS = "/social?tab=posts";
+/** Opens that post on the Posts tab (PAR-9994). */
+const postHref = (postId: string) => `${POSTS}&post=${encodeURIComponent(postId)}`;
 
 function path(base: string, row: Scoped | null): string {
   return withClientParam(base, row ? scopeOfRow(row) : null);
@@ -482,7 +484,7 @@ async function waitingItems(ctx: PluginContext, companyId: string): Promise<Wait
   // `review_since`: the last status change or edit, i.e. when the post entered review (an edit in review moves it on).
   const posts = await ctx.db.query<PostRow & { review_issue_id: string | null; review_since: string | null }>(
     `SELECT ${POST_COLS}, review_issue_id, updated_at::text AS review_since
-       FROM ${table(ctx, "posts")} WHERE company_id = $1 AND status = 'review' AND archived_at IS NULL ORDER BY updated_at LIMIT 20`,
+       FROM ${table(ctx, "posts")} WHERE company_id = $1 AND status = 'review' AND scope = 'org' AND archived_at IS NULL ORDER BY updated_at LIMIT 20`,
     [companyId],
   );
   const policies = new Map<string, Awaited<ReturnType<typeof getPolicy>>>();
@@ -510,7 +512,7 @@ async function waitingItems(ctx: PluginContext, companyId: string): Promise<Wait
           : post.review_issue_id
           ? "A person approves every post before it is scheduled. The Reviewer checks it first on its issue."
           : "A person approves every post before it is scheduled.",
-      href: path(POSTS, post),
+      href: path(postHref(post.id), post),
       issueId: post.review_issue_id,
       kind: clientOnly || delegated ? "other" : "review",
       since: post.review_since,
@@ -520,7 +522,7 @@ async function waitingItems(ctx: PluginContext, companyId: string): Promise<Wait
   // Approved, but no time: the Social agent has a task to pick one (or a person does, when there is no agent).
   const unscheduled = await ctx.db.query<Scoped & { id: string; body: string; schedule_issue_id: string | null; updated_at: string | null }>(
     `SELECT id, body, client_kind, client_ref, client_name, schedule_issue_id, updated_at::text AS updated_at
-       FROM ${table(ctx, "posts")} WHERE company_id = $1 AND status = 'approved' AND archived_at IS NULL ORDER BY updated_at LIMIT 20`,
+       FROM ${table(ctx, "posts")} WHERE company_id = $1 AND status = 'approved' AND scope = 'org' AND archived_at IS NULL ORDER BY updated_at LIMIT 20`,
     [companyId],
   );
   for (const post of unscheduled) {
@@ -536,7 +538,7 @@ async function waitingItems(ctx: PluginContext, companyId: string): Promise<Wait
       why: post.schedule_issue_id
         ? "Approved, but it has no publish time. The Social agent has a task to pick one."
         : "Approved, but it has no publish time. Pick one on the post, or send it back to draft.",
-      href: path(POSTS, post),
+      href: path(postHref(post.id), post),
       issueId: post.schedule_issue_id,
       kind: "other",
       since: post.updated_at,

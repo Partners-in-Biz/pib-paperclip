@@ -22,7 +22,7 @@ describe("create-personal-draft", () => {
       id: expect.any(String),
       status: "draft",
       owner: "user-1",
-      link: expect.stringContaining("/PAR/social/me?post="),
+      link: expect.stringContaining("/PAR/mysocial?post="),
     });
 
     const postRow = posts.get(result.id);
@@ -109,7 +109,7 @@ describe("create-personal-draft", () => {
       id: expect.any(String),
       status: "draft",
       owner: "user-1",
-      link: expect.stringContaining("/PAR/social/me?post="),
+      link: expect.stringContaining("/PAR/mysocial?post="),
     });
 
     // Verify no token fields are in the response

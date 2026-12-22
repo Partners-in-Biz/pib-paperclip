@@ -54,8 +54,8 @@ describe("archived posts leave the lists", () => {
     const src = (f: string) => readFileSync(new URL(`../src/${f}`, import.meta.url), "utf8");
     const mustFilter: Array<[string, string]> = [
       ["cockpit.ts", "status = 'review' AND archived_at IS NULL AND review_issue_id IS NOT NULL"],
-      ["cockpit.ts", "status = 'review' AND archived_at IS NULL ORDER BY updated_at"],
-      ["cockpit.ts", "status = 'approved' AND archived_at IS NULL ORDER BY updated_at"],
+      ["cockpit.ts", "status = 'review' AND scope = 'org' AND archived_at IS NULL ORDER BY updated_at"],
+      ["cockpit.ts", "status = 'approved' AND scope = 'org' AND archived_at IS NULL ORDER BY updated_at"],
       ["cockpit.ts", "status = 'draft' AND archived_at IS NULL"],
       ["cockpit.ts", "status = 'review' AND archived_at IS NULL`"],
       ["cockpit.ts", "p.company_id = $1 AND p.archived_at IS NULL"],

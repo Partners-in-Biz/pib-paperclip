@@ -1100,10 +1100,16 @@ export function dedupeByTitle(entries: WaitingEntry[]): WaitingEntry[] {
 }
 
 /** The "others" part of a brief or tool answer. */
+/** The post a Social sign-off row is about, read from its key (PAR-9994). Empty for every other row. */
+export function postIdOf(key: string): { postId?: string } {
+  const match = /^social:(?:review|schedule):(.+)$/.exec(key);
+  return match ? { postId: match[1] } : {};
+}
+
 export function othersData(others: WaitingEntry[], link: (href: string | null | undefined) => string | null = (h) => h ?? null) {
   return {
     count: others.length,
     escalated: others.filter((w) => w.stale).length,
-    items: others.map((w) => ({ title: w.title, href: link(w.href), waitsOn: w.waitsOn ?? null, from: w.sourceTitle, since: w.since ?? null, ...(w.stale ? { escalatedTo: "pib" } : {}) })),
+    items: others.map((w) => ({ title: w.title, href: link(w.href), ...postIdOf(w.key), waitsOn: w.waitsOn ?? null, from: w.sourceTitle, since: w.since ?? null, ...(w.stale ? { escalatedTo: "pib" } : {}) })),
   };
 }

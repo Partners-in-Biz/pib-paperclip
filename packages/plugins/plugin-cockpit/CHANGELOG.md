@@ -1,5 +1,9 @@
 # Cockpit changelog
 
+## 0.49.2
+
+- `waiting-on-owner` and `company-brief` return `postId` on Social review and schedule rows, for both the owner and others lists (PAR-9994). No migration, no new capability. Rollback: deploy 0.49.1.
+
 ## 0.49.1
 
 - The Overview shows the last saved numbers as soon as `cockpit.load` answers, with a line that says so, and replaces each plugin's numbers as its live answer arrives. It was blank until the slowest plugin answered (8 to 13 seconds on 2026-12-22).

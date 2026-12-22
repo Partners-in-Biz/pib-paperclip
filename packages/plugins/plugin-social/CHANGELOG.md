@@ -1,5 +1,9 @@
 # Social changelog
 
+## 0.30.4
+
+- "Approve post" and "Schedule approved post" rows under Waiting on you link to their post (`/social?tab=posts&post=<id>`), and the Social page opens it; a post that is gone shows "Post not found" (PAR-9994). No migration, no new capability. The draft link for My Social points at `/mysocial`. A personal (My Social) post no longer gets a Waiting on you row. Rollback: deploy 0.30.3.
+
 ## 0.30.3
 
 - Src-only, skill text only (PAR-22281): `pib-social-publish` says what proves a post is scheduled or published: the plugin status plus the link.
