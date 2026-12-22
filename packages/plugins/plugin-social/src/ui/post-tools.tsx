@@ -96,7 +96,7 @@ export function AccountPicker({ accounts, selected, onToggle, onAll, onNone, bus
                 <span style={{ fontSize: 12, fontWeight: 600, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{account.displayName}</span>
                 <span style={{ fontSize: 11, color: tokens.muted, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{platformLabel(account.platform)}{handle ? ` · ${handle}` : ""}{account.manual ? " · by hand" : ""}{off ? " · skipped" : ""}</span>
               </span>
-              <span aria-hidden="true" style={{ fontSize: 13, fontWeight: 700, color: on ? accent.fg : tokens.muted, width: 14, textAlign: "center" }}>{off ? "–" : on ? "✓" : "+"}</span>
+              <span aria-hidden="true" style={{ fontSize: 13, fontWeight: 700, color: on ? accent.fg : tokens.muted, width: 14, flexShrink: 0, textAlign: "center" }}>{off ? "–" : on ? "✓" : "+"}</span>
             </button>
           );
         })}
