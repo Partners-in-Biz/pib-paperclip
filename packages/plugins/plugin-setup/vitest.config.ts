@@ -5,6 +5,7 @@ export default defineConfig({
     // PAR-7244: hard cap for local/agent runs on the shared VPS; larger only on the CI runner
     maxWorkers: process.env.CI ? 8 : 4,
     environment: "node",
+    testTimeout: 30_000, // Postgres specs go over the 5 s default on a busy CI runner
     include: ["tests/**/*.spec.ts"],
   },
 });

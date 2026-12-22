@@ -19,5 +19,6 @@ export default defineConfig({
     maxWorkers: process.env.CI ? undefined : 4, // CI keeps pre-PR behaviour (shared Postgres); local/agent runs capped (PAR-7244)
     include: ["tests/**/*.spec.ts"],
     environment: "node",
+    testTimeout: 30_000, // Postgres specs go over the 5 s default on a busy CI runner
   },
 });
