@@ -604,13 +604,35 @@ export async function readSanitizedOriginRemoteUrl(localDir: string): Promise<st
 }
 
 /**
- * Fetches the history a shallow repository is missing, trying each remote in
- * turn. Only objects are added: refs, HEAD, the index and working files stay as
- * they are. Returns false when the repository is still shallow afterwards.
+ * Fetches the history `commit` is missing in a shallow repository, trying each
+ * remote in turn. Only objects are added: refs, HEAD, the index and working
+ * files stay as they are. Returns false when the history of `commit` is still
+ * cut off afterwards. Shallow boundaries it cannot reach do not count.
  */
-export async function completeShallowGitRepository(localDir: string, remotes: string[] = ["origin"]): Promise<boolean> {
-  const isShallow = async () =>
-    (await runLocalGit(localDir, ["rev-parse", "--is-shallow-repository"])).stdout.trim() === "true";
+export async function completeShallowGitRepository(
+  localDir: string,
+  remotes: string[] = ["origin"],
+  commit = "HEAD",
+): Promise<boolean> {
+  const isShallow = async () => {
+    const shallowPath = (await runLocalGit(localDir, ["rev-parse", "--git-path", "shallow"])).stdout.trim();
+    const boundaries = await fs.readFile(path.resolve(localDir, shallowPath), "utf8").catch((error) => {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return "";
+      throw error;
+    });
+    for (const boundary of boundaries.split("\n").filter(Boolean)) {
+      // Exit 1 means "not an ancestor"; anything else is a real failure.
+      const reached = await runLocalGit(localDir, ["merge-base", "--is-ancestor", boundary, commit]).then(
+        () => true,
+        (error: unknown) => {
+          if ((error as { code?: unknown }).code === 1) return false;
+          throw error;
+        },
+      );
+      if (reached) return true;
+    }
+    return false;
+  };
   if (!(await isShallow())) return true;
 
   // `--unshallow` only deepens the refs it is asked for, so ask for all of them

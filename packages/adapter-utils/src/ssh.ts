@@ -944,14 +944,6 @@ async function importGitWorkspaceToSsh(input: {
   snapshot: LocalGitWorkspaceSnapshot;
   onProgress?: RuntimeProgressSink;
 }): Promise<void> {
-  // A bundle of a shallow repository is created without error and only fails
-  // on import, after the whole upload, so complete it or stop here.
-  if (!(await completeShallowGitRepository(input.localDir))) {
-    throw new Error(
-      `Workspace ${input.localDir} is a shallow git checkout and its full history could not be fetched from origin. ` +
-        "Nothing was uploaded. Run `git fetch --unshallow` there, or fix its origin remote.",
-    );
-  }
   const bundleDir = await fs.mkdtemp(path.join(os.tmpdir(), "paperclip-ssh-bundle-"));
   const bundlePath = path.join(bundleDir, "workspace.bundle");
   // Per-import unique ref so concurrent imports against the same local repo
@@ -1298,6 +1290,16 @@ export async function listLocalProjectRepositories(localDir: string): Promise<st
     repositories.push(relative);
   }
   return repositories.sort();
+}
+
+// A bundle with cut-off history is created without error and only fails on
+// import, after the whole upload, so complete it or stop before uploading.
+async function assertCompleteGitHistory(localDir: string, headCommit: string): Promise<void> {
+  if (await completeShallowGitRepository(localDir, ["origin"], headCommit)) return;
+  throw new Error(
+    `Workspace ${localDir} is a shallow git checkout and its full history could not be fetched from origin. ` +
+      "Nothing was uploaded. Run `git fetch --unshallow` there, or fix its origin remote.",
+  );
 }
 
 async function transportGitWorkspaceToSsh(input: {
@@ -2189,6 +2191,16 @@ export async function prepareWorkspaceForSshExecution(input: {
 
   if (gitSnapshot) {
     const repositories = await listLocalProjectRepositories(input.localDir);
+    // Check every repository before the first upload.
+    await assertCompleteGitHistory(input.localDir, gitSnapshot.headCommit);
+    const repositorySnapshots: Array<{ relative: string; localDir: string; snapshot: LocalGitWorkspaceSnapshot }> = [];
+    for (const relative of repositories) {
+      const localDir = path.join(input.localDir, relative);
+      const snapshot = await readLocalGitWorkspaceSnapshot(localDir);
+      if (!snapshot) throw new Error(`Cannot read the Git state of project repository: ${relative}`);
+      await assertCompleteGitHistory(localDir, snapshot.headCommit);
+      repositorySnapshots.push({ relative, localDir, snapshot });
+    }
     await transportGitWorkspaceToSsh({
       spec: input.spec,
       localDir: input.localDir,
@@ -2202,10 +2214,7 @@ export async function prepareWorkspaceForSshExecution(input: {
     if (repositories.length > 0) {
       await excludeProjectRepositoriesOnSsh(input.spec, remoteDir);
     }
-    for (const relative of repositories) {
-      const localDir = path.join(input.localDir, relative);
-      const snapshot = await readLocalGitWorkspaceSnapshot(localDir);
-      if (!snapshot) throw new Error(`Cannot read the Git state of project repository: ${relative}`);
+    for (const { relative, localDir, snapshot } of repositorySnapshots) {
       await transportGitWorkspaceToSsh({
         spec: input.spec,
         localDir,
