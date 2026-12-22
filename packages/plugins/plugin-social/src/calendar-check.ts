@@ -106,7 +106,7 @@ export function calendarFindings(rows: CalendarRow[], now: number): CalendarFind
 /** Posts not approved yet whose proposed time is within the next 48 hours. Pure. */
 export function unapprovedSoon(rows: CalendarRow[], now: number): CalendarRow[] {
   return rows
-    .filter((r) => NOT_SCHEDULED.has(r.status) && Date.parse(r.at) >= now && Date.parse(r.at) <= now + 2 * DAY_MS)
+    .filter((r) => notScheduled(r) && Date.parse(r.at) >= now && Date.parse(r.at) <= now + 2 * DAY_MS)
     .sort((a, b) => a.at.localeCompare(b.at));
 }
 
