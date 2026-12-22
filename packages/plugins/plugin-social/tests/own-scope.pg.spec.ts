@@ -23,7 +23,8 @@ import { runFor } from "@partnersinbiz/pib-plugin-kit/access-testing";
 
 const MIGRATIONS = fileURLToPath(new URL("../migrations/", import.meta.url));
 const EMBEDDED = fileURLToPath(new URL("../../../db/node_modules/embedded-postgres/dist/index.js", import.meta.url));
-const available = await import(EMBEDDED).then(() => true, () => false);
+// Postgres refuses to start as root (the VPS deploy gate).
+const available = process.getuid?.() !== 0 && await import(EMBEDDED).then(() => true, () => false);
 
 type PgClient = { query: (sql: string, values?: unknown[]) => Promise<{ rows: Array<Record<string, unknown>>; rowCount: number | null }>; connect: () => Promise<void>; end: () => Promise<void> };
 type Db = { namespace: string; query: <T = Record<string, unknown>>(sql: string, params?: unknown[]) => Promise<T[]>; execute: (sql: string, params?: unknown[]) => Promise<{ rowCount: number }> };

@@ -50,6 +50,7 @@ type StateKey = { scopeKind?: string; scopeId?: string; namespace?: string; stat
 const stateId = (key: StateKey) => `${key.scopeKind ?? "instance"}:${key.scopeId ?? ""}:${key.namespace ?? ""}:${key.stateKey}`;
 
 export async function embeddedAvailable(): Promise<boolean> {
+  if (process.getuid?.() === 0) return false; // Postgres refuses to start as root
   try {
     await import(EMBEDDED);
     return true;

@@ -24,7 +24,7 @@ const LANE = "lane@cold.co";
 const NINE = Date.parse("2026-12-22T07:00:00.000Z");
 const MINUTE = 60_000;
 
-it.runIf(Boolean(process.env.CI))("runs its database tests under CI", () => expect(available).toBe(true));
+it.runIf(Boolean(process.env.CI) && process.getuid?.() !== 0)("runs its database tests under CI", () => expect(available).toBe(true));
 
 describe.skipIf(!available)("cold lane (real Postgres)", () => {
   let pg: PgHarness;

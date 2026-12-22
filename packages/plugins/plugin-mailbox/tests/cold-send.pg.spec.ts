@@ -26,7 +26,7 @@ const DAY = 24 * HOUR;
 const iso = (at: number) => new Date(at).toISOString();
 const range = (count: number) => Array.from({ length: count }, (_, i) => i);
 
-it.runIf(Boolean(process.env.CI))("runs its database tests under CI", () => expect(available).toBe(true));
+it.runIf(Boolean(process.env.CI) && process.getuid?.() !== 0)("runs its database tests under CI", () => expect(available).toBe(true));
 
 describe.skipIf(!available)("cold send path (real Postgres)", () => {
   let pg: PgHarness;

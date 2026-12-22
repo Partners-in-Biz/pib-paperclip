@@ -9,7 +9,8 @@ import { NAMESPACE } from "../src/namespace.js";
 const MIGRATIONS = fileURLToPath(new URL("../migrations/", import.meta.url));
 const EMBEDDED = fileURLToPath(new URL("../../../db/node_modules/embedded-postgres/dist/index.js", import.meta.url));
 const FILE = readFileSync(join(MIGRATIONS, "018_social.sql"), "utf8");
-const available = await import(EMBEDDED).then(() => true, () => false);
+// Postgres refuses to start as root (the VPS deploy gate).
+const available = process.getuid?.() !== 0 && await import(EMBEDDED).then(() => true, () => false);
 
 type PgClient = { query: (sql: string, values?: unknown[]) => Promise<{ rows: Array<Record<string, unknown>> }>; connect: () => Promise<void>; end: () => Promise<void> };
 const T = `${NAMESPACE}.growth_programs`;
