@@ -1332,7 +1332,7 @@ async function executeHermes(
     model,
   };
 
-  const inputRequired = detectInputRequired(result.stdout || "", result.stderr || "");
+  const inputRequired = detectInputRequired(result.stderr || "", result.exitCode);
   let providerQuota: HermesProviderQuotaFailure | null = null;
   if (noProgress && !result.timedOut) {
     executionResult.errorMessage = noProgress.reason;
