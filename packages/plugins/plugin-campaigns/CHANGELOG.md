@@ -1,5 +1,9 @@
 # Campaigns changelog
 
+## 0.55.0
+
+- The company owner writes the UK legitimate-interest assessment on the campaign page of an ICP draft (S5-13, PAR-22267). Preflight already required it for UK contacts, but nothing could save it. New action `campaigns.set-li-assessment`: an agent and any other person are refused; saving approves the text (at most 1500 characters) and writes one activity entry; a change cancels an open approval. No default wording. No migration, no new capability; a normal plugin reload. Rollback: deploy 0.54.1 (saved text stays in the column).
+
 ## 0.54.1
 
 - The Campaigns page opens faster. Its load asked the host for each campaign's steps, numbers, approval and merge fields one request at a time (about 130 in a row for 40 campaigns). It now reads up to eight campaigns at once, and the page-wide reads together. The page shows the same data in the same order. No migration. Rollback: deploy 0.54.0.

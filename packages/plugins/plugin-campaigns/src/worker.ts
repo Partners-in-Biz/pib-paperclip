@@ -68,6 +68,7 @@ import {
   replyEvent,
   saveCampaign,
   setCampaignMode,
+  setLiAssessment,
   setCampaignStatus,
   saveEnrollment,
   setLaunchError,
@@ -339,7 +340,9 @@ const plugin = definePlugin({
     g.action("campaigns.outreach-rules-change", (params, context) => changeOutreachRule(ctx, context, params));
     // The lead pool policy of an ICP campaign (W1-14, S3): a signed-in person only; countries never wider than the rules.
     g.action("campaigns.pool-policy-save", (params, context) => savePoolPolicyAction(ctx, context, params));
-    act("campaigns.detail", (params, context) => campaignDetail(ctx, requiredCompany(context), params));
+    act("campaigns.detail", (params, context) => campaignDetail(ctx, requiredCompany(context), params, context));
+    // The UK legitimate-interest assessment (S5-13): the company owner only. Not scoped: a limited person is never the owner.
+    g.action("campaigns.set-li-assessment", (params, context) => saveLiAssessmentAction(ctx, context, params));
     act("campaigns.results", (params, context) => campaignResultsView(ctx, requiredCompany(context), params, actionActor(context)));
     // The change list (Stage 5a): pauses, resumes, completes, modes and winners, newest first. Stage 6 draws the timeline.
     act("campaigns.changes", (params, context) => campaignChangesAction(ctx, requiredCompany(context), params));
@@ -782,7 +785,7 @@ async function clientDetails(ctx: PluginContext, companyId: string, scope: NonNu
  * with unsubscribed and bounced addresses left out), who is enrolled, when the
  * next email goes out, and where the approval stands.
  */
-async function campaignDetail(ctx: PluginContext, companyId: string, params: Record<string, unknown>) {
+async function campaignDetail(ctx: PluginContext, companyId: string, params: Record<string, unknown>, context: PluginPerformActionContext) {
   const campaign = await requireCampaign(ctx, companyId, requiredString(params, "campaignId"));
   const now = new Date();
   const [steps, stats, enrollments, approval, peopleRows, results, attention, replies] = await Promise.all([
@@ -820,6 +823,10 @@ async function campaignDetail(ctx: PluginContext, companyId: string, params: Rec
       clientYes: campaign.clientYesRef ? { ref: campaign.clientYesRef, by: campaign.clientYesBy ?? null, at: campaign.clientYesAt ?? null } : null,
       ownBrand: !forClient && Boolean(campaign.clientRef),
     },
+    // A cold draft only (S5-13): the text everyone who may see the campaign reads, and whether this caller writes it.
+    liAssessment: campaign.status === "draft" && isColdCampaign(campaign)
+      ? { text: campaign.liAssessment ?? "", canWrite: (await liAssessmentRefusal(ctx, context)) === null }
+      : null,
     // Open proposals and B versions added while running (Stage 5b): Approve / Reject and Undo on the campaign screen.
     changes: await listCampaignChanges(ctx, companyId, campaign.id, 100).catch(() => null),
     // Where a person may move it: our own work or one of our own brands. Empty when it cannot move.
@@ -1544,6 +1551,47 @@ async function unsuppressDomainAction(ctx: PluginContext, context: PluginPerform
   } catch (error) {
     throw error instanceof CampaignError ? error : new CampaignError(error instanceof Error ? error.message : String(error));
   }
+}
+
+/** The approval text shows the assessment up to this length, so nothing longer is saved: the approver reads all of it. */
+const LI_ASSESSMENT_MAX = 1500;
+
+/** Null when the caller is the company owner in person; an agent is refused even when it carries a user. */
+async function liAssessmentRefusal(ctx: PluginContext, context: PluginPerformActionContext): Promise<string | null> {
+  const what = "write the legitimate-interest assessment";
+  if (actionActor(context)?.kind !== "user") return `Only the company owner can ${what}`;
+  return ownerOnlyRefusal(ctx, context, what);
+}
+
+/**
+ * `campaigns.set-li-assessment` (S5-13). Saving is the owner's approval of the text, logged with who (the host stamps
+ * when). A changed text cancels an open approval, which showed the old one. Empty text clears it.
+ */
+async function saveLiAssessmentAction(ctx: PluginContext, context: PluginPerformActionContext, params: Record<string, unknown>) {
+  const companyId = requiredCompany(context);
+  const refused = (message: string) => refusalOf({ code: "CAMPAIGN_REFUSED", message });
+  const refusal = await liAssessmentRefusal(ctx, context);
+  if (refusal) return refused(refusal);
+  const campaign = await getCampaign(ctx, requiredString(params, "campaignId"));
+  if (!campaign || campaign.companyId !== companyId) return refused("Campaign was not found.");
+  if (campaign.status !== "draft" || !isColdCampaign(campaign)) return refused("The assessment is written on a draft campaign built from an ICP.");
+  if (typeof params.text !== "string") return refused("text is required.");
+  const text = params.text.trim();
+  if (text.length > LI_ASSESSMENT_MAX) return refused(`The assessment is ${text.length} characters; the most is ${LI_ASSESSMENT_MAX}.`);
+  // Cancel first: if the save then fails, the draft only needs a new approval, never an approval for unseen text.
+  const approvalReset = text !== (campaign.liAssessment ?? "")
+    ? await invalidateApproval(ctx, companyId, campaign, "the legitimate-interest assessment changed")
+    : false;
+  if (!(await setLiAssessment(ctx, campaign, text || null))) return refused("Only a draft campaign can be edited.");
+  await logCampaignActivity(ctx, {
+    companyId,
+    actor: actionActor(context),
+    action: "set-li-assessment",
+    summary: text ? "saved and approved the legitimate-interest assessment of" : "cleared the legitimate-interest assessment of",
+    campaign,
+    details: { text, approvalReset },
+  });
+  return { campaignId: campaign.id, liAssessment: text || null, approvalReset };
 }
 
 /** An agent records what it did about a reply (answered, or nothing to answer); the reply issue's done check counts it. */

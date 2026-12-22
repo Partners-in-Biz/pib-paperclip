@@ -473,6 +473,18 @@ export async function setCampaignMode(ctx: PluginContext, campaign: Pick<Campaig
   return (result.rowCount ?? 0) > 0;
 }
 
+/**
+ * The UK legitimate-interest assessment (S5-13); only the company owner writes it (worker.ts). Drafts only, and it
+ * counts as an edit of the draft. False when no draft of this company matched.
+ */
+export async function setLiAssessment(ctx: PluginContext, campaign: Pick<CampaignDraft, "id" | "companyId">, text: string | null): Promise<boolean> {
+  const result = await ctx.db.execute(
+    `UPDATE ${table(ctx, "campaigns")} SET li_assessment = $3, edited_at = now(), updated_at = now() WHERE id = $1 AND company_id = $2 AND status = 'draft'`,
+    [campaign.id, campaign.companyId, text],
+  );
+  return (result.rowCount ?? 0) > 0;
+}
+
 /** What a change row records (plan PAR-9192 rev. 2, 5.3; migration 023). `b_version` arrives with Stage 5b. */
 export const CHANGE_KINDS = ["b_version", "winner", "pause", "resume", "complete", "mode"] as const;
 export const CHANGE_STATES = ["proposed", "applied", "rejected", "undone"] as const;
