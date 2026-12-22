@@ -297,10 +297,11 @@ export const metaProvider: AdsProvider = {
     const rows = await pages<Record<string, unknown>>(
       env,
       token,
-      `/${actId(account.externalId)}/insights`,
+      range.campaignExternalId ? `/${range.campaignExternalId}/insights` : `/${actId(account.externalId)}/insights`,
       {
         level: "ad",
-        time_increment: 1,
+        // Without a time increment Meta answers one row per ad for the whole range, and only that row has the range's own frequency.
+        ...(range.total ? {} : { time_increment: 1 }),
         time_range: JSON.stringify({ since: range.since, until: range.until }),
         fields: "campaign_id,ad_id,spend,impressions,clicks,frequency,actions,conversions,account_currency",
         limit: 500,

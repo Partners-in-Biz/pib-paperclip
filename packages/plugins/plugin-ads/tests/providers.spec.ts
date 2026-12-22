@@ -197,6 +197,15 @@ describe("Meta: reading", () => {
     expect(url.searchParams.get("fields")!.split(",")).toEqual(expect.arrayContaining(["ad_id", "actions", "conversions"]));
   });
 
+  it("reads one campaign's total over a range as one row per ad, with the range's own frequency", async () => {
+    const { fetchImpl, seen } = scripted([[/\/cmp1\/insights\?/, { body: { data: [{ campaign_id: "cmp1", ad_id: "a1", date_start: "2026-10-08", date_stop: "2026-10-14", spend: "70", impressions: "9000", clicks: "90", frequency: "3.4", account_currency: "ZAR" }] } }]]);
+    const rows = await metaProvider.adInsights!(env(metaApp(), fetchImpl), token, accountRef, { since: "2026-10-08", until: "2026-10-14", campaignExternalId: "cmp1", total: true });
+    expect(rows).toMatchObject([{ adExternalId: "a1", day: "2026-10-08", frequency: 3.4 }]);
+    const url = new URL(seen[0]!.url);
+    expect(url.searchParams.has("time_increment")).toBe(false);
+    expect(url.searchParams.get("time_range")).toBe(JSON.stringify({ since: "2026-10-08", until: "2026-10-14" }));
+  });
+
   it("maps campaign status and budgets (budgets are already minor units)", async () => {
     const { fetchImpl } = scripted([[/\/act_123456\/campaigns\?/, { body: { data: [
       { id: "c1", name: "A", objective: "OUTCOME_LEADS", effective_status: "ACTIVE", daily_budget: "15000" },

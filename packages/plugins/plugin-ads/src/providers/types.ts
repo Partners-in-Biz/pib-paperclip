@@ -101,6 +101,15 @@ export interface AdInsightRow {
   raw: { actions?: unknown; conversions?: unknown };
 }
 
+export interface AdInsightRange {
+  since: string;
+  until: string;
+  /** Only this campaign's ads. */
+  campaignExternalId?: string;
+  /** One row per ad for the whole range (its `day` is the first day) instead of one per day. Frequency cannot be added up from days. */
+  total?: boolean;
+}
+
 export interface AdPolicyRow {
   externalId: string;
   name: string;
@@ -289,7 +298,7 @@ export interface AdsProvider {
   listCampaigns(env: ProviderEnv, token: TokenBundle, account: AccountRef): Promise<CampaignInfo[]>;
   insights(env: ProviderEnv, token: TokenBundle, account: AccountRef, range: { since: string; until: string }): Promise<InsightRow[]>;
   /** Per ad and day. Absent on a platform that is not read at ad level. */
-  adInsights?(env: ProviderEnv, token: TokenBundle, account: AccountRef, range: { since: string; until: string }): Promise<AdInsightRow[]>;
+  adInsights?(env: ProviderEnv, token: TokenBundle, account: AccountRef, range: AdInsightRange): Promise<AdInsightRow[]>;
   listAds(env: ProviderEnv, token: TokenBundle, account: AccountRef): Promise<AdPolicyRow[]>;
   accountCaps(env: ProviderEnv, token: TokenBundle, account: AccountRef): Promise<AccountCaps>;
   campaignHealth(env: ProviderEnv, token: TokenBundle, account: AccountRef, campaignExternalIds: string[]): Promise<CampaignHealth[]>;

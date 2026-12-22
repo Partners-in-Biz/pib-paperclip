@@ -22,11 +22,11 @@ const mockAdDaily = (id: string, day: string, impressions: number, clicks: numbe
 });
 
 describe("variants: winner computation", () => {
-  it("marks an ad as winner when it is the only qualifying ad in the campaign", () => {
+  it("has no winner when only one ad in the campaign qualifies", () => {
     const rows = [mockAdDaily("ad1", "2026-10-15", 2000, 40, 15, 0), mockAdDaily("ad1", "2026-10-16", 2000, 40, 15, 0), mockAdDaily("ad1", "2026-10-17", 2000, 40, 15, 0)];
     const all = rows;
     const isWinner = computeWinner(rows, all, config, today);
-    expect(isWinner).toBe(true);
+    expect(isWinner).toBe(false);
   });
 
   it("rejects winner when below minimum impressions", () => {

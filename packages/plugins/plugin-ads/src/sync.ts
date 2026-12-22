@@ -14,6 +14,7 @@ import { markConnected, markNeedsReconnect, tokenFor } from "./connections.js";
 import { ProviderError } from "./providers/http.js";
 import type { InsightRow } from "./providers/types.js";
 import { providerEnv, type AdsRuntime } from "./runtime.js";
+import { judgeAccount } from "./verdict.js";
 
 /** Days re-read on a normal sync, on the first sync of an account, and at most on a backfill. */
 export const SYNC_DAYS = 3;
@@ -139,6 +140,14 @@ export async function syncAccount(rt: AdsRuntime, account: AccountRow, options: 
     await updateAccount(rt.ctx, rt.companyId, account.id, { syncOk: true, at: rt.now().toISOString(), ...(partial ? { partial: true } : {}) });
     if (conn.status !== "connected") await markConnected(rt, conn);
     else await updateConnection(rt.ctx, rt.companyId, conn.id, { lastOk: true });
+    if (!partial && provider.adInsights) {
+      try {
+        await judgeAccount(rt, account, until, (range) => provider.adInsights!(env, token, ref, range));
+      } catch (error) {
+        // The verdict is advice on top of the numbers: whatever goes wrong there, the sync itself was good.
+        rt.ctx.logger.warn("Ads verdict step failed", { accountId: account.id, error: errorMessage(error) });
+      }
+    }
     const backfilled = !partial && window.gapDays !== null && window.gapDays >= 2;
     if (!partial && (backfilled || window.truncated)) {
       // An outage was read back (or was too long to read back in full): say so, with the days, so a month-to-date that jumped has its explanation.

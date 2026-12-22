@@ -115,6 +115,8 @@ export const ADS_ORIGINS = {
   alert: "ads-alert:",
   /** A connection that needs a person to sign in again: `ads-reconnect:<connectionId>`. */
   reconnect: "ads-reconnect:",
+  /** A campaign's seven-day verdict for the ads agent, as advice: `ads-verdict:<briefId>`. */
+  verdict: "ads-verdict:",
 } as const;
 
 export const AD_POLICY_STATUSES = ["PENDING_REVIEW", "DISAPPROVED", "ACTIVE", "OTHER"] as const;
