@@ -531,6 +531,7 @@ export async function reusedMedia(ctx: PluginContext, companyId: string, post: P
 }
 
 export async function recordReviewerVerdict(ctx: PluginContext, companyId: string, post: PostRow, input: VerdictInput): Promise<{ recorded: boolean; verdict: string; next: string; refused?: boolean; blockers?: string[]; score?: number; warnings?: string[] }> {
+  if (post.scope === "personal") throw new SocialError("A personal post has no review stage: only its owner approves it.");
   const reviewer = await reviewerAgentId(ctx, companyId);
   if (reviewer !== input.agentId) {
     // The roles copy hides a Reviewer whose status is not "ok" or whose outward-review flag is off, and a stale copy can name someone

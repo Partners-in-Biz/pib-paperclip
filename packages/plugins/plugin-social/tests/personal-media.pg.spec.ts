@@ -9,12 +9,13 @@ import { fileURLToPath } from "node:url";
 import type { PluginContext } from "@paperclipai/plugin-sdk";
 import type { DriveSaveResult } from "@partnersinbiz/pib-plugin-kit";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { completeApproval } from "../src/approval-flow.js";
+import { completeApproval, recordReviewerVerdict } from "../src/approval-flow.js";
+import { scopeKeyOf } from "../src/approval-policy.js";
 import { storeRenderedAsset, type AssetPathDeps } from "../src/asset-path.js";
 import { getPost, listPersonalMediaAssets, updatePostContent } from "../src/db.js";
 import { NAMESPACE } from "../src/namespace.js";
 import { createPersonalDraftRecord } from "../src/personal-draft.js";
-import { createPostRecord, getPostDetail, listMediaRecord, transitionPost, updatePostRecord } from "../src/service.js";
+import { createPostRecord, getPostDetail, listMediaRecord, runReviewsNowRecord, transitionPost, updatePostRecord } from "../src/service.js";
 import { fakeCtx, mockFetch } from "./helpers.js";
 
 const MIGRATIONS = fileURLToPath(new URL("../migrations/", import.meta.url));
@@ -142,6 +143,49 @@ describe.skipIf(!available)("media on a personal draft (postgres)", () => {
     expect(await assetCount()).toBe(before);
   });
 
+  // As the owner: an agent has no user id, so only a person's own call shows an owner id that leaks into a company post.
+  it("the owner's own personal asset fits their personal posts, and no company post", async () => {
+    const { asset } = await store(AGENT, await draft());
+    const mediaAssetIds = [asset.id];
+    const attached = async (id: string) => (await getPostDetail(ctx, OWNER, id)).media.map((m) => m.assetId);
+
+    await expect(createPostRecord(ctx, OWNER, { body: "Company post", mediaAssetIds })).rejects.toThrow(/Unknown media asset/);
+    const company = await createPostRecord(ctx, OWNER, { body: "Company post" });
+    await expect(updatePostRecord(ctx, OWNER, { postId: company.id, mediaAssetIds })).rejects.toThrow(/Unknown media asset/);
+    expect(await attached(company.id)).toEqual([]);
+
+    const own = await createPostRecord(ctx, OWNER, { body: "Mine", visibility: "personal", mediaAssetIds });
+    expect(await attached(own.id)).toEqual(mediaAssetIds);
+    for (const viewer of [OWNER, AGENT]) {
+      const made = await createPersonalDraftRecord(ctx, viewer, { targetUserId: "user-1", body: "Mine", mediaAssetIds });
+      expect(await attached(made.id)).toEqual(mediaAssetIds);
+      const later = await createPersonalDraftRecord(ctx, viewer, { targetUserId: "user-1", body: "Mine" });
+      await updatePostRecord(ctx, viewer, { postId: later.id, mediaAssetIds });
+      expect(await attached(later.id)).toEqual(mediaAssetIds);
+    }
+  });
+
+  it("update-post by an agent fails when the owner approves between its check and its write", async () => {
+    const id = await draft();
+    let approved = false;
+    const racing = {
+      ...ctx,
+      db: {
+        ...ctx.db,
+        execute: async (sql: string, params?: unknown[]) => {
+          if (!approved && /UPDATE \S+\.posts\s+SET body/.test(sql)) {
+            approved = true;
+            await setStatus(id, "approved");
+          }
+          return ctx.db.execute(sql, params);
+        },
+      },
+    } as PluginContext;
+    await expect(updatePostRecord(racing, AGENT, { postId: id, body: "Changed" })).rejects.toThrow(/changed while you were editing/);
+    expect(approved).toBe(true);
+    expect(await getPost(ctx, "co", id)).toMatchObject({ status: "approved", body: "Leads doubled." });
+  });
+
   it("an agent's edit does not land on a post its owner approved meanwhile", async () => {
     const id = await draft();
     await setStatus(id, "approved");
@@ -163,6 +207,38 @@ describe.skipIf(!available)("media on a personal draft (postgres)", () => {
     expect(await statusOf(id)).toBe("review");
     await transitionPost(ctx, OWNER, id, "approved");
     expect(await statusOf(id)).toBe("approved");
+  });
+
+  it("with a Reviewer set, a personal post opens no review issue and takes no verdict; a company post still does", async () => {
+    const create = vi.fn(async (_input: Record<string, unknown>) => ({ id: "iss-1" }));
+    const withReviewer = (reviewerAgentId: string) => ({
+      ...ctx,
+      state: { ...ctx.state, get: async (key: { namespace?: string; stateKey: string }) => (key.namespace === "pib-cockpit" && key.stateKey === "roles" ? { companyId: "co", operatorAgentId: null, reviewerAgentId, ownerUserId: "user-1", reviewOutward: true, updatedAt: "2026-12-22T00:00:00Z" } : null) },
+      projects: { managed: { get: async () => ({ projectId: "proj-social" }) } },
+      issues: { create, get: async () => null, update: async () => ({}), createComment: async () => ({}), requestWakeup: async () => ({ queued: true }) },
+    }) as unknown as PluginContext;
+    const reviewed = withReviewer("rev-1");
+
+    const id = await draft();
+    await store(AGENT, id);
+    expect((await transitionPost(reviewed, AGENT, id, "review")).status).toBe("review");
+    // Under a policy that asks for the Reviewer's pass, "Do reviews now" routes waiting posts: not the owner's own.
+    await client.query(`INSERT INTO ${NAMESPACE}.approval_policies (company_id, scope_key, require_reviewer) VALUES ('co', $1, true)`, [scopeKeyOf(null)]);
+    try {
+      expect(await runReviewsNowRecord(reviewed, OWNER, {})).toMatchObject({ routed: 0, approved: 0 });
+    } finally {
+      await client.query(`DELETE FROM ${NAMESPACE}.approval_policies`);
+    }
+    expect(create).not.toHaveBeenCalled();
+    // The Reviewer made the draft itself, so it can see it: still no verdict, and nothing is recorded.
+    const post = (await getPost(ctx, "co", id))!;
+    await expect(recordReviewerVerdict(withReviewer("ag-1"), "co", post, { agentId: "ag-1", verdict: "pass", notes: null })).rejects.toThrow(/no review stage/);
+    expect(await statusOf(id)).toBe("review");
+
+    const company = await createPostRecord(ctx, AGENT, { body: "Company post for review" });
+    await transitionPost(reviewed, AGENT, company.id, "review");
+    expect(create).toHaveBeenCalledOnce();
+    expect(create.mock.calls[0]![0]).toMatchObject({ assigneeAgentId: "rev-1" });
   });
 
   it("a company post still gets its Drive copy and its library entry", async () => {

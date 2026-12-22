@@ -222,7 +222,7 @@ export const SOCIAL_TOOLS: PluginToolDeclaration[] = [
     name: "request-review",
     displayName: "Request review",
     description:
-      "Send a draft for approval. Who approves is the scope's policy (get-approval-policy): by default a person (the Reviewer checks first when the Cockpit has one); for a client it can be the client, on a link (request-client-approval). Approval schedules the post at its proposed time. Editing a post after a sign-off makes that sign-off stale.",
+      "Send a draft for approval. Who approves is the scope's policy (get-approval-policy): by default a person (the Reviewer checks first when the Cockpit has one); for a client it can be the client, on a link (request-client-approval). A personal draft waits only for its owner: no Reviewer, no review issue. Approval schedules the post at its proposed time. Editing a post after a sign-off makes that sign-off stale.",
     parametersSchema: schema(["postId"], { postId: POST_ID }),
   },
   {
