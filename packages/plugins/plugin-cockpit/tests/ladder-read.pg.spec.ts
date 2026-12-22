@@ -380,6 +380,48 @@ d("ladder reads (Postgres)", () => {
       expect(await readLadderIssues(h.ctx, COMPANY, h.clock.now)).toHaveLength(0);
     });
 
+    // PAR-22552: PAR-22250's blocker closed, its run sat queued behind four full slots, and the ladder added a blocker.
+    it.each(["queued", "running"])("a %s run of the assignee on the issue: not a candidate", async (status) => {
+      const stuck = uuid();
+      const blocker = uuid();
+      await issue(stuck, "PAR-311", "blocked", { agent: agentId, blockedMinutesAgo: 5 * 60 });
+      await issue(blocker, "PAR-311-blocker", "done");
+      await relation(blocker, stuck);
+      await run(agentId, status, 10, { issueId: stuck });
+      expect(await readLadderIssues(h.ctx, COMPANY, h.clock.now)).toHaveLength(0);
+    });
+
+    it("a waiting issue does not use up a candidate slot", async () => {
+      const waiting = uuid();
+      await issue(waiting, "PAR-316", "blocked", { agent: agentId, blockedMinutesAgo: 9 * 60 });
+      await issue(uuid(), "PAR-317", "blocked", { agent: agentId, blockedMinutesAgo: 5 * 60 });
+      await run(agentId, "queued", 10, { issueId: waiting });
+      const ladder = await readBlocked(h.ctx, COMPANY, h.clock.now, 1, { ladder: true });
+      expect(ladder.items.map((b) => b.identifier)).toEqual(["PAR-317"]);
+    });
+
+    it("finished runs, another agent's run or a run on another issue do not hold it off the ladder", async () => {
+      const stuck = uuid();
+      const other = uuid();
+      await issue(stuck, "PAR-312", "blocked", { agent: agentId, blockedMinutesAgo: 5 * 60 });
+      await issue(other, "PAR-313", "in_progress", { agent: agentId });
+      await run(agentId, "succeeded", 30, { issueId: stuck });
+      await run(otherAgent, "queued", 10, { issueId: stuck });
+      await run(agentId, "running", 10, { issueId: other });
+      const ladder = await readLadderIssues(h.ctx, COMPANY, h.clock.now);
+      expect(ladder.map((l) => l.stuck.identifier)).toEqual(["PAR-312"]);
+    });
+
+    it("a closed Unblock issue does not bring the next level while the assignee's run waits", async () => {
+      const stuck = uuid();
+      const marker = uuid();
+      await issue(stuck, "PAR-314", "blocked", { agent: agentId, blockedMinutesAgo: 5 * 60 });
+      await issue(marker, "PAR-315", "done", { originId: `escalate:${stuck}:L1` });
+      await relation(marker, stuck);
+      await run(agentId, "queued", 10, { issueId: stuck });
+      expect(await readLadderIssues(h.ctx, COMPANY, h.clock.now)).toHaveLength(0);
+    });
+
     it("the health check's own read is unchanged: descriptor-less blocks over 24 hours only", async () => {
       await issue(uuid(), "PAR-308", "blocked", { agent: agentId, blockedMinutesAgo: 5 * 60, descriptor: owned(agentId) });
       await issue(uuid(), "PAR-309", "blocked", { agent: agentId, blockedMinutesAgo: 5 * 60 });
