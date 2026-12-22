@@ -1,11 +1,10 @@
 // LeaseDb backed by embedded Postgres with drizzle, binding exactly like host plugin-database.ts.
-import { mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { readdirSync, readFileSync, rmSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { NAMESPACE } from "../../src/namespace.js";
 import * as guard from "./sql-guard.js";
-import { freePort } from "./free-port.js";
+import { startEmbeddedPg } from "@partnersinbiz/pib-plugin-kit/pg-testing";
 
 const DB_PKG = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../../../db/node_modules");
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -16,11 +15,7 @@ export async function startHostDb() {
   const sql = (await import(`${DB_PKG}/drizzle-orm/sql/sql.js`)).sql as any;
   const postgres = (await import(`${DB_PKG}/postgres/src/index.js`)).default;
 
-  const port = await freePort();
-  const dir = mkdtempSync(path.join(tmpdir(), "tel-host-db-"));
-  const pg = new EmbeddedPostgres({ databaseDir: dir, user: "t", password: "t", port, persistent: false, onLog: () => {}, onError: () => {} });
-  await pg.initialise();
-  await pg.start();
+  const { pg, port, dir } = await startEmbeddedPg(EmbeddedPostgres, "tel-host-db-");
   const client = postgres({ host: "127.0.0.1", port, user: "t", password: "t", database: "postgres", onnotice: () => {} });
   const orm = drizzle(client);
   await client.unsafe(`CREATE SCHEMA ${NAMESPACE}`);

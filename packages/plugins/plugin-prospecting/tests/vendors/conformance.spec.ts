@@ -40,7 +40,7 @@ beforeAll(async () => {
 }, 120_000);
 afterAll(async () => {
   clearVendorsForTests();
-  if (available) await pg.stop();
+  if (available) await pg?.stop();
 });
 beforeEach(async () => {
   calls = 0;

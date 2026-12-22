@@ -29,7 +29,7 @@ import { approveReconciliation, discardReconciliation, prepareReconciliation, pr
 import { runReport, trends } from "../src/service/reports.js";
 import { approveVatReturn, prepareVatReturn, requestVatApproval } from "../src/service/vat.js";
 import * as guard from "./helpers/sql-guard.js";
-import { freePort } from "./helpers/free-port.js";
+import { startEmbeddedPg } from "@partnersinbiz/pib-plugin-kit/pg-testing";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const DB_PKG = path.resolve(here, "../../../db/node_modules");
@@ -46,10 +46,10 @@ type Issue = { id: string; identifier: string; status: string; title: string; de
 
 describe.skipIf(!available)("Accounting on real Postgres", () => {
   let pg: { initialise(): Promise<void>; start(): Promise<void>; stop(): Promise<void>; createDatabase(n: string): Promise<void> };
+  let dataDir = "";
   let client: { unsafe(q: string, p?: unknown[]): Promise<Array<Record<string, unknown>>>; end(): Promise<void> };
   let orm: { execute(q: unknown): Promise<unknown> };
   let sqlTag: { raw(s: string): unknown; join(chunks: unknown[], sep: unknown): unknown } & ((strings: TemplateStringsArray, ...values: unknown[]) => unknown);
-  const dataDir = mkdtempSync(path.join(tmpdir(), "acct-pg-"));
   const issues = new Map<string, Issue>();
   const comments: Array<{ issueId: string; body: string }> = [];
   const emitted: Array<{ name: string; companyId: string; payload: Record<string, unknown> }> = [];
@@ -95,10 +95,10 @@ describe.skipIf(!available)("Accounting on real Postgres", () => {
     const { drizzle } = await import(`${DB_PKG}/drizzle-orm/postgres-js/index.js`);
     sqlTag = (await import(`${DB_PKG}/drizzle-orm/sql/sql.js`)).sql;
     const postgres = (await import(`${DB_PKG}/postgres/src/index.js`)).default;
-    const port = await freePort();
-    pg = new EmbeddedPostgres({ databaseDir: dataDir, user: "t", password: "t", port, persistent: false, initdbFlags: ["--encoding=UTF8", "--locale=C"], onLog: () => {}, onError: () => {} });
-    await pg.initialise();
-    await pg.start();
+    const started = await startEmbeddedPg<NonNullable<typeof pg>>(EmbeddedPostgres, "acct-pg-", { initdbFlags: ["--encoding=UTF8", "--locale=C"] });
+    pg = started.pg;
+    dataDir = started.dir;
+    const port = started.port;
     await pg.createDatabase("acct");
     client = postgres({ host: "127.0.0.1", port, user: "t", password: "t", database: "acct", onnotice: () => {} });
     orm = drizzle(client);

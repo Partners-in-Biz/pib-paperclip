@@ -29,7 +29,7 @@ async function coldLane(): Promise<ColdLane> {
 }
 
 beforeAll(async () => { if (available) pg = await startPg(); }, 120_000);
-afterAll(async () => { if (available) await pg.stop(); });
+afterAll(async () => { if (available) await pg?.stop(); });
 beforeEach(async () => { if (available) await pg.reset(); });
 
 describe.skipIf(!available)("wave 1 proof (S10, B1, N2)", () => {

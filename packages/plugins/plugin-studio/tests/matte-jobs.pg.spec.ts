@@ -38,8 +38,8 @@ beforeAll(async () => {
   proc = mkdtempSync(join(tmpdir(), "matte-proc-"));
 }, 120_000);
 afterAll(async () => {
-  if (available) await pg.stop();
-  rmSync(proc, { recursive: true, force: true });
+  if (available) await pg?.stop();
+  if (proc) rmSync(proc, { recursive: true, force: true });
 });
 
 const run = (over: Partial<RunResult>): RunResult => ({ outcome: "nonzero", exitCode: null, signal: null, stderrTail: "", stdout: "", durationMs: 1, ...over });

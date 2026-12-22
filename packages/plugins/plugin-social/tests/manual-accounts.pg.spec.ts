@@ -1,5 +1,4 @@
-import { mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { readdirSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { PluginContext } from "@paperclipai/plugin-sdk";
@@ -13,6 +12,7 @@ import { publishPost } from "../src/publish.js";
 import { deletePostRecord, getPostDetail, listAccountsRecord, type Viewer } from "../src/service.js";
 import { defaultReadinessDeps } from "../src/readiness-escalation.js";
 import { validatePostRow } from "../src/validate.js";
+import { startEmbeddedPg } from "@partnersinbiz/pib-plugin-kit/pg-testing";
 
 const MIGRATIONS = fileURLToPath(new URL("../migrations/", import.meta.url));
 const EMBEDDED = fileURLToPath(new URL("../../../db/node_modules/embedded-postgres/dist/index.js", import.meta.url));
@@ -39,14 +39,7 @@ describe.skipIf(!available)("manual accounts: add, publish hand-off, mark as pos
 
   beforeAll(async () => {
     const { default: EmbeddedPostgres } = (await import(EMBEDDED)) as { default: new (o: Record<string, unknown>) => { initialise: () => Promise<void>; start: () => Promise<void>; stop: () => Promise<void>; getPgClient: () => PgClient } };
-    const { createServer } = await import("node:net");
-    const port = await new Promise<number>((resolve) => {
-      const s = createServer().listen(0, "127.0.0.1", () => { const p = (s.address() as { port: number }).port; s.close(() => resolve(p)); });
-    });
-    const dir = mkdtempSync(join(tmpdir(), "social-manual-pg-"));
-    const pg = new EmbeddedPostgres({ databaseDir: dir, user: "t", password: "t", port, persistent: false, onLog: () => {}, onError: () => {} });
-    await pg.initialise();
-    await pg.start();
+    const { pg, dir } = await startEmbeddedPg(EmbeddedPostgres, "social-manual-pg-");
     client = pg.getPgClient();
     await client.connect();
     await client.query(`CREATE SCHEMA ${NAMESPACE}`);

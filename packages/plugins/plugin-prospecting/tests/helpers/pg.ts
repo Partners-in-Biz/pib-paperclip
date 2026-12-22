@@ -2,14 +2,13 @@
  * A real Postgres (embedded-postgres from the monorepo) behind a minimal PluginContext (db, events, state, logger) that
  * enforces the host's SQL rules. Tests that need it skip when embedded-postgres is not installed.
  */
-import { mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { readdirSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { PluginContext, PluginEvent } from "@paperclipai/plugin-sdk";
 import { NAMESPACE } from "../../src/namespace.js";
-import { freePort } from "./free-port.js";
 import { splitSqlStatements, validateMigrationStatement, validateParams, validateRuntimeExecute, validateRuntimeQuery } from "./sql-guard.js";
+import { startEmbeddedPg } from "@partnersinbiz/pib-plugin-kit/pg-testing";
 
 const here = fileURLToPath(new URL(".", import.meta.url));
 const PLUGIN_ROOT = join(here, "../..");
@@ -73,11 +72,7 @@ const TABLES = ["spend_ledger", "spend_caps", "adapter_settings", "candidates", 
 
 export async function startPg(): Promise<PgHarness> {
   const { default: EmbeddedPostgres } = (await import(EMBEDDED)) as { default: new (opts: Record<string, unknown>) => { initialise: () => Promise<void>; start: () => Promise<void>; stop: () => Promise<void>; getPgClient: () => PgClient } };
-  const dir = mkdtempSync(join(tmpdir(), "prospecting-pg-"));
-  const port = await freePort();
-  const pg = new EmbeddedPostgres({ databaseDir: dir, user: "t", password: "t", port, persistent: false, onLog: () => {}, onError: () => {} });
-  await pg.initialise();
-  await pg.start();
+  const { pg, dir } = await startEmbeddedPg(EmbeddedPostgres, "prospecting-pg-");
   const client = pg.getPgClient();
   await client.connect();
   await client.query("SET TIME ZONE 'UTC'");

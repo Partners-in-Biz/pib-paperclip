@@ -20,7 +20,7 @@ import { ADMIN, ADS_AGENT, COMPANY, MEMBER, NOW, OWNER, REVIEWER, world, type Wo
 const available = await embeddedAvailable();
 let pg: Pg;
 beforeAll(async () => { if (available) pg = await startPg(); }, 120_000);
-afterAll(async () => { if (available) await pg.stop(); });
+afterAll(async () => { if (available) await pg?.stop(); });
 
 const agent = { agentId: ADS_AGENT };
 const A = "company:acme";

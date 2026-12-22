@@ -15,7 +15,7 @@ let icpId = "";
 const run = (companyId = CO): ToolRunContext => ({ companyId, agentId: "agent-1", runId: "run-1", projectId: "" }) as ToolRunContext;
 
 beforeAll(async () => { if (available) pg = await startPg(); }, 120_000);
-afterAll(async () => { if (available) await pg.stop(); });
+afterAll(async () => { if (available) await pg?.stop(); });
 beforeEach(async () => {
   if (!available) return;
   await pg.reset();

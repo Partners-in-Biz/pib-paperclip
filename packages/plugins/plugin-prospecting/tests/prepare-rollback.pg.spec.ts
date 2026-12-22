@@ -66,7 +66,7 @@ beforeAll(async () => {
 }, 180_000);
 afterAll(async () => {
   rmSync(oldDir, { recursive: true, force: true });
-  if (available) await pg.stop();
+  if (available) await pg?.stop();
 });
 
 const icpId = "icp-1";

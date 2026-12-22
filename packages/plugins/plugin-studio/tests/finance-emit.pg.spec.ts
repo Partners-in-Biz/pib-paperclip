@@ -16,7 +16,7 @@ beforeAll(async () => {
 }, 120_000);
 
 afterAll(async () => {
-  if (available) await pg.stop();
+  if (available) await pg?.stop();
 });
 
 type Recorder = (input: PluginFinanceEventInput) => Promise<{ id: string; created: boolean }>;

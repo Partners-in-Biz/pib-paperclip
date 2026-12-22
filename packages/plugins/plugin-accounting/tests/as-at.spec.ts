@@ -5,8 +5,7 @@
  * statement import flags such lines, and agents may not reconcile them.
  * Pure helpers first, then the service on a real (embedded) Postgres.
  */
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { existsSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -23,7 +22,7 @@ import { cockpitSnapshot } from "../src/service/cockpit.js";
 import { receivePostRequest } from "../src/service/ledger.js";
 import { overview, trends } from "../src/service/reports.js";
 import * as guard from "./helpers/sql-guard.js";
-import { freePort } from "./helpers/free-port.js";
+import { startEmbeddedPg } from "@partnersinbiz/pib-plugin-kit/pg-testing";
 
 describe("as at today: pure rules", () => {
   it("finds statement lines dated after today, earliest first", () => {
@@ -65,10 +64,10 @@ const BILLING = "partnersinbiz.billing";
 
 describe.skipIf(!available)("as at today (postgres)", () => {
   let pg: { initialise(): Promise<void>; start(): Promise<void>; stop(): Promise<void>; createDatabase(n: string): Promise<void> };
+  let dataDir = "";
   let client: { unsafe(q: string, p?: unknown[]): Promise<Array<Record<string, unknown>>>; end(): Promise<void> };
   let orm: { execute(q: unknown): Promise<unknown> };
   let sqlTag: { raw(s: string): unknown; join(chunks: unknown[], sep: unknown): unknown } & ((strings: TemplateStringsArray, ...values: unknown[]) => unknown);
-  const dataDir = mkdtempSync(path.join(tmpdir(), "acct-asat-"));
   const issues = new Map<string, { id: string; title: string; description: string; status: string }>();
   const config: Record<string, unknown> = { legalName: "Partners in Biz (Pty) Ltd", vatNumber: "4123456789", vatCategory: "B", financialYearEndMonth: 2, agentsMayAcceptCategorisation: true };
   let ctx: any;
@@ -91,10 +90,10 @@ describe.skipIf(!available)("as at today (postgres)", () => {
     const { drizzle } = await import(`${DB_PKG}/drizzle-orm/postgres-js/index.js`);
     sqlTag = (await import(`${DB_PKG}/drizzle-orm/sql/sql.js`)).sql;
     const postgres = (await import(`${DB_PKG}/postgres/src/index.js`)).default;
-    const port = await freePort();
-    pg = new EmbeddedPostgres({ databaseDir: dataDir, user: "t", password: "t", port, persistent: false, initdbFlags: ["--encoding=UTF8", "--locale=C"], onLog: () => {}, onError: () => {} });
-    await pg.initialise();
-    await pg.start();
+    const started = await startEmbeddedPg<NonNullable<typeof pg>>(EmbeddedPostgres, "acct-asat-", { initdbFlags: ["--encoding=UTF8", "--locale=C"] });
+    pg = started.pg;
+    dataDir = started.dir;
+    const port = started.port;
     await pg.createDatabase("asat");
     client = postgres({ host: "127.0.0.1", port, user: "t", password: "t", database: "asat", onnotice: () => {} });
     orm = drizzle(client);

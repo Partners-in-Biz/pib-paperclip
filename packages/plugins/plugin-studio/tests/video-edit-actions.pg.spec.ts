@@ -31,7 +31,7 @@ beforeAll(async () => {
 }, 120_000);
 
 afterAll(async () => {
-  if (available) await pg.stop();
+  if (available) await pg?.stop();
 });
 
 function makeCtx(): PluginContext {

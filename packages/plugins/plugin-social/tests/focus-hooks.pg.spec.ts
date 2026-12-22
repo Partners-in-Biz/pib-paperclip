@@ -1,6 +1,5 @@
 /** 0.13.0 on real Postgres: a picture that was on another post is found, and the hook board adds up tagged posts. */
-import { mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { readdirSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { PluginContext } from "@paperclipai/plugin-sdk";
@@ -9,6 +8,7 @@ import { MEDIA_REUSE_DAYS, reusedMedia } from "../src/approval-flow.js";
 import { getPost } from "../src/db.js";
 import { hookBoard } from "../src/hook-board.js";
 import { NAMESPACE } from "../src/namespace.js";
+import { startEmbeddedPg } from "@partnersinbiz/pib-plugin-kit/pg-testing";
 
 const MIGRATIONS = fileURLToPath(new URL("../migrations/", import.meta.url));
 const EMBEDDED = fileURLToPath(new URL("../../../db/node_modules/embedded-postgres/dist/index.js", import.meta.url));
@@ -26,14 +26,7 @@ describe.skipIf(!available)("reused media and the hook board (postgres)", () => 
 
   beforeAll(async () => {
     const { default: EmbeddedPostgres } = (await import(EMBEDDED)) as { default: new (o: Record<string, unknown>) => { initialise: () => Promise<void>; start: () => Promise<void>; stop: () => Promise<void>; getPgClient: () => PgClient } };
-    const { createServer } = await import("node:net");
-    const port = await new Promise<number>((resolve) => {
-      const s = createServer().listen(0, "127.0.0.1", () => { const p = (s.address() as { port: number }).port; s.close(() => resolve(p)); });
-    });
-    const dir = mkdtempSync(join(tmpdir(), "social-focus-pg-"));
-    const pg = new EmbeddedPostgres({ databaseDir: dir, user: "t", password: "t", port, persistent: false, onLog: () => {}, onError: () => {} });
-    await pg.initialise();
-    await pg.start();
+    const { pg, dir } = await startEmbeddedPg(EmbeddedPostgres, "social-focus-pg-");
     client = pg.getPgClient();
     await client.connect();
     await client.query(`CREATE SCHEMA ${NAMESPACE}`);

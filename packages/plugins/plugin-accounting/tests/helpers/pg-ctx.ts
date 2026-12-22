@@ -4,13 +4,12 @@
  * as plain properties: issues with assignees and a list(), comments, wakeups, full-key plugin state, company
  * records (the host's default responsible user) and per-company settings.
  */
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { existsSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { NAMESPACE } from "../../src/namespace.js";
 import * as guard from "./sql-guard.js";
-import { freePort } from "./free-port.js";
+import { startEmbeddedPg } from "@partnersinbiz/pib-plugin-kit/pg-testing";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const DB_PKG = path.resolve(here, "../../../../db/node_modules");
@@ -53,15 +52,11 @@ export interface PgCtx {
 const stateKeyOf = (k: { scopeKind?: string; scopeId?: string; namespace?: string; stateKey: string }) => `${k.scopeKind ?? ""}|${k.scopeId ?? ""}|${k.namespace ?? ""}|${k.stateKey}`;
 
 export async function startPgCtx(): Promise<PgCtx> {
-  const dataDir = mkdtempSync(path.join(tmpdir(), "acct-pg2-"));
   const { default: EmbeddedPostgres } = await import(`${DB_PKG}/embedded-postgres/dist/index.js`);
   const { drizzle } = await import(`${DB_PKG}/drizzle-orm/postgres-js/index.js`);
   const sqlTag = (await import(`${DB_PKG}/drizzle-orm/sql/sql.js`)).sql as { raw(s: string): unknown; join(chunks: unknown[], sep: unknown): unknown } & ((strings: TemplateStringsArray, ...values: unknown[]) => unknown);
   const postgres = (await import(`${DB_PKG}/postgres/src/index.js`)).default;
-  const port = await freePort();
-  const pg = new EmbeddedPostgres({ databaseDir: dataDir, user: "t", password: "t", port, persistent: false, initdbFlags: ["--encoding=UTF8", "--locale=C"], onLog: () => {}, onError: () => {} });
-  await pg.initialise();
-  await pg.start();
+  const { pg, port, dir: dataDir } = await startEmbeddedPg<{ initialise(): Promise<void>; start(): Promise<void>; stop(): Promise<void>; createDatabase(name: string): Promise<void> }>(EmbeddedPostgres, "acct-pg2-", { initdbFlags: ["--encoding=UTF8", "--locale=C"] });
   await pg.createDatabase("acct2");
   const client = postgres({ host: "127.0.0.1", port, user: "t", password: "t", database: "acct2", onnotice: () => {} });
   const orm = drizzle(client);

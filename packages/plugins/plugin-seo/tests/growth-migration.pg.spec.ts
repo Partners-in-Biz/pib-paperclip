@@ -1,10 +1,10 @@
-import { mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { readdirSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { experimentsMigration } from "@partnersinbiz/pib-plugin-kit";
 import { NAMESPACE } from "../src/namespace.js";
+import { startEmbeddedPg } from "@partnersinbiz/pib-plugin-kit/pg-testing";
 
 const ROOT = join(fileURLToPath(new URL(".", import.meta.url)), "..");
 const MIGRATIONS = join(ROOT, "migrations");
@@ -53,19 +53,7 @@ describe.skipIf(!embedded)("migration 024 on Postgres", () => {
 
   beforeAll(async () => {
     const { default: Pg } = (await import(EMBEDDED)) as { default: new (o: Record<string, unknown>) => { initialise: () => Promise<void>; start: () => Promise<void>; stop: () => Promise<void>; getPgClient: () => Client } };
-    const { createServer } = await import("node:net");
-    const port = await new Promise<number>((resolve, reject) => {
-      const s = createServer();
-      s.listen(0, "127.0.0.1", () => {
-        const p = (s.address() as { port: number }).port;
-        s.close(() => resolve(p));
-      });
-      s.on("error", reject);
-    });
-    const dir = mkdtempSync(join(tmpdir(), "seo-growth-pg-"));
-    const pg = new Pg({ databaseDir: dir, user: "t", password: "t", port, persistent: false, onLog: () => {}, onError: () => {} });
-    await pg.initialise();
-    await pg.start();
+    const { pg, dir } = await startEmbeddedPg(Pg, "seo-growth-pg-");
     client = pg.getPgClient();
     await client.connect();
     stop = async () => {

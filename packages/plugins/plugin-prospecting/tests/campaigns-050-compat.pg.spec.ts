@@ -46,7 +46,7 @@ async function loadOld(version: string, commit: string): Promise<OldCampaigns> {
 beforeAll(async () => { if (available) pg = await startPg(); }, 120_000);
 afterAll(async () => {
   rmSync(oldDir, { recursive: true, force: true });
-  if (available) await pg.stop();
+  if (available) await pg?.stop();
 });
 
 describe.skipIf(!available)("Campaigns 0.50.x with the new snapshot", () => {

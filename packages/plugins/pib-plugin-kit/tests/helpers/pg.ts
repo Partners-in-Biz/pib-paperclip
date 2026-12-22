@@ -1,11 +1,10 @@
 /**
  * A real Postgres (embedded-postgres from the monorepo) for testing kit migrations.
  */
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { rmSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { freePort } from "./free-port.js";
+import { startEmbeddedPg } from "./start-pg.js";
 
 const here = fileURLToPath(new URL(".", import.meta.url));
 export const PLUGIN_KIT_ROOT = join(here, "../..");
@@ -42,11 +41,7 @@ export interface Pg {
 
 export async function startPg(): Promise<Pg> {
   const { default: EmbeddedPostgres } = (await import(EMBEDDED)) as { default: new (opts: Record<string, unknown>) => { initialise: () => Promise<void>; start: () => Promise<void>; stop: () => Promise<void>; getPgClient: () => PgClient } };
-  const dir = mkdtempSync(join(tmpdir(), "kit-pg-"));
-  const port = await freePort();
-  const pg = new EmbeddedPostgres({ databaseDir: dir, user: "t", password: "t", port, persistent: false, onLog: () => {}, onError: () => {} });
-  await pg.initialise();
-  await pg.start();
+  const { pg, dir } = await startEmbeddedPg(EmbeddedPostgres, "kit-pg-");
   const client = pg.getPgClient();
   await client.connect();
   await client.query("SET TIME ZONE 'UTC'");

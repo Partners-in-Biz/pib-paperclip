@@ -25,7 +25,8 @@
     "./handoff": "./src/handoff.ts",
     "./refusal": "./src/access/refusal.ts",
     "./access-testing": "./src/access/testing.ts",
-    "./decisions-testing": "./src/decisions-testing.ts"
+    "./decisions-testing": "./src/decisions-testing.ts",
+    "./pg-testing": "./tests/helpers/start-pg.ts"
   },
   "scripts": {
     "test": "pnpm --filter @paperclipai/plugin-sdk ensure-build-deps && vitest run --config ./vitest.config.ts && vitest run --config ./vitest.contract.config.ts",
