@@ -1,12 +1,13 @@
 /**
  * W1-25 (PAR-20832, plan PAR-20807 rev 3, 4.3, 7 and 9; proof B1, transport refusal): a cold send never takes the
- * email provider (Resend, Amazon SES) or the default account. With no cold lane in wave 1 every cold send fails for
- * good, unless the company is in dry run (the mock outbox records it). Non-cold picks are unchanged.
+ * email provider (Resend, Amazon SES) or the default account. A live cold send fails for good, and so does one without
+ * the lane's facts. What a dry-run company's lane does is in `cold-send.pg.spec.ts`. Non-cold picks are unchanged.
  */
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { PluginContext } from "@paperclipai/plugin-sdk";
 import { loadMailboxConfig } from "../src/config.js";
 import { dryRunOutbox, forgetDryRunOutboxes, setDryRun } from "../src/dry-run.js";
+import { COLD_RETRY_REFUSED } from "../src/cold-send.js";
 import { handleSendRequested, normaliseRequest, retrySend } from "../src/gmail/send.js";
 import { COLD_REFUSED, pickSender } from "../src/pick-sender.js";
 import { addEspDomain, espSetup, FROM, invoice, marketing, sendEvent, SES_ON, sesSetup, WEBHOOK_SECRET, API_KEY } from "./helpers/esp.js";
@@ -78,12 +79,12 @@ describe("cold mail never takes Resend, SES or the default account (B1)", () => 
     expect(await pickSender(t.env, await loadMailboxConfig(t.env.ctx, CO), CO, cold())).toMatchObject({ kind: "failed", problem: COLD_REFUSED });
   });
 
-  it("the flag survives the stored row: a retry by hand is refused the same way and sends nothing", async () => {
+  it("the flag survives the stored row: a retry by hand is refused and sends nothing", async () => {
     const t = await resend("transactional");
     await handleSendRequested(t.env, sendEvent(cold()));
     const row = t.store.sends.get("campaigns:step:e1:1")!;
     expect(row).toMatchObject({ status: "failed", permanent: true });
-    expect(await retrySend(t.env, CO, "campaigns:step:e1:1")).toMatchObject({ status: "failed", permanent: true, error: COLD_REFUSED });
+    await expect(retrySend(t.env, CO, "campaigns:step:e1:1")).rejects.toThrow(COLD_RETRY_REFUSED);
     expect(t.provider.sent).toHaveLength(0);
     expect(t.gmail.sent).toHaveLength(0);
   });
@@ -94,28 +95,17 @@ describe("cold mail never takes Resend, SES or the default account (B1)", () => 
     expect(normaliseRequest(marketing(), "x")!.request).not.toHaveProperty("cold");
   });
 
-  it.each(PREFERS)("dry run, prefer = %s: a cold send goes to the mock outbox and nowhere else", async (prefer) => {
+  it.each(PREFERS)("dry run, prefer = %s: a cold send without the lane's facts is refused, not recorded or sent another way", async (prefer) => {
     const t = await resend(prefer);
     await switchDryRunOn(t.host.ctx);
     const network = vi.spyOn(globalThis, "fetch");
-    const result = await handleSendRequested(t.env, sendEvent(cold()));
-    expect(result).toMatchObject({ status: "sent", provider: "mock", dryRun: true });
-    expect(dryRunOutbox(CO).sent).toHaveLength(1);
-    expect(dryRunOutbox(CO).sent[0]!.email).toMatchObject({ to: ["ann@x.co"], subject: "Spring offer" });
+    expect(await handleSendRequested(t.env, sendEvent(cold()))).toMatchObject({ status: "failed", permanent: true, error: COLD_REFUSED });
+    expect(dryRunOutbox(CO).sent).toHaveLength(0);
     expect(t.provider.sent).toHaveLength(0);
     expect(t.gmail.sent).toHaveLength(0);
     expect(t.gmail.calls).toHaveLength(0);
     expect(network).not.toHaveBeenCalled();
     network.mockRestore();
-  });
-
-  it("dry run with SES and no usable account: the cold send still goes to the mock outbox (it never needed a live sender)", async () => {
-    const t = sesSetup({ esp: { ...SES_ON.esp, prefer: "marketing" } });
-    await switchDryRunOn(t.host.ctx);
-    const result = await handleSendRequested(t.env, sendEvent(cold({ from: undefined, context: { plugin: "partnersinbiz.campaigns", kind: "campaign_step", id: "own" } })));
-    expect(result).toMatchObject({ status: "sent", provider: "mock", dryRun: true });
-    expect(t.ses.sends).toHaveLength(0);
-    expect(t.gmail.sent).toHaveLength(0);
   });
 });
 

@@ -1,5 +1,10 @@
 # Mailbox changelog
 
+## 0.23.0
+
+- Cold send path (PAR-22268). A request with `cold: true` is handled by `src/cold-send.ts` before any other sender is chosen. It goes out only from a lane mailbox, while the window is open in all of the lead's zones, under the mailbox's cap and the campaign's `dailyCap` (first steps only). First steps go to the active mailbox with the fewest sends that day; every later step stays on that mailbox. Follow-ups due that day are held back from first steps. When it cannot go yet the answer is `failed`, `permanent: false`, with `retryAt`, and nothing is reserved or stored. **Only the mock outbox of a dry-run company is a transport: a live cold email is still refused (`COLD_REFUSED`).** A dry-run cold request without `coldSend` is now refused too. The board's Retry is refused for cold mail. The lane is the company's own, so a cold request for a client is refused for good.
+- Migration `017_cold_campaign_start.sql`: `cold_sends.campaign_start`, unique per company, campaign and lane day, so parallel first steps on different mailboxes cannot pass `dailyCap`. **Stop-first** release (new migration). Rollback: reinstall 0.22.0; the column stays, empty for its rows.
+
 ## 0.22.0
 
 - Cold lane panel on the Mailboxes tab (PAR-22269): each lane mailbox with status, sent today against today's cap, ramp day and pause reason, with Pause and Resume. A lane mailbox is no longer offered in New draft, in the agent access pickers, or for all module mail or a client; lane mail has no Reply, Reply all or Forward, and a lane draft cannot be sent. The account view returns `cold_lane`. No migration, no new action or capability: hot deploy. Rollback: reinstall 0.21.0.
