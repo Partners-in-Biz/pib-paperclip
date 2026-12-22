@@ -3,7 +3,7 @@
  * and every write are Prospecting's own actions, called in this person's session. Prospecting decides who may write; this
  * only shows the controls it says are allowed. A part that could not be read shows its error and no controls.
  */
-import { useCallback, useEffect, useState, type CSSProperties, type ReactNode } from "react";
+import { useCallback, useEffect, useRef, useState, type CSSProperties, type ReactNode, type RefObject } from "react";
 import { Button, Pill, Section, errorText, formatDate, tokens } from "@partnersinbiz/pib-plugin-ui";
 
 type Part<T> = { ok: true; value: T } | { ok: false; error: string };
@@ -83,6 +83,7 @@ export function LeadSourcingPanel({ run }: { run: ProspectingRun }) {
   const [view, setView] = useState<LeadSourcingView | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [result, setResult] = useState<Result | null>(null);
 
   const refresh = useCallback(
     () => run("prospecting.settings-view", {}).then((v) => setView(v as LeadSourcingView), (e: unknown) => { setView(null); setError(errorText(e)); }),
@@ -90,46 +91,49 @@ export function LeadSourcingPanel({ run }: { run: ProspectingRun }) {
   );
   useEffect(() => void refresh(), [refresh]);
 
-  /** One write. Returns why it was not saved, or null when it was. */
-  const write: Write = async (action, params) => {
+  /** One write. A new one clears the last message, so the panel never shows more than one. */
+  const save: Write["save"] = async (from, action, params, done) => {
     setBusy(true);
     setError(null);
+    setResult(null);
+    let refused: string | null = null;
     try {
       const out = (await run(action, params)) as { ok?: boolean; error?: string } | null;
-      if (out?.ok !== true) return out?.error ?? "It was not saved.";
-      await refresh();
-      return null;
+      if (out?.ok !== true) refused = out?.error ?? "It was not saved.";
+      else await refresh();
     } catch (e) {
-      return errorText(e);
+      refused = errorText(e);
     } finally {
       setBusy(false);
     }
+    setResult({ from, ok: refused === null, text: refused ?? done });
+    return refused === null;
   };
 
   return (
     <Section title="Lead sourcing">
       <div style={{ display: "grid", gap: 16, minWidth: 0 }}>
-        {view ? <Controls view={view} busy={busy} write={write} /> : error ? null : <p style={muted}>Loading…</p>}
+        {view ? <Controls view={view} busy={busy} write={{ result, save }} /> : error ? null : <p style={muted}>Loading…</p>}
         {error ? <p role="alert" style={{ margin: 0, fontSize: 13, color: tokens.destructive, overflowWrap: "anywhere" }}>{error}</p> : null}
       </div>
     </Section>
   );
 }
 
-type Write = (action: string, params: Record<string, unknown>) => Promise<string | null>;
+/** The last save. `from` is the message place of the control that was used. */
+interface Result { from: RefObject<HTMLParagraphElement | null>; ok: boolean; text: string }
 type Save = (action: string, params: Record<string, unknown>, done: string) => Promise<boolean>;
+interface Write { result: Result | null; save: (from: Result["from"], ...args: Parameters<Save>) => Promise<boolean> }
 
-/** The result of a save, shown under the control that was used. `save` is true only when it was saved. */
+/** A control's save, and its result shown under it. `save` is true only when it was saved. */
 function useSave(write: Write): [Save, ReactNode] {
-  const [result, setResult] = useState<{ ok: boolean; text: string } | null>(null);
-  const save: Save = async (action, params, done) => {
-    setResult(null);
-    const error = await write(action, params);
-    setResult({ ok: error === null, text: error ?? done });
-    return error === null;
-  };
+  const place = useRef<HTMLParagraphElement>(null);
+  const result = write.result?.from === place ? write.result : null;
+  // Once per result: a later render must not pull the page back here.
+  useEffect(() => { if (result) place.current?.scrollIntoView?.({ block: "nearest" }); }, [result]);
+  const save: Save = (...args) => write.save(place, ...args);
   const shown = result ? (
-    <p ref={(el) => el?.scrollIntoView?.({ block: "nearest" })} role={result.ok ? "status" : "alert"} style={{ margin: 0, fontSize: 13, overflowWrap: "anywhere", color: result.ok ? tokens.fg : tokens.destructive }}>{result.text}</p>
+    <p ref={place} role={result.ok ? "status" : "alert"} style={{ margin: 0, fontSize: 13, overflowWrap: "anywhere", color: result.ok ? tokens.fg : tokens.destructive }}>{result.text}</p>
   ) : null;
   return [save, shown];
 }

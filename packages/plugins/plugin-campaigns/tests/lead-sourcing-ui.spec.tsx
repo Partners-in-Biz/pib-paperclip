@@ -134,6 +134,30 @@ describe("lead sourcing panel", () => {
     }
   });
 
+  it("a message scrolls into view once; the next save replaces it and never moves the page back to it", async () => {
+    const scrolled: string[] = [];
+    const proto = Element.prototype as { scrollIntoView?: unknown };
+    const before = proto.scrollIntoView;
+    proto.scrollIntoView = function (this: Element) { scrolled.push(this.textContent ?? ""); };
+    try {
+      const run = vi.fn(async (action: string, _params: Record<string, unknown>) =>
+        action === "prospecting.settings-view" ? { ...VIEW } : action === "prospecting.set-adapter-setting" ? { ok: false, error: "Vendor refused." } : { ok: true });
+      act(() => root.render(createElement(LeadSourcingPanel, { run })));
+      await flush();
+      await click("Turn on");
+      expect(scrolled).toEqual(["Vendor refused."]);
+      // A render of the panel while the message is still on screen.
+      act(() => root.render(createElement(LeadSourcingPanel, { run })));
+      expect(text()).toContain("Vendor refused.");
+      expect(scrolled).toEqual(["Vendor refused."]);
+      await click("Test data");
+      expect(scrolled).toEqual(["Vendor refused.", "Native discovery is test data."]);
+      expect(text()).not.toContain("Vendor refused.");
+    } finally {
+      proto.scrollIntoView = before;
+    }
+  });
+
   it("reads rand as whole cents", () => {
     expect([toCents("950"), toCents("R30,5"), toCents("-1"), toCents("1.999"), toCents("")]).toEqual([95_000, 3_050, null, null, null]);
   });
