@@ -206,7 +206,7 @@ export function OverviewTab({ snapshot, posts, run, onOpenPicker, onOpenPost, ta
                 </button>
               ))}
             </div>
-          ) : <EmptyState compact icon={CalendarCheck} title="Nothing scheduled" description="Approved posts are scheduled at their proposed time; without one, the Social agent picks a time." />}
+          ) : <EmptyState compact icon={CalendarCheck} title="Nothing scheduled" description={`Approved posts are scheduled at their proposed time; without one, ${snapshot.space === "me" ? "you get a task to pick a time" : "the Social agent picks a time"}.`} />}
         </SectionCard>
       </div>
 

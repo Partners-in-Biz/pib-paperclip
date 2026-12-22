@@ -7,6 +7,7 @@ import type { PluginContext } from "@paperclipai/plugin-sdk";
 import { ASK_OWNER_TOOL, companyRoles, createWorkIssue, linkedAgentId, resolveClientProjectId, routeWork, type ClientProjectChoice, type ClientScope } from "@partnersinbiz/pib-plugin-kit";
 import { clientPrefix, formatClientParam, scopeOfRow } from "./clients.js";
 import type { AccountRow, DestinationRow, PostRow } from "./db.js";
+import { clip } from "./domain.js";
 import { legacySocialAgent, SOCIAL_HIRE_ROLE } from "./hire.js";
 import { PLATFORM_LABELS, PLUGIN_ID, SOCIAL_AGENT_KEY, SOCIAL_PROJECT_KEY, isSocialPlatform } from "./platforms.js";
 
@@ -22,6 +23,8 @@ export const SOCIAL_ORIGINS = {
   repurpose: "repurpose:",
   /** Pick times for approved posts: `schedule:<own|company:<id>|contact:<id>>:<postId>` (Social agent). */
   schedule: "schedule:",
+  /** Pick a time for one approved personal post: `schedule-mine:<postId>` (its owner; agents cannot schedule it). Must not start with `schedule:`, which is checked. */
+  personalSchedule: "schedule-mine:",
   /** Reconnect an account: `account:<accountId>` (a person). */
   reconnect: "account:",
   /** The day's reply queue: `inbox:<accountId>:<day>` (Social agent). */
@@ -278,6 +281,45 @@ export async function openManualPostIssue(
     return issue.id;
   } catch (error) {
     ctx.logger.info("Could not open the post-by-hand issue", { companyId, postId: post.id, error: error instanceof Error ? error.message : String(error) });
+    return null;
+  }
+}
+
+const OPEN_STATUS = new Set(["backlog", "todo", "in_progress", "in_review", "blocked"]);
+
+/**
+ * An approved personal post has no publish time: one task for its owner (agents cannot schedule it).
+ * Returns the open task's id, opening one only when there is none. Never throws; null when it could not.
+ */
+export async function openPersonalScheduleIssue(ctx: PluginContext, companyId: string, post: PostRow, why: string): Promise<string | null> {
+  const originId = `${SOCIAL_ORIGINS.personalSchedule}${post.id}`;
+  try {
+    const found = await ctx.issues.list({ companyId, originKind: ORIGIN_KIND, originId, limit: 50 });
+    const open = found.find((issue) => issue.originId === originId && OPEN_STATUS.has(String(issue.status)));
+    if (open) return open.id;
+    const text = post.body.replace(/\s+/g, " ").trim();
+    const issue = await createWorkIssue(ctx, {
+      companyId,
+      projectId: await projectIdForRow(ctx, companyId, post),
+      title: `Pick a time for your post: ${clip(text, 60)}`,
+      description: [
+        `Your approved personal post has no publish time (${why}), so it will not go out. Only you can schedule it.`,
+        "",
+        `> ${clip(text, 280)}`,
+        "",
+        `Post id: \`${post.id}\``,
+        "",
+        "What to do: open My Social, then Posts, open this post, and pick a time or move it back to draft. Then close this task.",
+      ].join("\n"),
+      priority: "medium",
+      originKind: ORIGIN_KIND,
+      originId,
+      assigneeUserId: await personAssignee(ctx, companyId, post.owner_user_id),
+      wake: false,
+    });
+    return issue.id;
+  } catch (error) {
+    ctx.logger.info("Could not open the owner's schedule issue", { companyId, postId: post.id, error: error instanceof Error ? error.message : String(error) });
     return null;
   }
 }

@@ -8,7 +8,7 @@
  * | origin id                               | done when                                                       |
  * |-----------------------------------------|-----------------------------------------------------------------|
  * | `repurpose:<hand-off key>`              | a post for that page exists in its scope (linked or listing it) |
- * | `schedule:<scope>:<postId>`             | no approved post in that scope is left without a time           |
+ * | `schedule:<scope>:<postId>`             | no approved company or client post there is left without a time  |
  * | `account:<accountId>` (reconnect)       | the account is connected again (or was disconnected or removed) |
  * | `inbox:<accountId>:<day>` (reply queue) | every comment on it is replied to or needs no reply             |
  * | `post-failed:<postId>`                  | no destination of the post is still failed                      |
@@ -21,9 +21,9 @@
 import type { PluginContext } from "@paperclipai/plugin-sdk";
 import { ASK_OWNER_TOOL, parseClientParam, type DoneCheckIssue, type DoneCheckResult, type DoneCheckRule } from "@partnersinbiz/pib-plugin-kit";
 import { openLinkFor, signoffState } from "./approval-flow.js";
-import { destinationsForPost, getAccount, getAccountsByIds, getPost, table } from "./db.js";
+import { destinationsForPost, getAccount, getAccountsByIds, getPost, POST_COLS, setPostScheduleIssue, table, type PostRow } from "./db.js";
 import { clip } from "./domain.js";
-import { SOCIAL_ORIGINS } from "./issues.js";
+import { openPersonalScheduleIssue, SOCIAL_ORIGINS } from "./issues.js";
 import { liveAccountsInScope, planScopeOfKey, postsMadeInScope } from "./plan-trigger.js";
 import { isSocialPlatform, PLATFORM_LABELS } from "./platforms.js";
 
@@ -159,7 +159,24 @@ export async function checkRepurpose(issue: DoneCheckIssue, ctx: PluginContext):
   };
 }
 
-/** "Schedule approved social posts": no approved post in the task's scope is left without a time. */
+/** Personal posts approved without a time that never reached their owner: the agent cannot schedule them. Never throws. */
+async function handPersonalPostsToOwners(ctx: PluginContext, companyId: string): Promise<void> {
+  try {
+    const personal = await ctx.db.query<PostRow>(
+      `SELECT ${POST_COLS} FROM ${table(ctx, "posts")} WHERE company_id = $1 AND status = 'approved' AND archived_at IS NULL AND scope = 'personal' AND client_ref IS NULL ORDER BY updated_at LIMIT 100`,
+      [companyId],
+    );
+    for (const post of personal) {
+      const issueId = await openPersonalScheduleIssue(ctx, companyId, post, "none was set when it was approved, or it had passed");
+      // A post approved before 0.33.0 still points at the agent's task.
+      if (issueId && issueId !== post.schedule_issue_id) await setPostScheduleIssue(ctx, companyId, post.id, issueId);
+    }
+  } catch (error) {
+    ctx.logger.info("Social: could not hand personal posts to their owners", { companyId, error: error instanceof Error ? error.message : String(error) });
+  }
+}
+
+/** "Schedule approved social posts": no approved company or client post in the task's scope is left without a time. */
 export async function checkSchedule(issue: DoneCheckIssue, ctx: PluginContext): Promise<DoneCheckResult> {
   const rest = (issue.originId ?? "").slice(SOCIAL_ORIGINS.schedule.length);
   const cut = rest.lastIndexOf(":");
@@ -170,8 +187,9 @@ export async function checkSchedule(issue: DoneCheckIssue, ctx: PluginContext): 
   if (!mine[0]) return { done: true };
   const scope = scopeKey === "own" ? null : parseClientParam(scopeKey);
   if (scopeKey !== "own" && !scope) return { done: true };
+  if (!scope) await handPersonalPostsToOwners(ctx, issue.companyId);
   const approved = await ctx.db.query<{ id: string; body: string }>(
-    `SELECT id, body FROM ${posts} WHERE company_id = $1 AND status = 'approved' AND archived_at IS NULL AND COALESCE(client_ref, '') = $2 ORDER BY updated_at LIMIT 100`,
+    `SELECT id, body FROM ${posts} WHERE company_id = $1 AND status = 'approved' AND archived_at IS NULL AND COALESCE(client_ref, '') = $2 AND scope = 'org' ORDER BY updated_at LIMIT 100`,
     [issue.companyId, scope?.id ?? ""],
   );
   if (approved.length === 0) return { done: true };
