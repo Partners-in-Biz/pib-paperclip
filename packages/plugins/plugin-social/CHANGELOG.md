@@ -4,6 +4,7 @@
 
 - An approved personal post without a publish time goes to its owner, not the Social agent (PAR-22655). The owner gets one task per post; the agent's "Schedule approved social posts" task now waits only for company and client posts.
 - Posts approved before this version get their owner task the next time an agent closes an own-work schedule task. Archived posts are left out.
+- The post card, composer and My Social overview no longer say the Social agent picks the time of a personal post.
 - No migration, no new capability. Rollback: deploy 0.32.2.
 
 ## 0.32.2

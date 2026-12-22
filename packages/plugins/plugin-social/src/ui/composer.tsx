@@ -348,7 +348,7 @@ export function Composer({ snapshot, post, run, onClose }: {
       <Field label={`Proposed publish time (optional, your local time; calendar shows ${snapshot.config.timezone})`}>
         <Input type="datetime-local" value={when} onChange={(e) => setWhen(e.target.value)} />
       </Field>
-      <Muted style={{ marginTop: -6 }}>Approving the post schedules it for this time. Without a time, the Social agent picks one after approval.</Muted>
+      <Muted style={{ marginTop: -6 }}>Approving the post schedules it for this time. Without a time, {snapshot.space === "me" || post?.scope === "personal" ? "the post's owner gets a task to pick one" : "the Social agent picks one"} after approval.</Muted>
 
       <ExperimentSelect snapshot={snapshot} value={tag} onChange={setTag} />
 

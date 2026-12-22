@@ -59,10 +59,11 @@ const task = (originId: string) => ({ id: "agent-task", companyId: "co", originI
 
 describe("approved personal posts without a time go to their owner", () => {
   it("lets the agent's task close and opens one issue for the owner, also when checked twice", async () => {
-    const w = world([post("p1")]);
+    const w = world([post("p1", { schedule_issue_id: "agent-task" })]);
     expect(await checkSchedule(task("schedule:own:p1"), w.ctx)).toEqual({ done: true });
     expect(await checkSchedule(task("schedule:own:p1"), w.ctx)).toEqual({ done: true });
     expect(w.issues).toHaveLength(1);
+    expect(w.posts[0]!.schedule_issue_id).toBe("iss-1");
     expect(w.issues[0]).toMatchObject({ assigneeUserId: "owner-1", originId: "schedule-mine:p1" });
     expect(w.issues[0]!.assigneeAgentId).toBeUndefined();
     expect(String(w.issues[0]!.description)).toContain("Body of p1");

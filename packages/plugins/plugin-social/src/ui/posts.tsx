@@ -347,7 +347,7 @@ export function PostDetail({ post, snapshot, run, onClose, onEdit }: { post: Pos
 
       {post.status === "approved" ? (
         <Card style={{ gap: 8 }}>
-          <Muted>{post.scheduleIssueId ? "No publish time yet: the Social agent has a task to pick one. Or set it here." : "No publish time yet. Set it here."}</Muted>
+          <Muted>{post.scheduleIssueId ? `No publish time yet: ${post.scope === "personal" ? "the post's owner" : "the Social agent"} has a task to pick one. Or set it here.` : "No publish time yet. Set it here."}</Muted>
           <Field label={`Publish at (your local time; calendar shows ${tz})`}>
             <Input type="datetime-local" value={when} onChange={(e) => setWhen(e.target.value)} />
           </Field>

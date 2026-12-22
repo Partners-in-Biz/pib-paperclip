@@ -21,7 +21,7 @@
 import type { PluginContext } from "@paperclipai/plugin-sdk";
 import { ASK_OWNER_TOOL, parseClientParam, type DoneCheckIssue, type DoneCheckResult, type DoneCheckRule } from "@partnersinbiz/pib-plugin-kit";
 import { openLinkFor, signoffState } from "./approval-flow.js";
-import { destinationsForPost, getAccount, getAccountsByIds, getPost, POST_COLS, table, type PostRow } from "./db.js";
+import { destinationsForPost, getAccount, getAccountsByIds, getPost, POST_COLS, setPostScheduleIssue, table, type PostRow } from "./db.js";
 import { clip } from "./domain.js";
 import { openPersonalScheduleIssue, SOCIAL_ORIGINS } from "./issues.js";
 import { liveAccountsInScope, planScopeOfKey, postsMadeInScope } from "./plan-trigger.js";
@@ -166,7 +166,11 @@ async function handPersonalPostsToOwners(ctx: PluginContext, companyId: string):
       `SELECT ${POST_COLS} FROM ${table(ctx, "posts")} WHERE company_id = $1 AND status = 'approved' AND archived_at IS NULL AND scope = 'personal' AND client_ref IS NULL ORDER BY updated_at LIMIT 100`,
       [companyId],
     );
-    for (const post of personal) await openPersonalScheduleIssue(ctx, companyId, post, "none was set when it was approved, or it had passed");
+    for (const post of personal) {
+      const issueId = await openPersonalScheduleIssue(ctx, companyId, post, "none was set when it was approved, or it had passed");
+      // A post approved before 0.33.0 still points at the agent's task.
+      if (issueId && issueId !== post.schedule_issue_id) await setPostScheduleIssue(ctx, companyId, post.id, issueId);
+    }
   } catch (error) {
     ctx.logger.info("Social: could not hand personal posts to their owners", { companyId, error: error instanceof Error ? error.message : String(error) });
   }
