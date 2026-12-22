@@ -465,22 +465,25 @@ describe("Google Ads: changing (only ever called from an approved proposal)", ()
     const { fetchImpl, seen } = scripted([[/POST .*\/act_123456\/adcreatives/, { body: { id: "cr-1" } }]]);
     const request = { name: "Promo creative", pageId: "111", imageHash: "hash-1", link: "https://example.com/promo", headline: "50% off this Christmas", body: "Book your website build before 24 December.", cta: "BOOK_TRAVEL" };
     expect(await metaProvider.createAdCreative(env(metaApp(), fetchImpl), token, accountRef, request)).toEqual({ externalId: "cr-1", name: "Promo creative" });
-    const spec = JSON.parse(new URLSearchParams(seen[0]!.body).get("creative")!);
-    expect(spec).toEqual({
-      name: "Promo creative",
-      object_story_spec: {
-        page_id: "111",
-        link_data: { link: "https://example.com/promo", message: "Book your website build before 24 December.", name: "50% off this Christmas", call_to_action: { type: "BOOK_TRAVEL", value: { link: "https://example.com/promo" } }, image_hash: "hash-1" },
-      },
+    const sent = new URLSearchParams(seen[0]!.body);
+    expect(sent.has("creative")).toBe(false);
+    expect(sent.get("name")).toBe("Promo creative");
+    expect(JSON.parse(sent.get("object_story_spec")!)).toEqual({
+      page_id: "111",
+      link_data: { link: "https://example.com/promo", message: "Book your website build before 24 December.", name: "50% off this Christmas", call_to_action: { type: "BOOK_TRAVEL", value: { link: "https://example.com/promo" } }, image_hash: "hash-1" },
     });
     await metaProvider.createAdCreative(env(metaApp(), fetchImpl), token, accountRef, { ...request, caption: "partnersinbiz.online" });
-    expect(JSON.parse(new URLSearchParams(seen[1]!.body).get("creative")!).object_story_spec.link_data.caption).toBe("partnersinbiz.online");
+    expect(JSON.parse(new URLSearchParams(seen[1]!.body).get("object_story_spec")!).link_data.caption).toBe("partnersinbiz.online");
   });
 
   it("maps a video creative into video_data: message = body, title = headline", async () => {
     const { fetchImpl, seen } = scripted([[/POST .*\/act_123456\/adcreatives/, { body: { id: "cr-2" } }]]);
     await metaProvider.createAdCreative(env(metaApp(), fetchImpl), token, accountRef, { name: "Video", pageId: "111", videoId: "vid-1", link: "https://example.com", headline: "Head", body: "Primary", cta: "LEARN_MORE" });
-    const story = JSON.parse(new URLSearchParams(seen[0]!.body).get("creative")!).object_story_spec;
+    const sent = new URLSearchParams(seen[0]!.body);
+    expect(sent.has("creative")).toBe(false);
+    expect(sent.get("name")).toBe("Video");
+    const story = JSON.parse(sent.get("object_story_spec")!);
+    expect(story.page_id).toBe("111");
     expect(story.link_data).toBeUndefined();
     expect(story.video_data).toEqual({ video_id: "vid-1", message: "Primary", title: "Head", call_to_action: { type: "LEARN_MORE", value: { link: "https://example.com" } } });
   });

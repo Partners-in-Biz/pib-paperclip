@@ -426,7 +426,7 @@ describe.skipIf(!available)("an approved Meta chain that delivers", () => {
     expect(adSet.params).not.toHaveProperty("daily_budget");
     expect(adSet.params).not.toHaveProperty("bid_strategy");
     expect(JSON.parse(adSet.params.promoted_object!)).toEqual({ pixel_id: "2758891631195046", custom_event_type: "SCHEDULE" });
-    expect(JSON.parse(creative.params.creative!).object_story_spec.link_data).toMatchObject({ message: "Book a call before 24 December.", name: "Website 50% off", caption: "partnersinbiz.online", link: "https://example.com/offer", image_hash: "abc123hash" });
+    expect(JSON.parse(creative.params.object_story_spec!).link_data).toMatchObject({ message: "Book a call before 24 December.", name: "Website 50% off", caption: "partnersinbiz.online", link: "https://example.com/offer", image_hash: "abc123hash" });
     expect(ad.params).toMatchObject({ adset_id: "as-77", status: "PAUSED" });
     expect(JSON.parse(ad.params.creative!)).toEqual({ creative_id: "cr-77" });
     expect([adOn.params.status, adSetOn.params.status, campaignOn.params.status]).toEqual(["ACTIVE", "ACTIVE", "ACTIVE"]);
