@@ -8,7 +8,7 @@
 - Preflight no longer reports an empty audience on an ICP campaign before its launch approval is asked for; after that, the fix points to the approved leads, not to a tag.
 - A campaign built from an ICP must have `email` delivery: checked at create, edit, approval and launch, and a due step of one with another delivery stops with the reason. A contact cannot be added to one by hand.
 - The cold sending lane stays closed: nothing here sends a cold email.
-- Needs Prospecting 0.24.0, deployed first; with an older one the launch approval is refused. No migration: the launch approval is stored in `icp_snapshot`. Rollback: deploy 0.57.0.
+- Needs Prospecting 0.24.0, deployed first; with an older one the launch approval is refused. No migration: the launch approval is stored in `icp_snapshot`. Rollback: deploy 0.57.1.
 
 ## 0.57.1
 
