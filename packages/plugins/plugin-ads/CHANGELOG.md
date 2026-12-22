@@ -1,5 +1,11 @@
 # Ads changelog
 
+## 0.12.0
+
+(PAR-22256): the `pib-ads` skill sets out the flow in order (brief, sources, ads, proposal, verdict, next brief), the source rules, that switching a campaign on is a separate approval, and that a person pauses single ads in Ads Manager. Skill text and version only: no migration, no capability change. This is the release of the new flow that the plan called 0.7.0; that number was already used.
+
+Rollback: deploy 0.11.0. Rolling back further, past the whole-campaign versions (0.7.0 to 0.8.0): the migrations only add tables and widen one check, so they stay, but **first cancel open `create_campaign_set` proposals and leave unfinished sets paused**, because older code would not refuse to resume them.
+
 ## 0.11.0
 
 (PAR-22255): a Briefs tab on the Ads page: each brief with its sources, draft ads, verdicts and the client's saved learnings; an Ad Library search link with a form for a person's link and note; remove a learning; and for a run that did not complete, what was made, what does not match and the owner's clear button. Two read actions, `ads.briefs` and `ads.brief`, kept to the person's own companies. No migration, no capability change. Rollback: deploy 0.10.0.

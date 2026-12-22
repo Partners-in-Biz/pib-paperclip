@@ -31,8 +31,6 @@ Every account, number, cap and proposal belongs to one scope: your company's own
 
 \`list-variants\` shows ad variants with winner and fatigue flags. A winner is the lowest-CPA ad in a campaign over the analysis window (default 14 days), among ads that meet minimum impressions and conversions thresholds; a campaign with only one such ad has no winner. Fatigue is when CTR drops consistently over consecutive days, the total drop exceeds the threshold, and frequency exceeds the threshold on the last day. Use these to spot high-performing variants and ads losing effectiveness.
 
-A task "7-day verdict: ..." holds the plugin's one judgement of a campaign's ads. It is advice: nothing was changed. Follow it or say why not, and ask a person to pause or remake a single ad. A winner is already saved as a learning; do not save it again.
-
 ## Alerts (an alert issue is yours)
 
 Look at the numbers, then: fine or expected, \`acknowledge-ad-alert\` with a one-line note; it needs a change, \`propose-ad-change\`; a platform or account problem (ads rejected, payment failed), ask the owner once. Closing the issue without acknowledging it reopens it. Set the cost per result to aim for with \`set-ad-scope-rules\` (\`targetCpaMinor\`), or the alerts have nothing to compare with.
@@ -40,6 +38,22 @@ Look at the numbers, then: fine or expected, \`acknowledge-ad-alert\` with a one
 ## Media and ads
 
 \`upload-ad-media\` (Meta and Google): upload an image or video for ads. On Google the image must be JPEG, PNG or GIF and the video a YouTube link (unlisted is fine); the ids returned are asset names. On Google there are no ad sets or standalone creatives: \`create_ad\` with \`adSetExternalId\` = the ad group id (the YouTube ad group of a DEMAND_GEN campaign) makes a paused Demand Gen video ad from \`videoAssets\` (1-5), \`logoImageAsset\` (square), \`businessName\` (25), \`headlines\` (1-5 of 40), \`longHeadlines\` (1-5 of 90), \`descriptions\` (1-5 of 90) and a \`finalUrl\` with UTM tags. On Meta: Returns the hash or id to use in ad creation. Then: \`create_ad_creative\` to create a reusable creative from the image or video, headline, body, link and CTA. An image creative takes \`imageHash\`; a video creative takes \`videoId\` and \`imageHash\`, its thumbnail (upload a still image first: Meta refuses a video creative without one). An image creative can also take \`verticalImageHash\` (9:16, for Stories and Reels on Facebook and Instagram) with a 1:1 \`imageHash\` for every other placement; it then needs \`instagramUserId\`, the Instagram account connected to the Page, and cannot have a \`videoId\`. A creative serves nothing until an ad is created to use it. \`create_ad\` builds the ad itself from an ad set and a creative, both already executed and approved (you need their external ids).
+
+## From a goal to the next brief (Meta)
+
+A person gives a goal, a budget and dates. Work in this order, for one scope.
+
+1. **Brief.** \`create-ad-brief\`, then \`update-ad-brief\` until the only items \`get-ad-brief\` still lists as missing are \`a checked source\` and \`draftAds\` (steps 2 and 3 fill them; never add filler to clear them). It comes with that client's saved winners and preferences: use them. Page, pixel, event and landing page come from the person or the client's record, never a guess.
+2. **Sources.** Buyer questions from the client's own material and pages you opened yourself (\`web_search\`); competitor ads as your own short note. The rules:
+   - Every claim has a link and the day you saw it. Never write one you did not open.
+   - **No Reddit**, whoever asks.
+   - **Only a signed-in person adds Meta Ad Library, Hellopeter or Google Maps links**, on the Ads page. Do not browse the Ad Library; ask the person to look.
+   - **"Not checked" is a valid result**: state \`not_checked\` with the reason and no claim. A proposal still needs at least one checked source.
+   - **Never copy a competitor's ad** (words, image or layout). Learn the angle and write your own. No names or contact details.
+3. **Ads.** Put 1 to 6 draft image ads on the brief, each with its angle, copy, button, Studio asset id and image hash (\`upload-ad-media\`, into that client's own ad account). Check the copy and get the images through visual review first.
+4. **Proposal.** When \`get-ad-brief\` shows nothing missing, \`propose-ad-change\` kind \`create_campaign_set\` with the \`briefId\`: one approval builds the whole campaign, **all paused**. **Switching it on is a separate approval** (\`resume_campaign\`).
+5. **Verdict.** After seven days of spend the plugin files "7-day verdict: ..." with keep, pause, remake or too little data per ad. It is advice: nothing was changed. Follow it or say why not. **A person pauses single ads in Ads Manager**; ask them and name the ad.
+6. **Next brief.** A winner is saved as a learning by itself; do not save it again. Save what the client wants or does not want with \`save-ad-preference\`. The next brief for the same client gets both, never another client's.
 
 ## Changing ads: proposals only
 
