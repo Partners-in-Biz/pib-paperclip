@@ -13,8 +13,11 @@
  * A created campaign is always paused. Nothing here is retried by itself.
  */
 import { capImpact, type SpendAddition } from "./budgets.js";
+import { releaseEndedBriefs } from "./briefs-db.js";
+import { repairSetRecords, runCampaignSet } from "./campaign-set-run.js";
+import { assertSetsMayResume, setFailureText, type SetExecution } from "./campaign-set-state.js";
 import { assertApproverMaySetCap, assertCampaignSetStillHolds } from "./campaign-set.js";
-import { audit, consumeApproval, getAccount, getApproval, getCampaign, getConnection, getProposal, getScope, listApprovals, table, transitionProposal, updateProposal, type AccountRow, type ProposalRow } from "./db.js";
+import { audit, consumeApproval, getAccount, getApproval, getCampaign, getConnection, getProposal, getScope, listApprovals, saveSetExecution, table, transitionProposal, updateProposal, type AccountRow, type ProposalRow } from "./db.js";
 import { AdsError, actorText, errorMessage } from "./domain.js";
 import { markNeedsReconnect, tokenFor } from "./connections.js";
 import { closeRunIssue, note } from "./issues.js";
@@ -165,6 +168,13 @@ export async function executeProposal(rt: AdsRuntime, actor: ExecuteActor, input
     }
   }
   if (p.kind === "resume_campaign") {
+    // A set may have failed, or be found not to match, after this was proposed and approved.
+    try {
+      await assertSetsMayResume(rt, (p.payload.targets as CampaignTarget[]) ?? []);
+    } catch (error) {
+      if (error instanceof AdsError) return refuse(rt, actor, p, error.code, error.message);
+      throw error;
+    }
     // The cap check above used the budgets seen when this was proposed; a campaign whose budget changed since (somebody raised it in the platform) would
     // switch on at a different number than the one that was checked and approved.
     for (const t of (p.payload.targets as CampaignTarget[]) ?? []) {
@@ -186,7 +196,7 @@ export async function executeProposal(rt: AdsRuntime, actor: ExecuteActor, input
       if (error instanceof AdsError) return refuse(rt, actor, p, error.code, error.message);
       throw error;
     }
-    return refuse(rt, actor, p, "not_available_yet", "This version can propose and approve a whole campaign, but not run one yet. Nothing was sent to Meta and the approval is not used up.");
+    if (!targets[0]?.provider.readCampaignSet) return refuse(rt, actor, p, "platform_unsupported", "This platform cannot read a new campaign back, so a whole campaign cannot be made on it.");
   }
 
   // The approval is used up, and the proposal is claimed, before the platform is asked for anything.
@@ -201,7 +211,24 @@ export async function executeProposal(rt: AdsRuntime, actor: ExecuteActor, input
   let capNote = "";
   const startedAt = rt.now().toISOString();
   const touched = new Map<string, AccountRow>();
-  for (const t of targets) {
+  /** A token the platform no longer takes: the connection is marked, so a person signs in again. */
+  const noteTokenProblem = async (account: AccountRow, error: unknown) => {
+    if (!(error instanceof ProviderError) || !error.tokenInvalid) return;
+    const conn = account.connection_id ? await getConnection(rt.ctx, rt.companyId, account.connection_id) : null;
+    if (conn) await markNeedsReconnect(rt, conn, error.message, actor.agentId && actor.runId ? { actorRunId: actor.runId, actorAgentId: actor.agentId } : actor.userId ? { actorUserId: actor.userId } : undefined);
+  };
+  let set: SetExecution | null = null;
+  if (p.kind === "create_campaign_set") {
+    const t = targets[0]!;
+    touched.set(t.account.id, t.account);
+    const run = await runCampaignSet(rt, p, t, { by: actorText(actor), approvalId: approval.id, approvedBy: approval.decided_by });
+    set = { ...run.execution, finishedAt: rt.now().toISOString() };
+    results.push(...set.results);
+    // What was made is saved before anything else is tried.
+    await saveSetExecution(rt.ctx, rt.companyId, p.id, set);
+    await noteTokenProblem(t.account, run.cause);
+  }
+  for (const t of set ? [] : targets) {
     touched.set(t.account.id, t.account);
     try {
       if (p.kind === "create_campaign") {
@@ -307,33 +334,35 @@ export async function executeProposal(rt: AdsRuntime, actor: ExecuteActor, input
         results.push({ what: `${status === "paused" ? "Paused" : "Resumed"} "${t.target!.campaignName}"${switched}`, ok: true, externalId: t.target!.campaignExternalId });
       }
     } catch (error) {
-      if (error instanceof ProviderError && error.tokenInvalid) {
-        const conn = t.account.connection_id ? await getConnection(rt.ctx, rt.companyId, t.account.connection_id) : null;
-        if (conn) await markNeedsReconnect(rt, conn, error.message, actor.agentId && actor.runId ? { actorRunId: actor.runId, actorAgentId: actor.agentId } : actor.userId ? { actorUserId: actor.userId } : undefined);
-      }
+      await noteTokenProblem(t.account, error);
       results.push({ what: t.target ? `${p.kind === "pause_campaign" ? "Pause" : "Resume"} "${t.target.campaignName}"` : p.kind === "create_campaign" ? `Create "${String(p.payload.name)}"` : p.kind === "create_ad_group" ? `Create ad group "${String(p.payload.name)}"` : p.kind === "add_keywords" ? "Add keywords" : p.kind === "create_responsive_search_ad" ? "Create responsive search ad" : "Change the budget", ok: false, error: errorMessage(error).slice(0, 300) });
       break;
     }
   }
-  const ok = results.length > 0 && results.every((r) => r.ok) && results.length === targets.length;
+  const ok = set ? set.verified : results.length > 0 && results.every((r) => r.ok) && results.length === targets.length;
   const failed = results.find((r) => !r.ok);
+  const wrong = set?.mismatches.length ? `Not as approved: ${set.mismatches.join("; ")}` : failed?.error;
   await updateProposal(rt.ctx, rt.companyId, p.id, {
     status: ok ? "executed" : "failed",
     executedNow: true,
-    execution: { startedAt, finishedAt: rt.now().toISOString(), by: actorText(actor), approvalId: approval.id, results },
-    error: ok ? null : failed?.error ?? "Not every part ran.",
+    execution: set ? { ...set } : { startedAt, finishedAt: rt.now().toISOString(), by: actorText(actor), approvalId: approval.id, results },
+    error: ok ? null : wrong ?? "Not every part ran.",
   });
+  // A write of our own that failed once is tried once more; the hourly sweep goes on from there. Nothing more is asked of Meta.
+  if (set && !ok) await repairSetRecords(rt, p, set).catch((error) => rt.ctx.logger.error("The cap or the brief of a stopped whole campaign could not be recorded; the hourly check tries again", { proposalId: p.id, error: errorMessage(error) }));
+  // A set that failed before it had a campaign gives its brief back.
+  if (set && !ok) await releaseEndedBriefs(rt.ctx, rt.companyId);
   await audit(rt.ctx, rt.companyId, { actor: actorText(actor), action: ok ? "write.executed" : "write.failed", scopeKey: p.scope_key, subject: p.id, detail: { kind: p.kind, results: results.map((r) => ({ what: r.what, ok: r.ok, error: r.error })) } });
   const summary = results.map((r) => `- ${r.ok ? "Done" : "Failed"}: ${r.what}${r.error ? ` (${r.error})` : ""}`).join("\n");
-  await note(rt.ctx, rt.companyId, p.approval_issue_id, `${ok ? "**Executed.**" : "**Did not complete.**"}\n${summary}`);
-  await closeRunIssue(rt.ctx, rt.companyId, p.id, ok ? "Executed." : `Did not complete: ${failed?.error ?? "see the proposal"}. A person decides what next; nothing is retried by itself.`);
+  await note(rt.ctx, rt.companyId, p.approval_issue_id, `${ok ? "**Executed.**" : "**Did not complete.**"}\n${summary}${set && !ok ? `\n\n${setFailureText(set)}` : ""}`);
+  await closeRunIssue(rt.ctx, rt.companyId, p.id, ok ? "Executed." : `Did not complete: ${wrong ?? "see the proposal"}. A person decides what next; nothing is retried by itself.`);
   // Look at the account again so the new campaign or status shows up (best effort: the change already happened).
   for (const account of touched.values()) await syncAccount(rt, account, { days: 1 }).catch(() => undefined);
   return {
     proposalId: p.id,
     status: ok ? "executed" : "failed",
     results,
-    message: ok ? `Done. Nothing else runs by itself: a created campaign is paused until a separate approved change switches it on.${capNote}` : `Did not complete: ${failed?.error ?? "not every part ran"}. The approval is used up; ask for a new one to try again.`,
+    message: ok ? `Done. Nothing else runs by itself: a created campaign is paused until a separate approved change switches it on.${capNote}` : `Did not complete: ${wrong ?? "not every part ran"}. ${set ? setFailureText(set) : "The approval is used up; ask for a new one to try again."}`,
   };
 }
 

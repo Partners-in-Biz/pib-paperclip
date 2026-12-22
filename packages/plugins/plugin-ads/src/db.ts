@@ -1052,6 +1052,47 @@ export async function transitionProposal(ctx: PluginContext, companyId: string, 
   return res.rowCount > 0;
 }
 
+/** Saves how far a whole campaign's run is. `whileExecuting` saves only while the run is still open, and says whether it was. */
+export async function saveSetExecution(ctx: PluginContext, companyId: string, id: string, execution: object, options: { whileExecuting?: boolean } = {}): Promise<boolean> {
+  const res = await ctx.db.execute(
+    `UPDATE ${table(ctx, "proposals")} SET execution = $3::jsonb, updated_at = now() WHERE company_id = $1 AND id = $2${options.whileExecuting ? " AND status = 'executing'" : ""}`,
+    [companyId, id, json(execution)],
+  );
+  return res.rowCount > 0;
+}
+
+/** Whole-campaign runs that made this campaign, or that may have: their campaign call got no answer and asked for this name on this account. */
+export async function setProposalsOfCampaign(ctx: PluginContext, companyId: string, c: { accountId: string; campaignExternalId: string; name: string }): Promise<ProposalRow[]> {
+  const rows = await ctx.db.query<Record<string, unknown>>(
+    `SELECT * FROM ${table(ctx, "proposals")} WHERE company_id = $1 AND kind = 'create_campaign_set' AND (
+       execution->'created'->>'campaignId' = $2
+       OR (account_id = $3 AND execution->'created'->>'campaignId' IS NULL AND execution->>'step' IS NOT NULL AND lower(payload->>'name') = lower($4)))`,
+    [companyId, c.campaignExternalId, c.accountId, c.name.trim()],
+  );
+  return rows.map(proposalRow);
+}
+
+/** Failed whole campaigns that were made in Meta while one of our own records lacks: the brief's link, or the cap row (not once a person cleared the set). */
+export async function setProposalsToRepair(ctx: PluginContext, companyId: string): Promise<ProposalRow[]> {
+  const rows = await ctx.db.query<Record<string, unknown>>(
+    `SELECT p.* FROM ${table(ctx, "proposals")} p WHERE p.company_id = $1 AND p.kind = 'create_campaign_set' AND p.status = 'failed' AND p.execution->'created'->>'campaignId' IS NOT NULL AND (
+       EXISTS (SELECT 1 FROM ${table(ctx, "ad_briefs")} b WHERE b.company_id = p.company_id AND b.proposal_id = p.id AND b.status = 'proposed')
+       OR (p.execution->'cleared' IS NULL AND NOT EXISTS (SELECT 1 FROM ${table(ctx, "campaign_caps")} k WHERE k.company_id = p.company_id AND k.platform = p.payload->>'platform' AND k.external_campaign_id = p.execution->'created'->>'campaignId')))
+     ORDER BY p.created_at, p.id`,
+    [companyId],
+  );
+  return rows.map(proposalRow);
+}
+
+/** Notes who cleared a failed whole campaign. False when it is not failed (any more). */
+export async function clearSetProposal(ctx: PluginContext, companyId: string, id: string, cleared: { by: string; at: string; note: string | null }): Promise<boolean> {
+  const res = await ctx.db.execute(
+    `UPDATE ${table(ctx, "proposals")} SET execution = COALESCE(execution, '{}'::jsonb) || $3::jsonb, updated_at = now() WHERE company_id = $1 AND id = $2 AND kind = 'create_campaign_set' AND status = 'failed'`,
+    [companyId, id, json({ cleared })],
+  );
+  return res.rowCount > 0;
+}
+
 export interface ApprovalRow {
   id: string;
   proposal_id: string;
@@ -1320,12 +1361,13 @@ function campaignCapRow(r: Record<string, unknown>): CampaignCapRow {
 }
 
 /** One row per campaign. Setting it again changes the cap and who set it; `created_at` (the start of the spend window) stays. */
-export async function upsertCampaignCap(ctx: PluginContext, companyId: string, c: { platform: string; externalCampaignId: string; capMinor: number; setBy: string; proposalId: string | null }): Promise<void> {
-  await ctx.db.execute(
+export async function upsertCampaignCap(ctx: PluginContext, companyId: string, c: { platform: string; externalCampaignId: string; capMinor: number; setBy: string; proposalId: string | null }, options: { keepExisting?: boolean } = {}): Promise<boolean> {
+  const res = await ctx.db.execute(
     `INSERT INTO ${table(ctx, "campaign_caps")} (id, company_id, platform, external_campaign_id, cap_minor, set_by, proposal_id) VALUES ($1, $2, $3, $4, $5, $6, $7)
-     ON CONFLICT (company_id, platform, external_campaign_id) DO UPDATE SET cap_minor = EXCLUDED.cap_minor, set_by = EXCLUDED.set_by, proposal_id = EXCLUDED.proposal_id`,
+     ON CONFLICT (company_id, platform, external_campaign_id) ${options.keepExisting ? "DO NOTHING" : "DO UPDATE SET cap_minor = EXCLUDED.cap_minor, set_by = EXCLUDED.set_by, proposal_id = EXCLUDED.proposal_id"}`,
     [randomUUID(), companyId, c.platform, c.externalCampaignId, c.capMinor, c.setBy, c.proposalId],
   );
+  return res.rowCount > 0;
 }
 
 export async function getCampaignCap(ctx: PluginContext, companyId: string, platform: string, externalCampaignId: string): Promise<CampaignCapRow | null> {

@@ -72,6 +72,7 @@ const ACTION_KEYS = [
   "ads.execute",
   "ads.ack-alert",
   "ads.set-campaign-cap",
+  "ads.clear-campaign-set",
 ] as const;
 type ActionKey = (typeof ACTION_KEYS)[number];
 type Run = (key: ActionKey, params?: Record<string, unknown>, success?: string) => Promise<any>;
@@ -580,6 +581,7 @@ function ProposalModal({ id, data, run, busy, onClose }: { id: string | null; da
   const d = detail;
   const scope = d ? data?.budgets.find((b) => b.scopeKey === d.scopeKey) : undefined;
   const open = d && ["needs_changes", "in_review", "approved"].includes(d.status);
+  const uncleared = d?.kind === "create_campaign_set" && d.status === "failed" && !d.execution?.cleared;
   const ownerMissing = d?.signoffs.missing.includes("owner");
   const clientMissing = d?.signoffs.missing.includes("client");
   return (
@@ -596,6 +598,8 @@ function ProposalModal({ id, data, run, busy, onClose }: { id: string | null; da
           {d.status === "approved" ? <Button type="button" variant="secondary" disabled={busy} onClick={() => { if (window.confirm("Mark this as done? Only do this if you made the change in the ad platform yourself.")) void act("ads.mark-done", { note: note || undefined }, "Marked done"); }}>I made the change myself</Button> : null}
           {d.status === "approved" && data?.writesEnabled && scope?.allowWrites ? <Button type="button" disabled={busy} onClick={() => { if (window.confirm("Run this change in the ad platform now?")) void act("ads.execute", {}, "Ran the change"); }}>Run it now</Button> : null}
         </>
+      ) : uncleared ? (
+        <Button type="button" variant="secondary" disabled={busy} onClick={() => { if (window.confirm("Clear this campaign? Only do this after you checked every part of it in the ad platform. It stays paused; resuming it becomes possible again, as its own approved change.")) void act("ads.clear-campaign-set", {}, "Cleared"); }}>I checked it, clear it</Button>
       ) : undefined}
     >
       {error ? <Muted>{error}</Muted> : !d ? <Muted>Loading…</Muted> : (
@@ -621,7 +625,7 @@ function ProposalModal({ id, data, run, busy, onClose }: { id: string | null; da
           <Facts
             rows={[
               ["Sign-offs needed", d.signoffs.required.join(" and ")],
-              ["Given", Object.keys(d.signoffs.given).length ? Object.entries(d.signoffs.given).map(([r, g]) => `${r}: ${g.by.replace("user:", "a person")}${g.note ? ` (${g.note})` : ""}`).join("; ") : "None yet"],
+              ["Given", Object.keys(d.signoffs.given).length ? Object.entries(d.signoffs.given).map(([r, g]) => `${r}: ${g.by.replace(/^user:.*/, "a person")}${g.note ? ` (${g.note})` : ""}`).join("; ") : "None yet"],
               ["Still needed", d.signoffs.missing.length ? d.signoffs.missing.join(", ") : "Nothing"],
               ...(d.signoffs.refused ? ([["Refused", `${d.signoffs.refused.by}${d.signoffs.refused.note ? `: ${d.signoffs.refused.note}` : ""}`]] as Array<[string, ReactNode]>) : []),
               ["Next", d.next],
@@ -629,6 +633,9 @@ function ProposalModal({ id, data, run, busy, onClose }: { id: string | null; da
           />
           {d.execution?.results?.length ? <SectionCard title="What ran"><ul style={{ margin: 0, paddingLeft: 18, fontSize: 13 }}>{d.execution.results.map((r, i) => <li key={i}>{r.ok ? "Done" : "Failed"}: {r.what}{r.error ? ` (${r.error})` : ""}</li>)}</ul></SectionCard> : null}
           {d.error ? <Muted>{d.error}</Muted> : null}
+          {uncleared ? <Muted>This campaign cannot be resumed from here until the owner or an admin has checked it in the ad platform and cleared it.</Muted> : null}
+          {uncleared && d.execution?.step ? <Muted>This step may or may not have happened: {d.execution.step}.</Muted> : null}
+          {d.execution?.cleared ? <Muted>Cleared by a person on {d.execution.cleared.at.slice(0, 10)}. It can be resumed with its own approved change.</Muted> : null}
           {open && ownerMissing && d.status === "in_review" ? (
             <div style={{ display: "grid", gap: 10 }}>
               {d.capState === "exceeds" ? (

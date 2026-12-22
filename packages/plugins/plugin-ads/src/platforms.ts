@@ -4,7 +4,7 @@
  */
 
 export const PLUGIN_ID = "partnersinbiz.ads";
-export const PLUGIN_VERSION = "0.7.1";
+export const PLUGIN_VERSION = "0.8.0";
 /** Managed project that holds PiB's own ads work (a client's work goes in the client's own project). */
 export const ADS_PROJECT_KEY = "ads";
 export const ADS_ROLE_KEY = "ads-manager";
@@ -102,9 +102,6 @@ export const ALERT_LABELS: Record<AlertKind, string> = {
   needs_reconnect: "Connection needs signing in again",
   daily_report: "Daily results",
 };
-
-/** Kinds this version can propose and approve but not run. Nothing may tell anyone to run one. */
-export const NOT_RUNNABLE_YET: readonly ProposalKind[] = ["create_campaign_set"];
 
 /** Origin id prefixes of the issues this plugin opens (stable: the done-checks match on them). */
 export const ADS_ORIGINS = {

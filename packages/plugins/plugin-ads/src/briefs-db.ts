@@ -203,14 +203,15 @@ export async function unclaimBrief(ctx: PluginContext, companyId: string, briefI
 }
 
 /**
- * Briefs whose proposal ended without running are drafts again. Also run hourly, so a stop between the two writes does not strand a brief; one whose
+ * Briefs whose proposal ended without running, or failed before it recorded a campaign, are drafts again (a campaign made without an answer is found by name
+ * when the brief is proposed again). Also run hourly, so a stop between the two writes does not strand a brief; one whose
  * proposal was never saved is freed after an hour.
  */
 export async function releaseEndedBriefs(ctx: PluginContext, companyId: string): Promise<number> {
   const res = await ctx.db.execute(
     `UPDATE ${table(ctx, "ad_briefs")} AS b SET status = 'draft', proposal_id = NULL, revision = b.revision + 1, updated_at = now()
      WHERE b.company_id = $1 AND b.status = 'proposed' AND b.campaign_external_id IS NULL AND (
-       EXISTS (SELECT 1 FROM ${table(ctx, "proposals")} p WHERE p.company_id = b.company_id AND p.id = b.proposal_id AND p.status IN ('rejected', 'cancelled', 'expired'))
+       EXISTS (SELECT 1 FROM ${table(ctx, "proposals")} p WHERE p.company_id = b.company_id AND p.id = b.proposal_id AND (p.status IN ('rejected', 'cancelled', 'expired') OR (p.status = 'failed' AND p.execution->'created'->>'campaignId' IS NULL)))
        OR (b.updated_at < now() - interval '1 hour' AND NOT EXISTS (SELECT 1 FROM ${table(ctx, "proposals")} p WHERE p.company_id = b.company_id AND p.id = b.proposal_id)))`,
     [companyId],
   );
@@ -220,6 +221,14 @@ export async function releaseEndedBriefs(ctx: PluginContext, companyId: string):
 /** A person made the campaign by hand from this proposal: the brief has its campaign. */
 export async function markBriefBuilt(ctx: PluginContext, companyId: string, proposalId: string): Promise<void> {
   await ctx.db.execute(`UPDATE ${table(ctx, "ad_briefs")} SET status = 'built', revision = revision + 1, updated_at = now() WHERE company_id = $1 AND proposal_id = $2 AND status = 'proposed'`, [companyId, proposalId]);
+}
+
+/** The run made this campaign for the brief its proposal holds. */
+export async function linkBriefCampaign(ctx: PluginContext, companyId: string, proposalId: string, campaignExternalId: string): Promise<void> {
+  await ctx.db.execute(
+    `UPDATE ${table(ctx, "ad_briefs")} SET status = 'built', campaign_external_id = $3, revision = revision + 1, updated_at = now() WHERE company_id = $1 AND proposal_id = $2 AND status = 'proposed'`,
+    [companyId, proposalId, campaignExternalId],
+  );
 }
 
 /** Whether another proposal that can still run asks for a campaign with this name on the account. */

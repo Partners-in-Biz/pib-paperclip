@@ -74,6 +74,7 @@ import { diagnoseGoogleCampaign } from "./providers/google.js";
 import { runtimeFor, providerEnv, type AdsRuntime } from "./runtime.js";
 import { adsSetupStatus } from "./setup-status.js";
 import { sweepCaps } from "./sweeper.js";
+import { clearCampaignSet } from "./campaign-set-state.js";
 import { campaignCapsRecord, setCampaignCap } from "./campaign-caps.js";
 import { syncCompany } from "./sync.js";
 import { RESEND_DAYS, emitAdSpend } from "./spend-event.js";
@@ -365,6 +366,10 @@ const ACTIONS: Record<string, ActionHandler> = {
   },
   "ads.mark-done": async (_ctx, rt, v, p) => {
     const proposal = await markDoneManually(rt, { proposalId: requiredString(p, "proposalId"), userId: v.userId, note: optionalString(p, "note", 400) ?? null });
+    return { proposalId: proposal.id, status: proposal.status };
+  },
+  "ads.clear-campaign-set": async (_ctx, rt, v, p) => {
+    const proposal = await clearCampaignSet(rt, { proposalId: requiredString(p, "proposalId"), userId: v.userId, note: optionalString(p, "note", 400) ?? null });
     return { proposalId: proposal.id, status: proposal.status };
   },
   "ads.execute": async (_ctx, rt, v, p) => {

@@ -101,7 +101,7 @@ export interface ProposalDetail extends ProposalSummary {
   reviewNotes: string | null;
   reviewBy: string | null;
   error: string | null;
-  execution: { results?: Array<{ what: string; ok: boolean; error?: string }> } | null;
+  execution: { results?: Array<{ what: string; ok: boolean; error?: string }>; step?: string | null; cleared?: { by: string; at: string } } | null;
   signoffs: { required: string[]; missing: string[]; given: Record<string, { by: string; at: string | null; note: string | null }>; refused: { by: string; note: string | null } | null };
   approvalId: string | null;
   clientMessage: string | null;

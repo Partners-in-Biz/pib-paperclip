@@ -2,6 +2,7 @@
  * Turns what an agent or a person asks for into a checked proposal payload: which account, which campaign, the numbers in minor units,
  * what it adds to the month. Reads the registry (accounts, synced campaigns) so a proposal can only name things that exist in its scope.
  */
+import { assertSetsMayResume } from "./campaign-set-state.js";
 import { AdsError, minorField, objectParams, optionalString, requiredString, stringList } from "./domain.js";
 import { addDays, isDay, todayIn } from "./dates.js";
 import { getAccount, getCampaign, type AccountRow, type ScopeRow } from "./db.js";
@@ -232,6 +233,7 @@ export async function normalizeProposal(rt: AdsRuntime, scope: ScopeRow, input: 
     if (bad.length === targets.length) throw new AdsError(resume ? "Every campaign named is already active." : "Every campaign named is already paused or archived.");
     const useful = targets.filter((t) => !bad.includes(t));
     if (resume && useful.some((t) => t.dailyBudgetMinor === null)) throw new AdsError("A campaign to resume has no known daily budget, so the cap cannot be checked. Sync the account first.");
+    if (resume) await assertSetsMayResume(rt, useful);
     const names = useful.map((t) => `"${t.campaignName}"`).join(", ");
     return {
       kind,

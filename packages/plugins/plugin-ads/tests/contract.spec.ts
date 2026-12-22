@@ -181,7 +181,10 @@ describe("rules every PiB plugin keeps", () => {
 
   it("only execute and the sweeper can change an ad platform: execute for guarded changes, sweeper for safety pause", () => {
     const callers = files(join(ROOT, "src")).filter((f) => /\.(createCampaign|setCampaignStatus|setCampaignBudget|activateCampaignChildren)\(/.test(code(readFileSync(f, "utf8"))));
-    expect(callers.map((f) => f.slice(ROOT.length))).toEqual(["src/execute.ts", "src/sweeper.ts"]);
+    expect(callers.map((f) => f.slice(ROOT.length))).toEqual(["src/campaign-set-run.ts", "src/execute.ts", "src/sweeper.ts"]);
+    // The whole-campaign runner makes no check of its own: only execute, after all of its checks, may start it.
+    const starters = files(join(ROOT, "src")).filter((f) => /(?<!function )\brunCampaignSet\(/.test(code(readFileSync(f, "utf8"))));
+    expect(starters.map((f) => f.slice(ROOT.length))).toEqual(["src/execute.ts"]);
   });
 
   it("the only code that records an approval is called from a person's action or an issue a person closed", () => {
