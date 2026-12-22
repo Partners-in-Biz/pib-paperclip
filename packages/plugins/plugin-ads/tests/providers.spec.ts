@@ -44,6 +44,24 @@ const GOOGLE_FRESH = fakeToken("ya29", ".fresh-token-0123456789");
 const token = { accessToken: META_TOKEN };
 const accountRef = { externalId: "123456", currency: "ZAR", loginCustomerId: null, conversionActions: [] as string[] };
 
+describe("Meta: reading a whole campaign back", () => {
+  it("reads budgets, pixel, event, end time, status and copy, over more than one page, and an unset budget as null", async () => {
+    const ad = (id: string) => ({ id, status: "PAUSED", creative: { id: `cr-${id}`, object_story_spec: { link_data: { message: `Body ${id}`, name: `Headline ${id}` } } } });
+    const { fetchImpl, seen } = scripted([
+      [/GET .*\/c1\/adsets\?/, { body: { data: [{ id: "s1", status: "PAUSED", daily_budget: "0", end_time: "2026-10-29T23:59:59+0200", promoted_object: { pixel_id: "77", custom_event_type: "LEAD" } }] } }],
+      [/GET .*\/c1\/ads\?.*after=/, { body: { data: [ad("a2")] } }],
+      [/GET .*\/c1\/ads\?/, { body: { data: [ad("a1")], paging: { cursors: { after: "next" }, next: "https://graph.facebook.com/next" } } }],
+      [/GET .*\/c1\?/, { body: { id: "c1", status: "PAUSED", daily_budget: "10000" } }],
+    ]);
+    expect(await metaProvider.readCampaignSet!(env(metaApp(), fetchImpl), token, accountRef, "c1")).toEqual({
+      campaign: { status: "PAUSED", dailyBudgetMinor: 10_000, lifetimeBudgetMinor: null },
+      adSets: [{ externalId: "s1", status: "PAUSED", dailyBudgetMinor: null, lifetimeBudgetMinor: null, pixelId: "77", customEventType: "LEAD", endTime: "2026-10-29T23:59:59+0200" }],
+      ads: ["a1", "a2"].map((id) => ({ externalId: id, status: "PAUSED", body: `Body ${id}`, headline: `Headline ${id}` })),
+    });
+    expect(seen.every((s) => s.method === "GET")).toBe(true);
+  });
+});
+
 describe("Meta: signing in", () => {
   it("asks for read access only unless the settings ask for the change permission", () => {
     const read = metaProvider.authorize(env(metaApp()), "state-1");

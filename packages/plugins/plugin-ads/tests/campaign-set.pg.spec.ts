@@ -1,6 +1,6 @@
 /**
  * PAR-22252: one proposal for a whole Meta campaign, built from a brief, on real Postgres and the mock platform. Every check runs when it is proposed
- * and again when it would run. Nothing is ever written to the platform here: running it is a later ticket.
+ * and again when it runs. The run itself is in `campaign-set-run.pg.spec.ts`.
  */
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { getBrief } from "../src/briefs-db.js";
@@ -94,7 +94,15 @@ describe.skipIf(!available)("a whole campaign in one proposal", () => {
     w.mock.reads = [];
     return { briefId, p, approvalId };
   };
-  const run = (id: string, approvalId: string, now = NOW) => refusal(executeProposal(w.rt(undefined, now), agent, { proposalId: id, approvalId }));
+  /** The refusal, or code "ran" when every check let it through. */
+  const run = async (id: string, approvalId: string, now = NOW): Promise<{ code: string; message: string }> => {
+    let ran = false;
+    const go = executeProposal(w.rt(undefined, now), agent, { proposalId: id, approvalId }).then((r) => { ran = r.status === "executed"; });
+    return refusal(go).catch((error: unknown) => {
+      if (ran) return { code: "ran", message: "" };
+      throw error;
+    });
+  };
   const set = (name: string, id: string, sql: string) => w.ctx.db.execute(`UPDATE ${table(w.ctx, name)} SET ${sql} WHERE id = $1`, [id]);
   const proposals = async () => (await w.ctx.db.query(`SELECT id FROM ${table(w.ctx, "proposals")}`)).length;
 
@@ -222,7 +230,7 @@ describe.skipIf(!available)("a whole campaign in one proposal", () => {
     await set("ad_briefs", briefId, `account_id = '${accountA}'`);
     // The account itself moved to another client after the approval.
     await set("ad_accounts", accountA, `scope_key = '${B}'`);
-    expect((await run(p.id, approvalId)).code).not.toBe("not_available_yet");
+    expect((await run(p.id, approvalId)).code).not.toBe("ran");
     expect(w.mock.writes).toEqual([]);
   });
 
@@ -303,14 +311,6 @@ describe.skipIf(!available)("a whole campaign in one proposal", () => {
     expect(w.mock.writes).toEqual([]);
   });
 
-  it("an approved one is checked in full, then refused as not available yet, and keeps its approval", async () => {
-    const { p, approvalId } = await approved();
-    expect((await run(p.id, approvalId)).code).toBe("not_available_yet");
-    expect(w.mock.writes).toEqual([]);
-    expect((await row(p.id)).status).toBe("approved");
-    expect((await run(p.id, approvalId)).code).toBe("not_available_yet");
-  });
-
   it("a brief changed behind the approval's back is refused at run time", async () => {
     const { briefId, p, approvalId } = await approved();
     await set("ad_briefs", briefId, "inputs = inputs || '{\"pageId\": \"999\"}'::jsonb");
@@ -331,18 +331,18 @@ describe.skipIf(!available)("a whole campaign in one proposal", () => {
     const after = await row(p.id);
     expect(after.content_hash).not.toBe(p.content_hash);
     expect(after.status).toBe("in_review");
-    expect((await run(p.id, approvalId)).code).not.toBe("not_available_yet");
+    expect((await run(p.id, approvalId)).code).not.toBe("ran");
     // The brief moved with it: a new yes makes the two agree again.
     expect((await briefRow(briefId)).status).toBe("proposed");
     await pass(p.id);
     const again = await yes(p.id);
-    expect((await run(p.id, again.approvalId)).code).toBe("not_available_yet");
+    expect((await run(p.id, again.approvalId)).code).toBe("ran");
   });
 
   it("a revision that changes nothing keeps the yes; a refused one changes neither the brief nor the proposal", async () => {
-    const { briefId, p, approvalId } = await approved();
+    const { briefId, p } = await approved();
     await reviseProposal(w.rt(), agent, p.id, { ageMin: 25 });
-    expect((await run(p.id, approvalId)).code).toBe("not_available_yet");
+    expect(await row(p.id)).toMatchObject({ status: "approved", content_hash: p.content_hash });
     const before = await briefRow(briefId);
     for (const bad of [{ accountId: accountB }, { landingUrl: null }, { dailyBudgetMinor: 5 }, { draftAds: [{ ...ads(1)[0], imageHash: "hash-b" }] }, { briefId: "other" }]) await expect(reviseProposal(w.rt(), agent, p.id, bad), JSON.stringify(bad)).rejects.toThrow(AdsError);
     expect(await briefRow(briefId)).toEqual(before);
@@ -360,10 +360,10 @@ describe.skipIf(!available)("a whole campaign in one proposal", () => {
     const after = await row(p.id);
     expect(after).toMatchObject({ account_id: second, status: "in_review" });
     expect(after.payload.accountId).toBe(second);
-    expect((await run(p.id, approvalId)).code).not.toBe("not_available_yet");
+    expect((await run(p.id, approvalId)).code).not.toBe("ran");
     await pass(p.id);
     const again = await yes(p.id);
-    expect((await run(p.id, again.approvalId)).code).toBe("not_available_yet");
+    expect((await run(p.id, again.approvalId)).code).toBe("ran");
     // The name is taken on the new account and free again on the old one.
     expect((await refusal(ask(await brief(A, { accountId: second })))).code).toBe("duplicate");
     expect((await ask(await brief())).status).toBe("in_review");
@@ -450,14 +450,10 @@ describe.skipIf(!available)("a whole campaign in one proposal", () => {
     for (const l of shown) expect(l).not.toContain("\n");
   });
 
-  it("nothing says it will run, and nobody is sent to run it", async () => {
+  it("an approval sends the ads agent to run it, like any other change", async () => {
     const { p } = await approved();
-    const issues = await w.issues();
-    const card = issues.find((i) => i.id === p.approval_issue_id)!.description!;
-    expect(card).toContain("This version cannot run this change yet");
-    expect(card).not.toMatch(/ads agent runs it|makes the change in the ad platform/);
-    expect(issues.filter((i) => i.originId === `ads-run:${p.id}`)).toEqual([]);
-    expect((await proposalDetail(w.rt(), p.id)).next).toContain("cannot run this change yet");
+    expect((await w.issues()).filter((i) => i.originId === `ads-run:${p.id}`)).toHaveLength(1);
+    expect((await proposalDetail(w.rt(), p.id)).next).toContain("execute-ad-change");
   });
 
   it("the brief is a draft again when its proposal is cancelled, refused or expires", async () => {

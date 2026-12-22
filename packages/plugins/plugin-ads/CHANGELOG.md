@@ -1,5 +1,10 @@
 # Ads changelog
 
+## 0.8.0
+
+- (PAR-22253): an approved `create_campaign_set` now runs: the campaign (daily budget on it), its cap row at once, the ad set with dates and no budget, each creative and ad with a `variants` row, all PAUSED, then a read-back from Meta. The step is saved on the proposal before each call and the new id after it. The first problem stops the run; nothing is retried. The read-back compares budgets, pixel, event, end time, status and each ad's copy; every mismatch is named and fails the run.
+- (PAR-22253): `resume_campaign` is refused, when proposed and when run, for a campaign from a set that failed, was cut off, is still running or did not match. The owner or an admin clears it on the Ads page ("I checked it, clear it"), which changes nothing in Meta. Meta runs are tested on mocks only, not yet against live Meta. No migration, no capability change. Rollback: deploy the version before; it does not know this refusal, so first check every failed whole campaign in Meta and leave it paused.
+
 ## 0.7.1
 
 - src-only (PAR-22505): a Meta video creative needs a thumbnail. `create_ad_creative` now requires `imageHash` (the image, or the video's thumbnail sent with `videoId`) and `video_data` carries it as `image_hash`; a video proposal without one is refused at intake. A video creative approved before this release fails with a plain message: propose it again. The approval text no longer shows a video creative as "image null". Not yet proven by a live Meta write. No migration, no capability change. Rollback: deploy 0.7.0.

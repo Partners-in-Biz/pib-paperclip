@@ -74,6 +74,7 @@ import { diagnoseGoogleCampaign } from "./providers/google.js";
 import { runtimeFor, providerEnv, type AdsRuntime } from "./runtime.js";
 import { adsSetupStatus } from "./setup-status.js";
 import { sweepCaps } from "./sweeper.js";
+import { clearCampaignSet } from "./campaign-set-state.js";
 import { campaignCapsRecord, setCampaignCap } from "./campaign-caps.js";
 import { syncCompany } from "./sync.js";
 import { RESEND_DAYS, emitAdSpend } from "./spend-event.js";

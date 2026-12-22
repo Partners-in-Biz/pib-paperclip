@@ -39,7 +39,7 @@ import { describeAccounts } from "./accounts.js";
 import { derive, emptyTotals, sumRows, withDerived, type Totals } from "./metrics.js";
 import { currencyExponent, formatMoney, pct } from "./money.js";
 import { scopePace } from "./pacing.js";
-import { NOT_RUNNABLE_YET, OWN_SCOPE, PROPOSAL_KIND_LABELS, STATUS_LABELS, platformLabel, type ScopeKey } from "./platforms.js";
+import { OWN_SCOPE, PROPOSAL_KIND_LABELS, STATUS_LABELS, platformLabel, type ScopeKey } from "./platforms.js";
 import { impactLines, impactOf, numberLines, clientMessage } from "./proposal-text.js";
 import type { AdsRuntime } from "./runtime.js";
 import { ownerDelegateAgentId } from "./owner-route.js";
@@ -327,13 +327,13 @@ function nextStep(p: ProposalRow, missing: string[]): string {
     case "in_review":
       return p.review_state === "pending" ? "Waiting for the Reviewer, then a person." : `Waiting for a person's yes${missing.length ? ` (still needed: ${missing.join(", ")})` : ""}.`;
     case "approved":
-      if (NOT_RUNNABLE_YET.includes(p.kind)) return "Approved, but this version cannot run this change yet. Do not call execute-ad-change; the approval lapses after 72 hours.";
       return "Approved. execute-ad-change with this proposalId and the approvalId, if changes are switched on for the scope; otherwise a person makes the change and marks it done.";
     case "cleared":
       return "The copy is cleared. Use it in a create_campaign proposal.";
     case "executed":
       return "Done. Check the campaign in the next sync and comment what changed.";
     case "failed":
+      if (p.kind === "create_campaign_set") return "It did not complete, the approval is used up and nothing is retried by itself. Read execution: created has what exists in Meta (all created paused), step is the call that may or may not have happened, mismatches is what differs from the approval. Tell the owner. The campaign cannot be resumed until the owner or an admin clears this change on the Ads page.";
       return "It did not complete and the approval is used up. Read error, tell the owner what happened, and propose again only if it is still wanted.";
     default:
       return "Closed. Nothing more to do on it.";

@@ -8,7 +8,7 @@ import { linkBriefCampaign } from "./briefs-db.js";
 import { writeProposalCap } from "./campaign-caps.js";
 import type { SetAd } from "./campaign-set.js";
 import type { SetExecution } from "./campaign-set-state.js";
-import { getCampaignCap, insertVariant, saveSetExecution, type AccountRow, type ProposalRow } from "./db.js";
+import { getCampaignCap, createVariant, saveSetExecution, type AccountRow, type ProposalRow } from "./db.js";
 import { AdsError, errorMessage } from "./domain.js";
 import { ProviderError } from "./providers/http.js";
 import type { AccountRef, AdsProvider, CampaignSetState, ProviderEnv, TokenBundle } from "./providers/types.js";
@@ -40,9 +40,9 @@ export interface SetTarget {
   token: TokenBundle;
 }
 
-/** The platform said no (or our own check did, before a request): the call certainly made nothing. A timeout, an outage or an unreadable answer is not that. */
+/** The platform said no (or our own check did, before a request): the call certainly made nothing. A timeout, an outage, an unreadable answer or an error Meta calls passing is not that. */
 function surelyNotDone(error: unknown): boolean {
-  if (error instanceof ProviderError) return error.status !== undefined && error.status !== null && error.status >= 400 && error.status < 500 && error.status !== 408;
+  if (error instanceof ProviderError) return error.status !== undefined && error.status !== null && error.status >= 400 && error.status < 500 && error.status !== 408 && !error.retryable;
   return error instanceof AdsError;
 }
 
@@ -125,7 +125,7 @@ export async function runCampaignSet(rt: AdsRuntime, p: ProposalRow, t: SetTarge
   try {
     const { provider, env, token, ref } = t;
     const campaignId = await make(
-      `the campaign "${x.name}" (paused)`,
+      "the campaign (paused)",
       () => provider.createCampaign(env, token, ref, { name: x.name, objective: x.objective, dailyBudgetMinor: x.dailyBudgetMinor, specialAdCategories: x.specialAdCategories, status: "PAUSED" }),
       (id) => { state.created.campaignId = id; },
     );
@@ -164,7 +164,7 @@ export async function runCampaignSet(rt: AdsRuntime, p: ProposalRow, t: SetTarge
       );
       const adId = await make(`ad ${i + 1} (paused)`, () => provider.createAd(env, token, ref, { name: ad.name, adSetExternalId: adSetId, creativeExternalId: creativeId, status: "PAUSED" }), (id) => { slot.adId = id; });
       doing = `Record ad ${i + 1}'s angle`;
-      await insertVariant(rt.ctx, rt.companyId, { accountId: t.account.id, campaignExternalId: campaignId, adExternalId: adId, label: ad.angle, axisValues: { angle: ad.angle }, creativeRef: ad.studioAssetId });
+      await createVariant(rt.ctx, rt.companyId, { accountId: t.account.id, campaignExternalId: campaignId, adExternalId: adId, label: ad.angle, axisValues: { angle: ad.angle }, creativeRef: ad.studioAssetId });
     }
 
     doing = "Read everything back from Meta";

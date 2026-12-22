@@ -2,6 +2,7 @@
  * Turns what an agent or a person asks for into a checked proposal payload: which account, which campaign, the numbers in minor units,
  * what it adds to the month. Reads the registry (accounts, synced campaigns) so a proposal can only name things that exist in its scope.
  */
+import { assertSetsMayResume } from "./campaign-set-state.js";
 import { AdsError, minorField, objectParams, optionalString, requiredString, stringList } from "./domain.js";
 import { addDays, isDay, todayIn } from "./dates.js";
 import { getAccount, getCampaign, type AccountRow, type ScopeRow } from "./db.js";
