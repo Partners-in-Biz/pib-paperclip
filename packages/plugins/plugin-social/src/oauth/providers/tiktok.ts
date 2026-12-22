@@ -1,11 +1,13 @@
 /**
- * TikTok Content Posting API: direct post with FILE_UPLOAD. The video is
- * fetched from its public URL and PUT to TikTok in chunks, so no URL prefix
- * has to be verified in the developer portal (r2.dev hosts cannot be).
+ * TikTok Content Posting API: direct post. When an admin has marked the video's
+ * host as verified with TikTok, TikTok pulls the file itself (PULL_FROM_URL).
+ * Otherwise (the default) the video is fetched from its public URL and PUT to
+ * TikTok in chunks (FILE_UPLOAD), which needs no verified domain (r2.dev hosts
+ * cannot be verified).
  * Unaudited apps can only post SELF_ONLY.
  */
 import { clip } from "../../domain.js";
-import { downloadMedia, expiresAtFrom, fetchPublic, getJson, pollUntil, postForm, postJson, ProviderHttpError, PublishRejected, request, readText, str } from "../http.js";
+import { assertPublicUrl, downloadMedia, expiresAtFrom, fetchPublic, getJson, pollUntil, postForm, postJson, ProviderHttpError, PublishRejected, request, readText, str } from "../http.js";
 import {
   scopesFor,
   type ExchangeResult,
@@ -126,20 +128,41 @@ export async function tiktokCreatorInfo(account: ProviderAccount): Promise<TikTo
   return unwrap(await postJson<TikTokEnvelope<TikTokCreator>>(`${API}/post/publish/creator_info/query/`, {}, auth, "TikTok creator info"), "TikTok creator info");
 }
 
-async function tiktokPublish(env: ProviderEnv, account: ProviderAccount, req: PublishRequest): Promise<PublishOutcome> {
-  const auth = { Authorization: `Bearer ${account.token.accessToken}`, ...TIKTOK_JSON };
-  const vids = videos(req.media);
-  if (vids.length !== 1 || images(req.media).length) throw new PublishRejected("TikTok needs exactly one video");
-  const creator = await tiktokCreatorInfo(account);
-  const video = vids[0]!;
-  if (creator.max_video_post_duration_sec && video.durationS && video.durationS > creator.max_video_post_duration_sec) {
-    throw new PublishRejected(`This TikTok account allows videos up to ${creator.max_video_post_duration_sec}s`);
+interface TikTokInit {
+  publish_id?: string;
+  upload_url?: string;
+}
+
+async function initPublish(auth: Record<string, string>, postInfo: unknown, sourceInfo: Record<string, unknown>): Promise<TikTokInit> {
+  return unwrap(await postJson<TikTokEnvelope<TikTokInit>>(`${API}/post/publish/video/init/`, { post_info: postInfo, source_info: sourceInfo }, auth, "TikTok publish init"), "TikTok publish init");
+}
+
+/**
+ * True when TikTok may pull this video itself: an https URL on a host an admin
+ * marked as verified, that answers without a redirect (TikTok follows none).
+ */
+async function canPullFrom(url: string, verifiedHosts: string[] | undefined): Promise<boolean> {
+  if (!verifiedHosts?.length) return false;
+  let parsed: URL;
+  try {
+    parsed = new URL(url);
+  } catch {
+    return false;
   }
-  // TikTok's guidelines: no default privacy. The person (or agent) must have chosen one.
-  const problems = tiktokRequestProblems(req);
-  if (problems.length) throw new PublishRejected(problems.join(". "));
-  const privacy = chooseTikTokPrivacy(req.privacy, creator.privacy_level_options ?? []);
-  if (req.tiktok?.brandContent && privacy === "SELF_ONLY") throw new PublishRejected("Branded content cannot be private (Only me)");
+  if (parsed.protocol !== "https:" || parsed.port || !verifiedHosts.includes(parsed.hostname)) return false;
+  await assertPublicUrl(url, "Video URL");
+  const res = await request(url, { method: "HEAD", redirect: "manual" });
+  // A redirect or an error: FILE_UPLOAD follows the first and reports the second.
+  return res.ok;
+}
+
+/** With PULL_FROM_URL the init call itself starts the post, so an unclear answer is never retried. */
+function unconfirmedPull(reason: string): PublishOutcome {
+  return { ok: false, retryable: false, error: `TikTok did not confirm the post (not retried, it could post twice; check the TikTok account first): ${reason}` };
+}
+
+/** FILE_UPLOAD: returns the publish id, or the outcome when the upload failed after it existed. */
+async function uploadFile(auth: Record<string, string>, postInfo: unknown, video: PublishRequest["media"][number]): Promise<string | PublishOutcome> {
   const source = await fetchPublic(video.url, { label: "Video URL", timeoutMs: 3_600_000 });
   const mime = (source.headers.get("content-type") ?? video.mime ?? "video/mp4").split(";")[0]!.trim() || "video/mp4";
   let size = Number(source.headers.get("content-length") ?? "0");
@@ -153,15 +176,7 @@ async function tiktokPublish(env: ProviderEnv, account: ProviderAccount, req: Pu
   }
   if (size > MAX_TOTAL) throw new PublishRejected("TikTok video is larger than 4 GB");
   const plan = tiktokChunkPlan(size);
-  const init = unwrap(await postJson<TikTokEnvelope<{ publish_id?: string; upload_url?: string }>>(`${API}/post/publish/video/init/`, {
-    post_info: buildTikTokPostInfo({
-      title: clip(req.title ? `${req.title}\n\n${req.text}` : req.text, 2200),
-      privacy,
-      options: req.tiktok,
-      creator,
-    }),
-    source_info: { source: "FILE_UPLOAD", video_size: size, chunk_size: plan.chunkSize, total_chunk_count: plan.totalChunks },
-  }, auth, "TikTok publish init"), "TikTok publish init");
+  const init = await initPublish(auth, postInfo, { source: "FILE_UPLOAD", video_size: size, chunk_size: plan.chunkSize, total_chunk_count: plan.totalChunks });
   const publishId = init.publish_id;
   if (!publishId) throw new Error("TikTok did not return a publish id");
   if (!init.upload_url || !stream) throw new Error("TikTok did not return an upload URL");
@@ -185,6 +200,46 @@ async function tiktokPublish(env: ProviderEnv, account: ProviderAccount, req: Pu
     }
   } catch (err) {
     return { ok: false, retryable: false, error: `TikTok upload failed after init (not retried, it could post twice): ${err instanceof Error ? err.message : String(err)}` };
+  }
+  return publishId;
+}
+
+async function tiktokPublish(env: ProviderEnv, account: ProviderAccount, req: PublishRequest): Promise<PublishOutcome> {
+  const auth = { Authorization: `Bearer ${account.token.accessToken}`, ...TIKTOK_JSON };
+  const vids = videos(req.media);
+  if (vids.length !== 1 || images(req.media).length) throw new PublishRejected("TikTok needs exactly one video");
+  const creator = await tiktokCreatorInfo(account);
+  const video = vids[0]!;
+  if (creator.max_video_post_duration_sec && video.durationS && video.durationS > creator.max_video_post_duration_sec) {
+    throw new PublishRejected(`This TikTok account allows videos up to ${creator.max_video_post_duration_sec}s`);
+  }
+  // TikTok's guidelines: no default privacy. The person (or agent) must have chosen one.
+  const problems = tiktokRequestProblems(req);
+  if (problems.length) throw new PublishRejected(problems.join(". "));
+  const privacy = chooseTikTokPrivacy(req.privacy, creator.privacy_level_options ?? []);
+  if (req.tiktok?.brandContent && privacy === "SELF_ONLY") throw new PublishRejected("Branded content cannot be private (Only me)");
+  const postInfo = buildTikTokPostInfo({
+    title: clip(req.title ? `${req.title}\n\n${req.text}` : req.text, 2200),
+    privacy,
+    options: req.tiktok,
+    creator,
+  });
+  let publishId: string;
+  if (await canPullFrom(video.url, env.app.verifiedMediaHosts)) {
+    let init: TikTokInit;
+    try {
+      init = await initPublish(auth, postInfo, { source: "PULL_FROM_URL", video_url: video.url });
+    } catch (err) {
+      // A clear refusal (4xx) created nothing and is handled as usual. Anything else may have reached TikTok.
+      if (err instanceof ProviderHttpError && err.status >= 400 && err.status < 500 && err.status !== 408) throw err;
+      return unconfirmedPull(err instanceof Error ? err.message : String(err));
+    }
+    if (!init.publish_id) return unconfirmedPull("TikTok did not return a publish id");
+    publishId = init.publish_id;
+  } else {
+    const uploaded = await uploadFile(auth, postInfo, video);
+    if (typeof uploaded !== "string") return uploaded;
+    publishId = uploaded;
   }
   let status: PublishStatus = {};
   try {

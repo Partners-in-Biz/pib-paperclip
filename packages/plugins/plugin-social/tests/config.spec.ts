@@ -114,3 +114,19 @@ describe("loadSocialConfig", () => {
     expect(config.r2Configured).toBe(false);
   });
 });
+
+describe("TikTok verified media domains", () => {
+  const app = async (tiktok: Record<string, unknown>) => {
+    const { ctx } = ctxWith({ ...FULL, platforms: { tiktok: { clientId: "tt-id", clientSecret: REF("fb"), ...tiktok } } });
+    return (await loadSocialConfig(ctx, "co-1")).app("tiktok");
+  };
+
+  it("reads hosts, taking the host of a pasted URL and dropping junk", async () => {
+    const hosts = [" Media.Example.com ", "https://cdn.example.com/social/", "", "not a host", 5];
+    expect((await app({ verifiedMediaHosts: hosts })).verifiedMediaHosts).toEqual(["media.example.com", "cdn.example.com"]);
+  });
+
+  it("is empty by default", async () => {
+    expect((await app({})).verifiedMediaHosts).toEqual([]);
+  });
+});

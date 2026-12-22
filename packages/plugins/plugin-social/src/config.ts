@@ -57,7 +57,7 @@ const PLATFORM_HINT: Partial<Record<SocialPlatform, string>> = {
   threads: "Threads API app (use case: Access the Threads API).",
   linkedin: "Products: Sign In with LinkedIn (OpenID Connect) and Share on LinkedIn. Company pages also need the Community Management API.",
   x: "User authentication settings: OAuth 2.0, type Web App (confidential client).",
-  tiktok: "Products: Login Kit and Content Posting API. Verify the R2 media domain for PULL_FROM_URL.",
+  tiktok: "Products: Login Kit and Content Posting API. To let TikTok pull videos (PULL_FROM_URL), give the R2 bucket a custom domain, verify it under URL properties in the TikTok app, then add it to Verified media domains.",
   youtube: "Google Cloud OAuth client (Web application) with the YouTube Data API v3 enabled.",
   pinterest: "Pinterest developer app with pins:write and boards:read.",
   reddit: "Create a 'web app' at reddit.com/prefs/apps.",
@@ -119,6 +119,13 @@ function platformSchema(platform: SocialPlatform): JsonSchema {
     },
   };
   if (platform === "tiktok") {
+    properties.verifiedMediaHosts = {
+      type: "array",
+      title: "Verified media domains",
+      description: "Domains verified under URL properties in the TikTok app (the sandbox app has its own list), one per line, e.g. media.partnersinbiz.online. TikTok pulls videos on these itself; all others are uploaded. Exact host match. Empty: always upload.",
+      items: { type: "string" },
+      default: [],
+    };
     properties.useSandbox = {
       type: "boolean",
       title: "Use the TikTok sandbox app",
@@ -279,6 +286,8 @@ export interface ProviderApp {
   clientSecret?: string;
   apiVersion?: string;
   scopes?: string[];
+  /** TikTok only: media hosts an admin marked as verified with TikTok (PULL_FROM_URL). */
+  verifiedMediaHosts?: string[];
 }
 
 export interface SocialConfig {
@@ -359,6 +368,20 @@ export function splitScopes(value: string | null): string[] | null {
   if (!value) return null;
   const scopes = value.split(/[\s,]+/).map((s) => s.trim()).filter(Boolean);
   return scopes.length ? scopes : null;
+}
+
+/** Host names from a settings list; a pasted URL counts as its host. Unreadable entries are dropped. */
+function mediaHosts(value: unknown): string[] {
+  if (!Array.isArray(value)) return [];
+  return value.flatMap((entry) => {
+    const text = typeof entry === "string" ? entry.trim() : "";
+    if (!text) return [];
+    try {
+      return [new URL(text.includes("://") ? text : `https://${text}`).hostname];
+    } catch {
+      return [];
+    }
+  });
 }
 
 /**
@@ -479,6 +502,7 @@ export function socialConfigFrom(ctx: PluginContext, companyId: string, raw: Rec
         clientSecret,
         apiVersion: status.apiVersion ?? undefined,
         scopes: status.scopes ?? undefined,
+        ...(platform === "tiktok" ? { verifiedMediaHosts: mediaHosts(obj(platforms.tiktok).verifiedMediaHosts) } : {}),
       };
     },
     keyring() {

@@ -24,7 +24,7 @@ describe("TikTok publish errors", () => {
   });
 
   it("keeps the code but adds no hint for unknown TikTok codes, and leaves Meta text alone", () => {
-    expect(new ProviderHttpError(400, body("url_ownership_unverified")).message).not.toContain("Hint:");
+    expect(new ProviderHttpError(400, body("some_new_code")).message).not.toContain("Hint:");
     const meta = JSON.stringify({ error: { message: "Invalid parameter", code: 100 } });
     expect(new ProviderHttpError(400, meta, "Meta").message).toBe("Meta: Invalid parameter (HTTP 400)");
   });
