@@ -150,6 +150,6 @@ function getPersonalDraftOut(post: PostRow, companyId: string) {
     id: post.id,
     status: post.status,
     owner: post.owner_user_id,
-    link: `/PAR/social/me?post=${post.id}`,
+    link: `/PAR/mysocial?post=${post.id}`,
   };
 }

@@ -122,7 +122,9 @@ describe("cockpit snapshot (configured)", () => {
       ["social:experiment:e1", "judgement", "iss-g1"],
     ]);
     expect(snap.waiting[0]!.why).toContain("Reviewer");
-    expect(snap.waiting[1]).toMatchObject({ title: "[Acme] Approve post: Acme spring sale", href: "/social?tab=posts&client=company%3Ac1" });
+    expect(snap.waiting[1]).toMatchObject({ title: "[Acme] Approve post: Acme spring sale", href: "/social?tab=posts&post=p2&client=company%3Ac1" });
+    expect(snap.waiting[0]!.href).toBe("/social?tab=posts&post=p1");
+    expect(snap.waiting[2]!.href).toBe("/social?tab=posts&post=p3");
     // Approved but not scheduled: visible, with the Social agent's task.
     expect(snap.waiting[2]).toMatchObject({ title: "Schedule approved post: Approved without a time", why: expect.stringContaining("The Social agent has a task") });
     expect(snap.waiting[3]).toMatchObject({ title: "Reconnect LinkedIn · PiB", href: "/social?tab=accounts" });
@@ -289,7 +291,7 @@ describe("waitsOn only where the delegate's own gate says yes (PAR-10701)", () =
     const db = w.ctx.db as unknown as { query: (sql: string, params: unknown[]) => Promise<unknown[]> };
     const base = db.query;
     db.query = async (sql, params) => {
-      if (sql.includes(`FROM ${T("posts")} WHERE company_id = $1 AND status = 'review' AND archived_at IS NULL ORDER BY updated_at`)) {
+      if (sql.includes(`FROM ${T("posts")} WHERE company_id = $1 AND status = 'review' AND scope = 'org' AND archived_at IS NULL ORDER BY updated_at`)) {
         return w.post.status === "review" ? [{ ...postRow(w), review_issue_id: "iss-9", review_since: SINCE }] : [];
       }
       if (sql.includes(`FROM ${T("posts")} WHERE company_id = $1 AND status = 'approved'`)) return approved;
@@ -414,5 +416,15 @@ describe("waitsOn only where the delegate's own gate says yes (PAR-10701)", () =
     expect(await delegateApprovalRefusal(ok.ctx, RHEA, postRow(ok))).toBeNull();
     expect(ok.post.status).toBe("review");
     expect(ok.ownerRows()).toEqual([]);
+  });
+});
+
+describe("waiting rows and personal posts (PAR-9994)", () => {
+  it("both post queries select only company posts, so a My Social post never gets a row", async () => {
+    const seen: string[] = [];
+    await cockpitSnapshot(ctxWith((sql) => (seen.push(sql), []), {}), "co");
+    const queries = seen.filter((sql) => /review_since|schedule_issue_id, updated_at/.test(sql));
+    expect(queries).toHaveLength(2);
+    for (const sql of queries) expect(sql).toContain("scope = 'org'");
   });
 });

@@ -113,6 +113,24 @@ describe("the waiting-on-owner tool", () => {
   });
 });
 
+describe("Social rows carry their post (PAR-9994)", () => {
+  it("returns postId for review and schedule rows, on the owner list and the others list", async () => {
+    const A = "company-a";
+    const fake = fakeCtx({ savedConfigs: { [A]: { healthIssue: true } }, prefixes: { [A]: "PIB" }, agents: [{ id: "a1", companyId: A, name: "Ann", status: "active" }] });
+    const env = createEnv(fake.ctx, fixedClock(NOW.toISOString()).now);
+    registerCockpit(fake.ctx, env);
+    const row = (key: string, extra = {}) => ({ key, title: key, why: "w", kind: "review", href: "/social?tab=posts&post=p1", since: NOW.toISOString(), ...extra });
+    const waiting = [row("social:review:p1"), row("social:schedule:p2", { waitsOn: { kind: "agent", agentId: "a1" } }), row("social:reconnect:acc")];
+    const toolSnap = { ...snapshot, plugin: "partnersinbiz.social", title: "Social", waiting };
+    fake.store.snapshots = [{ company_id: A, plugin_key: toolSnap.plugin, kind: "cockpit", payload: toolSnap, checked_at: NOW.toISOString(), received_at: NOW.toISOString() }] as never;
+    const result = await runTool(env, TOOL_NAMES.waiting, {}, { agentId: "t", runId: "r", companyId: A, projectId: "p" });
+    const data = result.data as { items: Array<{ title: string; postId?: string }>; others: { items: Array<{ title: string; postId?: string }> } };
+    expect(data.items.find((i) => i.title === "social:review:p1")?.postId).toBe("p1");
+    expect(data.others.items.find((i) => i.title === "social:schedule:p2")?.postId).toBe("p2");
+    expect(data.items.find((i) => i.title === "social:reconnect:acc")).not.toHaveProperty("postId");
+  });
+});
+
 describe("splitOwnerWaiting: standing rows that are not decisions (PAR-13579)", () => {
   const unassigned = entry("unassigned-issues", { kind: "other", source: "unassigned", since: ago(30) });
   const setup = entry("setup:missing", { kind: "grant", source: "host", since: null });

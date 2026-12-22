@@ -296,6 +296,15 @@ function SocialWorkspace({ context, space }: PluginPageProps & { space: "company
 
   const posts = snapshot?.posts ?? [];
   const detail = detailId ? posts.find((p) => p.id === detailId) ?? null : null;
+  // A link to one post (?tab=posts&post=<id>, from Waiting on you): open it once the posts are in, then drop the param.
+  useEffect(() => {
+    const id = new URLSearchParams(location.search).get("post");
+    // The posts must be this scope's: right after a client switch the last scope's are still here.
+    if (!id || !snapshot || snapshot.scope !== scopeKey) return;
+    if (snapshot.posts.some((p) => p.id === id)) setDetailId(id);
+    else notify("Post not found", "info", "It may have been deleted or archived.");
+    navigation.navigate(pagePath("tab=posts"), { replace: true });
+  }, [location.search, snapshot]);
   const newItems = snapshot?.inbox.filter((i) => i.status === "new").length ?? 0;
   const problems = (snapshot?.accounts ?? []).filter((a) => a.status === "needs_reconnect").length;
   const failedPosts = posts.filter(hasProblem).length;
