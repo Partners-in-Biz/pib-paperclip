@@ -74,8 +74,9 @@ async function kpis(rt: AdsRuntime): Promise<CockpitKpi[]> {
   const spendText = [...byCurrency.entries()].map(([c, v]) => formatMoney(v, c)).join(" + ") || "0";
   let worst: { label: string; pct: number; state: string } | null = null;
   const names = await clientNames(ctx, companyId);
-  for (const scope of scopes) {
-    const sp = await scopePace(rt, scope);
+  const paces = await Promise.all(scopes.map((scope) => scopePace(rt, scope)));
+  for (const [index, scope] of scopes.entries()) {
+    const sp = paces[index]!;
     if (sp.pace.pctUsed !== null && (!worst || sp.pace.pctUsed > worst.pct)) worst = { label: scopeLabelOf(scope.scope_key, names[scope.scope_key]), pct: sp.pace.pctUsed, state: sp.pace.state };
   }
   out.push({ key: "ads_spend", label: "Ad spend this month", value: spendText, hint: worst ? `${Math.round(worst.pct * 100)}% of the budget used (${worst.label})` : "No budget cap set yet", raw: [...byCurrency.values()].reduce((a, b) => a + b, 0), tone: worst?.state === "over" ? "bad" : worst?.state === "alert" || worst?.state === "watch" ? "warn" : "neutral", href: BUDGETS, group: "marketing" });
@@ -109,11 +110,14 @@ async function kpis(rt: AdsRuntime): Promise<CockpitKpi[]> {
       }
 
       let winners = 0, fatigued = 0;
-      for (const [campaignKey, campaignVariants] of campaignMap) {
+      const { listAdDailyForCampaign } = await import("./db.js");
+      const { evaluateVariants } = await import("./variants.js");
+      const campaigns = await Promise.all([...campaignMap].map(async ([campaignKey, campaignVariants]) => {
         const [accId, campaignId] = campaignKey.split(":") as [string, string];
-        const { listAdDailyForCampaign } = await import("./db.js");
-        const adDaily = await listAdDailyForCampaign(ctx, companyId, accId, campaignId, windowStart);
-        const evaluated = (await import("./variants.js")).evaluateVariants(campaignVariants, adDaily, rt.config.variants, today);
+        return { campaignVariants, adDaily: await listAdDailyForCampaign(ctx, companyId, accId, campaignId, windowStart) };
+      }));
+      for (const { campaignVariants, adDaily } of campaigns) {
+        const evaluated = evaluateVariants(campaignVariants, adDaily, rt.config.variants, today);
         winners += evaluated.filter((v) => v.winner).length;
         fatigued += evaluated.filter((v) => v.fatigue).length;
       }
@@ -131,7 +135,7 @@ async function healthChecks(rt: AdsRuntime, agentId: string | null): Promise<Hea
   const ctx = rt.ctx;
   const companyId = rt.companyId;
   const checks: HealthCheck[] = [];
-  for (const job of ADS_JOBS) checks.push(await jobHealth(ctx, job.key, job.title, job.everyMinutes));
+  checks.push(...(await Promise.all(ADS_JOBS.map((job) => jobHealth(ctx, job.key, job.title, job.everyMinutes)))));
   const connections = await listConnections(ctx, companyId);
   for (const c of connections) {
     if (c.status === "needs_reconnect") checks.push({ key: `connection:${c.id}`, title: `${platformLabel(c.platform)} sign-in`, status: "bad", detail: c.status_detail ?? "The platform stopped accepting the sign-in, so numbers stop updating.", fix: "A person signs in again on the Ads page (Accounts).", href: ACCOUNTS, since: c.last_ok_at });
@@ -142,11 +146,11 @@ async function healthChecks(rt: AdsRuntime, agentId: string | null): Promise<Hea
   if (failing.length) checks.push({ key: "ads:sync", title: "Ad numbers updating", status: "warn", detail: `${plural(failing.length, "ad account")} could not be read for 3 runs or more: ${failing.slice(0, 3).map((a) => `${a.name} (${(a.last_sync_error ?? "no detail").slice(0, 80)})`).join("; ")}.`, fix: "Open the Ads page (Accounts); the plugin opens an issue when a sign-in is the cause.", href: ACCOUNTS });
   const scopes = await listScopes(ctx, companyId);
   const names = await clientNames(ctx, companyId);
-  for (const scope of scopes) {
-    const live = accounts.filter((a) => a.scope_key === scope.scope_key && a.status === "active");
-    if (live.length === 0) continue;
+  const running = scopes.filter((scope) => accounts.some((a) => a.scope_key === scope.scope_key && a.status === "active"));
+  const paces = await Promise.all(running.map((scope) => scopePace(rt, scope)));
+  for (const [index, scope] of running.entries()) {
     const label = scopeLabelOf(scope.scope_key, names[scope.scope_key]);
-    const sp = await scopePace(rt, scope);
+    const sp = paces[index]!;
     if (sp.pace.capMinor === null) checks.push({ key: `cap:${scope.scope_key}`, title: `Budget cap: ${label}`, status: "warn", detail: "No monthly budget cap is set, so no change that adds spend can run and the budget alerts cannot fire.", fix: "A person sets the cap on the Ads page (Budgets).", href: BUDGETS });
     else if (sp.pace.state === "over") checks.push({ key: `cap:${scope.scope_key}`, title: `Budget cap: ${label}`, status: "bad", detail: `${Math.round((sp.pace.pctUsed ?? 0) * 100)}% of ${formatMoney(sp.pace.capMinor, scope.currency)} is spent.`, fix: "Decide the pause request or raise the cap.", href: PROPOSALS });
     else if (sp.pace.state === "alert") checks.push({ key: `cap:${scope.scope_key}`, title: `Budget cap: ${label}`, status: "warn", detail: `${Math.round((sp.pace.pctUsed ?? 0) * 100)}% of ${formatMoney(sp.pace.capMinor, scope.currency)} is spent, ${sp.pace.daysLeft} days left.`, fix: "Decide the pause request or raise the cap.", href: PROPOSALS });
@@ -254,13 +258,21 @@ async function teamReport(ctx: PluginContext, companyId: string): Promise<TeamMe
 export async function cockpitSnapshot(ctx: PluginContext, companyId: string, rtOverride?: AdsRuntime): Promise<CockpitSnapshot> {
   const rt = rtOverride ?? (await runtimeFor(ctx, companyId));
   const snap = emptySnapshot(PLUGIN_ID, "Paid ads");
-  const agent = await part(ctx, "agent", () => agentSummary(ctx, companyId), null);
-  snap.kpis = await part(ctx, "kpis", () => kpis(rt), [] as CockpitKpi[]);
-  snap.health = await part(ctx, "health", () => healthChecks(rt, agent?.agentId ?? null), [] as HealthCheck[]);
-  snap.waiting = await part(ctx, "waiting", () => waitingItems(ctx, companyId), [] as WaitingItem[]);
-  snap.activity = await part(ctx, "activity", () => activityItems(ctx, companyId), [] as ActivityItem[]);
-  snap.quality = await part(ctx, "quality", () => qualityMetrics(ctx, companyId), [] as QualityMetric[]);
-  const team = await part(ctx, "team", () => teamReport(ctx, companyId), undefined);
+  // Independent sections run together: one after another, every read waited its turn at a busy host.
+  const [kpiList, health, waiting, activity, quality, team] = await Promise.all([
+    part(ctx, "kpis", () => kpis(rt), [] as CockpitKpi[]),
+    part(ctx, "agent", () => agentSummary(ctx, companyId), null)
+      .then((agent) => part(ctx, "health", () => healthChecks(rt, agent?.agentId ?? null), [] as HealthCheck[])),
+    part(ctx, "waiting", () => waitingItems(ctx, companyId), [] as WaitingItem[]),
+    part(ctx, "activity", () => activityItems(ctx, companyId), [] as ActivityItem[]),
+    part(ctx, "quality", () => qualityMetrics(ctx, companyId), [] as QualityMetric[]),
+    part(ctx, "team", () => teamReport(ctx, companyId), undefined),
+  ]);
+  snap.kpis = kpiList;
+  snap.health = health;
+  snap.waiting = waiting;
+  snap.activity = activity;
+  snap.quality = quality;
   if (team) snap.team = team;
   return snap;
 }

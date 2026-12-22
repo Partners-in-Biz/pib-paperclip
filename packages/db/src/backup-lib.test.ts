@@ -4,7 +4,7 @@ import path from "node:path";
 import { gunzipSync, gzipSync } from "node:zlib";
 import { afterEach, describe, expect, it } from "vitest";
 import postgres from "postgres";
-import { createBufferedTextFileWriter, runDatabaseBackup, runDatabaseRestore } from "./backup-lib.js";
+import { createBufferedTextFileWriter, postgresCliConnection, runDatabaseBackup, runDatabaseRestore } from "./backup-lib.js";
 import { ensurePostgresDatabase } from "./client.js";
 import {
   EMBEDDED_POSTGRES_TEST_TIMEOUT_MS,
@@ -75,12 +75,30 @@ describe("createBufferedTextFileWriter", () => {
   });
 });
 
+describe("postgresCliConnection", () => {
+  it("moves the password from the argument to the environment", () => {
+    expect(postgresCliConnection("postgres://app:p%40ss%2Fword@db.test:5433/main?sslmode=require")).toEqual({
+      dbname: "postgres://app@db.test:5433/main?sslmode=require", env: { PGPASSWORD: "p@ss/word" },
+    });
+    expect(postgresCliConnection("postgresql://app:first@db.test/main?password=second&sslmode=require")).toEqual({
+      dbname: "postgresql://app@db.test/main?sslmode=require", env: { PGPASSWORD: "second" },
+    });
+  });
+
+  it("leaves a connection without a password, or not written as a URL, unchanged", () => {
+    for (const value of ["postgres://app@db.test/main", "host=/run/postgresql dbname=main"]) {
+      expect(postgresCliConnection(value)).toEqual({ dbname: value, env: {} });
+    }
+  });
+});
+
 describeEmbeddedPostgres("runDatabaseBackup", () => {
   it("preserves a post-pg_dump verification error without falling back or pruning", async () => {
     const connectionString = await createTempDatabase();
     const backupDir = createTempDir("checkpoint-pg-dump-");
     const executable = path.join(backupDir, "pg-dump-fixture");
-    fs.writeFileSync(executable, "#!/bin/sh\nprintf 'SELECT 1;\\n'\n", { mode: 0o700 });
+    // The fixture fails when the arguments still carry the password.
+    fs.writeFileSync(executable, `#!/bin/sh\ncase "$*" in *":${new URL(connectionString).password}@"*) exit 9;; esac\n[ -n "$PGPASSWORD" ] || exit 8\nprintf 'SELECT 1;\\n'\n`, { mode: 0o700 });
     const history = path.join(backupDir, "paperclip-history.sql.gz");
     const historyBytes = gzipSync("SELECT 'history';");
     fs.writeFileSync(history, historyBytes);

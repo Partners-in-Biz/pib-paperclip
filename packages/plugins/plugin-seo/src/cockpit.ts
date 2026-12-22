@@ -337,10 +337,10 @@ export function staleNeedsYou(digests: Array<Scoped & { items: unknown }>, now: 
 }
 
 async function healthChecks(ctx: PluginContext, companyId: string, sprints: db.Sprint[], overviews: Map<string, SprintOverview>): Promise<HealthCheck[]> {
-  const checks: HealthCheck[] = [
-    await part(ctx, "job:daily", () => jobHealth(ctx, DAILY_JOB_KEY, "Daily SEO run", 60), { key: `job:${DAILY_JOB_KEY}`, title: "Daily SEO run", status: "ok" as const }),
-    await part(ctx, "job:weekly", () => jobHealth(ctx, WEEKLY_JOB_KEY, "Weekly SEO review", 7 * 24 * 60), { key: `job:${WEEKLY_JOB_KEY}`, title: "Weekly SEO review", status: "ok" as const }),
-  ];
+  const checks: HealthCheck[] = await Promise.all([
+    part(ctx, "job:daily", () => jobHealth(ctx, DAILY_JOB_KEY, "Daily SEO run", 60), { key: `job:${DAILY_JOB_KEY}`, title: "Daily SEO run", status: "ok" as const }),
+    part(ctx, "job:weekly", () => jobHealth(ctx, WEEKLY_JOB_KEY, "Weekly SEO review", 7 * 24 * 60), { key: `job:${WEEKLY_JOB_KEY}`, title: "Weekly SEO review", status: "ok" as const }),
+  ]);
   if (sprints.length === 0) return checks;
   checks.push(...runsChecks(sprints, overviews));
   const integrations = await part(
@@ -601,11 +601,12 @@ async function waitingItems(ctx: PluginContext, companyId: string, data: Waiting
   // PAR-13992: the playbook batch and the safe-autopilot optimization proposals also wait on the delegate (it may decide them).
   const playbookItem = (item: NeedsYouItem) => item.key === PLAYBOOK_ITEM_KEY;
   const delegate = pending.some((p) => oneTaskSignoff(p.item) || playbookItem(p.item)) || proposals.length > 0 ? (await delegateAgentIds(env, companyId))[0] ?? null : null;
-  for (const { item, digest } of pending) {
+  const waits = await Promise.all(pending.map(async ({ item, digest }): Promise<WaitsOn | null> => (oneTaskSignoff(item)
+    ? delegateWaitsOn(env, companyId, digest.sprint_id, item.taskIds![0]!, delegate, item.kind)
+    : playbookItem(item) && delegate ? { kind: "agent", agentId: delegate } : null)));
+  for (const [index, { item, digest }] of pending.entries()) {
     const taskIssue = item.kind === "review" && item.taskIds?.length === 1 ? taskIssues.get(item.taskIds[0]!) ?? null : null;
-    const waitsOn: WaitsOn | null = oneTaskSignoff(item)
-      ? await delegateWaitsOn(env, companyId, digest.sprint_id, item.taskIds![0]!, delegate, item.kind)
-      : playbookItem(item) && delegate ? { kind: "agent", agentId: delegate } : null;
+    const waitsOn = waits[index] ?? null;
     items.push({
       key: `seo:needs-you:${digest.sprint_id}:${item.key}`,
       title: `${prefix(digest)}${item.title}`,
@@ -798,12 +799,21 @@ export async function cockpitSnapshot(ctx: PluginContext, companyId: string): Pr
   );
   const loaded = await part(ctx, "overviews", () => sprintOverviews(ctx.db, companyId, sprints, today, agent), null as Map<string, SprintOverview> | null);
   const overviews = loaded ?? new Map<string, SprintOverview>();
-  snap.kpis = await part(ctx, "kpis", () => kpis(ctx, companyId, sprints, { today, overviews, agent }), [] as CockpitKpi[]);
-  snap.health = await part(ctx, "health", () => healthChecks(ctx, companyId, sprints, overviews), [] as HealthCheck[]);
-  const waiting = await part(ctx, "waiting-data", () => loadWaiting(ctx, companyId), null as WaitingData | null);
-  snap.waiting = waiting ? await part(ctx, "waiting", () => waitingItems(ctx, companyId, waiting), [] as WaitingItem[]) : [];
-  snap.activity = await part(ctx, "activity", () => activityItems(ctx, companyId), [] as ActivityItem[]);
-  snap.quality = await part(ctx, "quality", () => qualityMetrics(ctx, companyId, agentId), [] as QualityMetric[]);
+  // Independent sections run together: one after another, every read waited its turn at a busy host.
+  const waitingRead = part(ctx, "waiting-data", () => loadWaiting(ctx, companyId), null as WaitingData | null);
+  const [kpiList, health, waiting, waitingList, activity, quality] = await Promise.all([
+    part(ctx, "kpis", () => kpis(ctx, companyId, sprints, { today, overviews, agent }), [] as CockpitKpi[]),
+    part(ctx, "health", () => healthChecks(ctx, companyId, sprints, overviews), [] as HealthCheck[]),
+    waitingRead,
+    waitingRead.then((data) => (data ? part(ctx, "waiting", () => waitingItems(ctx, companyId, data), [] as WaitingItem[]) : [])),
+    part(ctx, "activity", () => activityItems(ctx, companyId), [] as ActivityItem[]),
+    part(ctx, "quality", () => qualityMetrics(ctx, companyId, agentId), [] as QualityMetric[]),
+  ]);
+  snap.kpis = kpiList;
+  snap.health = health;
+  snap.waiting = waitingList;
+  snap.activity = activity;
+  snap.quality = quality;
   snap.team = [{ role: "seo-specialist", agentId, status: agent?.status ?? null }];
   // The company graph (kit FLOWS): a stage whose numbers failed to load reports nothing rather than a false zero.
   snap.flows = cleanFlowReports(PLUGIN_ID, [

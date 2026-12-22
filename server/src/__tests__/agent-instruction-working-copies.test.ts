@@ -856,6 +856,30 @@ describe("registered run instruction copies", () => {
     expect((await revisions.readCurrent(target(), board()))?.content).toBe("edit before controller restart");
   });
 
+  it("checks a long-finished run without stop proof less and less often, and still collects it once proof arrives", async () => {
+    const waitAfter = async (finishedAgoMs: number) => {
+      const copy = await run();
+      await fs.writeFile(path.join(copy.localRoot, entryFile), "edit waiting for proof");
+      await db.update(heartbeatRuns).set({ runtimeMode: "native", status: "succeeded", finishedAt: new Date(Date.now() - finishedAgoMs) })
+        .where(eq(heartbeatRuns.id, copy.runId));
+      // The first check moves the copy to pending; the second is the repeated one.
+      for (let check = 0; check < 2; check++) {
+        await db.update(agentInstructionWorkingCopies).set({ nextAttemptAt: new Date(0) }).where(eq(agentInstructionWorkingCopies.runId, copy.runId));
+        await copies.recoverStopped();
+      }
+      const pending = (await copies.get(companyId, copy.runId))!;
+      expect(pending).toMatchObject({ state: "pending_collection", attempts: 0, processStoppedAt: null });
+      return { runId: copy.runId, wait: pending.nextAttemptAt!.getTime() - Date.now() };
+    };
+    expect((await waitAfter(1000)).wait).toBeLessThanOrEqual(30_000);
+    const old = await waitAfter(30 * 24 * 60 * 60_000);
+    expect(old.wait).toBeGreaterThan(23 * 60 * 60_000);
+    await appendHeartbeatRunEvent(db, { ...target(), runId: old.runId, eventType: "native.local_process_stopped", stream: "system" });
+    await db.update(agentInstructionWorkingCopies).set({ nextAttemptAt: new Date(0) }).where(eq(agentInstructionWorkingCopies.runId, old.runId));
+    await copies.recoverStopped();
+    expect((await copies.get(companyId, old.runId))?.state).toBe("saved");
+  });
+
   it("never treats a superseded stop receipt or unavailable environment as a save", async () => {
     const copy = await run();
     await fs.writeFile(path.join(copy.localRoot, entryFile), "unverified live edit");

@@ -1,5 +1,9 @@
 # SEO changelog
 
+## 0.65.1
+
+- The Cockpit summary (`GET /cockpit`) reads its independent sections, job checks and sign-off checks side by side instead of one after another, so it answers faster when the host is busy. Same numbers.
+
 ## 0.65.0
 
 - Gemini Decisions spend rollup (PAR-21483 T3b, PAR-21597), kit 0.53.0: new nightly job `decisions-spend-rollup` (`15 1 * * *`) writes this plugin's Decisions spend per company and UTC day to the finance ledger as one `inference_charge` (key `decisions:<plugin>:<company>:<day>:<seq>`, `estimated`, an upper bound). Capability `finance.events.create` was already declared here: no new capability. New company setting `decisionsRollupEnabled` (default on) stops it at once. The first run per company backfills from the 1st of the previous month. No migration. Rollback: deploy 0.64.1.
