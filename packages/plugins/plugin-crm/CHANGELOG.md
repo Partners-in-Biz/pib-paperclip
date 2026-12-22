@@ -1,5 +1,9 @@
 # Crm changelog
 
+## 0.69.6
+
+- Speed-to-lead drafts no longer put the writing rule "No prices here." / "Geen pryse hier." in the email body; a draft whose body carries rule text is rejected (PAR-11172). No migration, no new capability. Rollback: deploy 0.69.5.
+
 ## 0.69.5
 
 - Src-only, skill text only (PAR-22281): `pib-crm-records` has lead signal tags (`references/lead-signals.md`), `pib-crm-outbound` a deliverability checklist, `pib-sales-lead` cadence math and stop rules.
