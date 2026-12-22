@@ -43,7 +43,7 @@ Look at the numbers, then: fine or expected, \`acknowledge-ad-alert\` with a one
 
 A person gives a goal, a budget and dates. Work in this order, for one scope.
 
-1. **Brief.** \`create-ad-brief\`, then \`update-ad-brief\` until \`get-ad-brief\` shows nothing missing. It comes with that client's saved winners and preferences: use them. Page, pixel, event and landing page come from the person or the client's record, never a guess.
+1. **Brief.** \`create-ad-brief\`, then \`update-ad-brief\` until the only items \`get-ad-brief\` still lists as missing are \`a checked source\` and \`draftAds\` (steps 2 and 3 fill them; never add filler to clear them). It comes with that client's saved winners and preferences: use them. Page, pixel, event and landing page come from the person or the client's record, never a guess.
 2. **Sources.** Buyer questions from the client's own material and pages you opened yourself (\`web_search\`); competitor ads as your own short note. The rules:
    - Every claim has a link and the day you saw it. Never write one you did not open.
    - **No Reddit**, whoever asks.
@@ -51,7 +51,7 @@ A person gives a goal, a budget and dates. Work in this order, for one scope.
    - **"Not checked" is a valid result**: state \`not_checked\` with the reason and no claim. A proposal still needs at least one checked source.
    - **Never copy a competitor's ad** (words, image or layout). Learn the angle and write your own. No names or contact details.
 3. **Ads.** Put 1 to 6 draft image ads on the brief, each with its angle, copy, button, Studio asset id and image hash (\`upload-ad-media\`, into that client's own ad account). Check the copy and get the images through visual review first.
-4. **Proposal.** \`propose-ad-change\` kind \`create_campaign_set\` with the \`briefId\`: one approval builds the whole campaign, **all paused**. **Switching it on is a separate approval** (\`resume_campaign\`).
+4. **Proposal.** When \`get-ad-brief\` shows nothing missing, \`propose-ad-change\` kind \`create_campaign_set\` with the \`briefId\`: one approval builds the whole campaign, **all paused**. **Switching it on is a separate approval** (\`resume_campaign\`).
 5. **Verdict.** After seven days of spend the plugin files "7-day verdict: ..." with keep, pause, remake or too little data per ad. It is advice: nothing was changed. Follow it or say why not. **A person pauses single ads in Ads Manager**; ask them and name the ad.
 6. **Next brief.** A winner is saved as a learning by itself; do not save it again. Save what the client wants or does not want with \`save-ad-preference\`. The next brief for the same client gets both, never another client's.
 

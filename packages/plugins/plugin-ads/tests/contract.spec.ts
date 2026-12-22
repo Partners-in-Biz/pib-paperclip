@@ -8,6 +8,8 @@ import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { ASKING_HEADING, COMPANY_MEMORY_HEADING } from "@partnersinbiz/pib-plugin-kit";
 import manifest from "../src/manifest.js";
+import type { BriefRow } from "../src/briefs-db.js";
+import { missingOf } from "../src/briefs.js";
 import { ADS_HIRE_ROLE, ADS_ROLE_SKILLS } from "../src/hire.js";
 import { PLUGIN_ID, PLUGIN_VERSION } from "../src/platforms.js";
 import { ADS_BODY, GOVERNANCE_REFERENCE, PLATFORMS_REFERENCE, SKILLS } from "../src/skills.js";
@@ -32,6 +34,16 @@ describe("the skill and the tools agree", () => {
     const verbs = /^(create|get|list|update|set|add|record|propose|revise|cancel|execute|check|sync|register|acknowledge|connect)-/;
     expect([...named].filter((n) => verbs.test(n) && !tools.has(n) && !["create-client-action", "get-client-profile", "ask-owner"].includes(n))).toEqual([]);
     expect([...tools].filter((t) => !(skill.markdown ?? "").includes(`\`${t}\``) && !GOVERNANCE_REFERENCE.includes(t))).toEqual([]);
+  });
+
+  it("ends step 1 of the flow where the brief can get to", () => {
+    // Every input set, no sources and no draft ads yet: what is left belongs to steps 2 and 3.
+    const inputs = new Proxy({}, { get: () => 1 });
+    const left = missingOf({ account_id: "account", inputs, draft_ads: [] } as unknown as BriefRow, []);
+    expect(left).toEqual(["a checked source", "draftAds"]);
+    const step1 = ADS_BODY.split("\n").find((line) => line.startsWith("1. **Brief.**"))!;
+    for (const item of left) expect(step1).toContain(`\`${item}\``);
+    expect(step1).not.toContain("nothing missing");
   });
 
   it("the other plugins' tools it names are real", async () => {
