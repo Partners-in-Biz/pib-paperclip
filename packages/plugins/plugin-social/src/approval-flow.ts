@@ -850,7 +850,7 @@ export async function routeWaitingPost(ctx: PluginContext, actor: ReviewActor, p
   const issueId = await reviewIssueOf(ctx, companyId, post.id);
   if (issueId && (await issueOpen(ctx, companyId, issueId))) return false;
   const state = await signoffState(ctx, companyId, post);
-  if (state.missing.includes("reviewer")) return Boolean(await routePostReview(ctx, actor, post));
+  if (state.missing.includes("reviewer")) return Boolean((await routePostReview(ctx, actor, post)).issueId);
   // Passed, waiting only on the team member's yes, with no open issue: the scope's delegate (or its backup) takes it.
   if (state.missing.length === 1 && state.missing[0] === "owner") {
     const delegate = await delegateToHandTo(ctx, companyId, post, state);
