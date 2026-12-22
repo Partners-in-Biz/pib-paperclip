@@ -37,6 +37,14 @@ describe("plugin Postgres tests as root", () => {
     expect(unguarded).toEqual([]);
   });
 
+  it("only the kit helper starts embedded Postgres, so every spec gets its retry and log (PAR-22817)", () => {
+    const own = files
+      .filter((file) => /new\s+\w*EmbeddedPostgres\b|\.initialise\(\)/.test(file.text))
+      .filter((file) => file.name !== "pib-plugin-kit/tests/helpers/start-pg.ts")
+      .map((file) => file.name);
+    expect(own, "use startEmbeddedPg from @partnersinbiz/pib-plugin-kit/pg-testing").toEqual([]);
+  });
+
   it("no spec requires Postgres under CI without excluding root", () => {
     const asserts = files.flatMap((file) =>
       file.text
