@@ -259,7 +259,7 @@ export const APPROVALS_REFERENCE = `# Approvals reference
 Each scope (own work, each client) has an approval policy a PERSON sets on Social → Posts → "Who approves". \`get-approval-policy\` shows it; you cannot change it. It lists which sign-offs a post needs:
 
 - **Reviewer's pass** (optional): the Reviewer agent checked this version. A pass is a check, never an approval.
-- **Team member** (default): a person clicks Approve on the Social page. Where a person named a delegated approver for the scope, that agent's approval counts as this sign-off, only after a scored Reviewer pass on this version; a person still can. The delegate never edits the post it approves, and an edit makes both the pass and its yes stale. The Social agent is never the delegate.
+- **Team member** (default): a person clicks Approve on the Social page. Where a person named a delegated approver for the scope, that agent's approval counts as this sign-off, only after a scored Reviewer pass on this version; a person still can. The delegate never edits the post it approves (it may take a copy down: unschedule, detach a pending or failed destination, skip a hand post), and an edit makes both the pass and its yes stale. The Social agent is never the delegate.
 - **Client** (client scopes only): the client approves on their link, or a person records that they approved elsewhere (with a note saying how).
 
 No policy set = a team member approves, as before. At least one of team member or client always approves.

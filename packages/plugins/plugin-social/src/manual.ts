@@ -136,8 +136,8 @@ function skipReason(viewer: Viewer, params: Record<string, unknown>): string {
 
 /**
  * Skip one copy that waits to be posted by hand (a person or an agent). The row stays with who, when and why; nothing
- * is posted and nothing counts as failed. Same access as detach-destination, with two differences: agents are always
- * refused on a personal post, and a delegated approver may skip, because the post's content does not change.
+ * is posted and nothing counts as failed. Same access as detach-destination (a delegated approver
+ * may do both: neither writes content), with one difference: agents are always refused on a personal post.
  */
 export async function skipDestinationRecord(ctx: PluginContext, viewer: Viewer, params: Record<string, unknown>) {
   const post = await requirePost(ctx, viewer, requiredString(params, "postId"));

@@ -213,13 +213,14 @@ describe.skipIf(!available)("skip a copy that waits to be posted by hand (postgr
       expect((await copy("mine")).status).toBe("skipped");
     });
 
-    it("the delegated approver may skip on another agent's post, and still cannot detach or edit it", async () => {
+    it("the delegated approver may skip and detach on another agent's post, and still cannot edit it", async () => {
       state.set(key(DELEGATE_STATE("co")), { "company:c1": { agentId: "a1", setBy: "u1", setAt: "2026-12-01T00:00:00Z" } });
       await seed("p1", [{ id: "f", account: "fb", status: "failed" }, waiting()], { client: "c1", author: "a2" });
       await seed("p2", [{ id: "f2", account: "fb", status: "pending" }], { client: "c1", author: "a2", status: "draft" });
       await skip(agent);
       expect((await copy("d1")).status).toBe("skipped");
-      await expect(detachDestination(ctx, agent, { postId: "p1", accountId: "fb" })).rejects.toThrow(/delegated approver/);
+      await detachDestination(ctx, agent, { postId: "p1", accountId: "fb" });
+      expect(await copy("f")).toBeUndefined();
       await expect(updatePostRecord(ctx, agent, { postId: "p2", body: "Changed" })).rejects.toThrow(/delegated approver/);
     });
   });

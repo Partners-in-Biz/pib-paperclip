@@ -543,11 +543,46 @@ describe("PAR-9561 T8 (Q10): the delegate does not change a post it did not crea
   /** Rhea is the delegate of own work instead of the brand: the post (in the brand) is outside her scope. */
   const ownDelegate = (w: ReturnType<typeof delegateWorld>) => w.store.set("delegates", { own: { agentId: "ag-rhea", setBy: "owner-1", setAt: new Date(0).toISOString() } });
 
-  it("refuses the delegate's edit, attach and detach on another agent's post in its scope, and changes nothing", async () => {
+  it("refuses the delegate's edit and attach on another agent's post in its scope, and changes nothing", async () => {
     const w = delegateWorld();
     await expect(updatePostRecord(w.ctx, RHEA, { postId: "p1", body: "Rhea's own words." })).rejects.toThrow(NOT_YOURS);
     await expect(attachDestination(w.ctx, RHEA, { postId: "p1", accountId: "a1" })).rejects.toThrow(NOT_YOURS);
-    await expect(detachDestination(w.ctx, RHEA, { postId: "p1", accountId: "a1" })).rejects.toThrow(NOT_YOURS);
+    expect(w.destinations).toHaveLength(1);
+  });
+
+  // PAR-22908: taking a copy down is not editing.
+  describe.each([["delegate", "agentId"], ["backup", "backupAgentId"]])("the %s takes a copy down", (_who, field) => {
+    const world = () => {
+      const w = delegateWorld();
+      w.store.set("delegates", { [BRAND]: { agentId: "ag-social", [field]: "ag-rhea", setBy: "owner-1", setAt: new Date(Date.now() - 3_600_000).toISOString() } });
+      w.destinations.push({ ...w.destinations[0]!, id: "d-second", account_id: "a2" });
+      return w;
+    };
+
+    it.each(["pending", "failed"])("detaches a %s destination on another agent's post, and is still refused edits", async (status) => {
+      const w = world();
+      w.destinations[1]!.status = status;
+      await detachDestination(w.ctx, RHEA, { postId: "p1", accountId: "a2" });
+      expect(w.destinations.map((d) => d.account_id)).toEqual(["a1"]);
+      await expect(updatePostRecord(w.ctx, RHEA, { postId: "p1", body: "Rhea's own words." })).rejects.toThrow(NOT_YOURS);
+      await expect(updatePostRecord(w.ctx, RHEA, { postId: "p1", media: [] })).rejects.toThrow(NOT_YOURS);
+      await expect(attachDestination(w.ctx, RHEA, { postId: "p1", accountId: "a2" })).rejects.toThrow(NOT_YOURS);
+    });
+
+    it("cannot approve on the Reviewer's earlier pass after detaching", async () => {
+      const w = world();
+      w.pass();
+      await detachDestination(w.ctx, RHEA, { postId: "p1", accountId: "a2" });
+      await expect(approvePostAsDelegateRecord(w.ctx, RHEA, { postId: "p1" })).rejects.toThrow(/Reviewer/);
+      expect(w.post.status).toBe("review");
+    });
+  });
+
+  it("refuses an agent's detach on a personal post it did not create", async () => {
+    const w = delegateWorld();
+    w.post.scope = "personal";
+    w.post.owner_user_id = "owner-1";
+    await expect(detachDestination(w.ctx, RHEA, { postId: "p1", accountId: "a1" })).rejects.toThrow("Post is not visible");
     expect(w.destinations).toHaveLength(1);
   });
 
@@ -585,7 +620,6 @@ describe("PAR-9561 T8 (Q10): the delegate does not change a post it did not crea
     w.io.stateThrows = true;
     await expect(updatePostRecord(w.ctx, OTHER, { postId: "p1", body: "x y z" })).rejects.toThrow("delegated approvers could not be read");
     await expect(attachDestination(w.ctx, OTHER, { postId: "p1", accountId: "a1" })).rejects.toThrow("delegated approvers could not be read");
-    await expect(detachDestination(w.ctx, OTHER, { postId: "p1", accountId: "a1" })).rejects.toThrow("delegated approvers could not be read");
   });
 });
 
