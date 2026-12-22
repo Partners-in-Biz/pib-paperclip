@@ -95,7 +95,8 @@ const ASK_PATTERNS: Array<[string, RegExp]> = [
   ["contact", /\bcontact\b|\bdm\b|\bmessage (us|me)\b/i],
   ["follow", /\bfollow\b/i],
   ["share", /\bshare\b/i],
-  ["request", /\brequest\b|\bclaim\b|\bget (your|a|the)\b/i],
+  // "get your/a/the" is an ask only where it opens a line or sentence; "you get a plan" describes.
+  ["request", /\brequest\b|\bclaim\b|(?:^|[.!?:\n])[^\p{L}\p{N}.!?:\n]*get (your|a|the)\b/iu],
 ];
 
 const escape = (word: string): string => word.replace(/[.*+?^${}()|[\]\\]/g, "\\$&").replace(/\s+/g, "\\s+");
