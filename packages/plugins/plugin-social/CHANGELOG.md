@@ -1,5 +1,13 @@
 # Social changelog
 
+## 0.39.0
+
+- A post with a copy that waits for a person says "Waiting for hand post: <platform>" on the calendar, the Posts list and the post page, in place of "publishing" (PAR-22482).
+- Skip asks for a reason. The server now requires it (3 to 500 characters) from people too.
+- New "Skipped" filter on the Posts tab (read `social.skipped-posts`, newest 100, archived posts included). A post link opens a post that is not in the page's snapshot.
+- A skipped copy shows who, when and why, and keeps "Mark as posted". The composer shows it but does not tick or send it.
+- No migration, no new capability. Rollback: deploy 0.38.0. Release together with the rest of the hand-post work (PAR-22393).
+
 ## 0.38.0
 
 - `list-issue-attachments` and `import-media-from-attachment` work on a private issue when it is the one the calling agent's run is working on and that agent may read it (PAR-22444). Any other private issue answers the same "not found" as a missing one. The host decides, per call; Social has no rule of its own.

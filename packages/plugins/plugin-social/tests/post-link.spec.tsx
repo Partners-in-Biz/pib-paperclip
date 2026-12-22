@@ -43,6 +43,7 @@ const usePluginAction = (key: string) => {
     actions.set(key, async (params) => {
       if (key === "access.me") return { mode: "enforce", open: true, permissions: ["social.posts:view"] };
       if (key === "social.load") return load(params);
+      if (key === "social.get-post") throw new Error("Post not found.");
       return new Promise(() => {});
     });
   }

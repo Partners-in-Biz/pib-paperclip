@@ -828,6 +828,21 @@ export async function listPersonalPosts(ctx: PluginContext, companyId: string, v
   );
 }
 
+/**
+ * The newest 100 posts with a skipped copy, archived ones included: a post whose every copy was skipped is archived
+ * and would otherwise be out of reach. `me` set = that user's personal posts; otherwise the org posts in `scope`.
+ */
+export async function listSkippedPosts(ctx: PluginContext, companyId: string, scope: ClientScope, me: string | null = null): Promise<PostRow[]> {
+  const params: unknown[] = [companyId];
+  let where = "company_id = $1";
+  if (me) where += personalScopeClause(me, params);
+  else where += scopeClause(scope, params) + orgOnlyClause();
+  return ctx.db.query<PostRow>(
+    `SELECT ${POST_COLS} FROM ${table(ctx, "posts")} WHERE ${where} AND EXISTS (SELECT 1 FROM ${table(ctx, "destinations")} sd WHERE sd.post_id = ${table(ctx, "posts")}.id AND sd.status = 'skipped') ORDER BY created_at DESC LIMIT 100`,
+    params,
+  );
+}
+
 export async function getPost(ctx: PluginContext, companyId: string, id: string): Promise<PostRow | null> {
   const rows = await ctx.db.query<PostRow>(
     `SELECT ${POST_COLS} FROM ${table(ctx, "posts")} WHERE id = $1 AND company_id = $2 LIMIT 1`,

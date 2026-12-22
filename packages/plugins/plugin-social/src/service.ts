@@ -75,6 +75,7 @@ import {
   listMediaAssets,
   listPendingPickers,
   listPosts,
+  listSkippedPosts,
   listRssFeeds,
   listTemplates,
   listPersonalAccounts,
@@ -638,6 +639,18 @@ export async function getPostDetail(ctx: PluginContext, viewer: Viewer, postId: 
   const destinations = await destinationsForPost(ctx, post.id);
   const accounts = new Map((await listAccounts(ctx, viewer.companyId)).map((a) => [a.id, a]));
   return postOut(post, destinations, accounts);
+}
+
+/** Page action `social.skipped-posts`: the Posts tab's Skipped filter, under the snapshot's scope and personal rules. */
+export async function skippedPostsRecord(ctx: PluginContext, viewer: Viewer, params: Record<string, unknown>) {
+  const me = params.space === "me" ? requireUser(viewer, "open My Social") : null;
+  const target = await scopeFromParams(ctx, viewer.companyId, me ? { ...params, client: null } : params);
+  assertOwnTarget(viewer, target.scope);
+  const posts = (await listSkippedPosts(ctx, viewer.companyId, target.scope, me)).filter((p) => postVisible(viewer, p));
+  const destinations = (await Promise.all(posts.map((p) => destinationsForPost(ctx, p.id)))).flat();
+  const accounts = await accountsFor(ctx, viewer.companyId, [], destinations);
+  const byPost = groupByPost(destinations);
+  return posts.map((p) => postOut(p, byPost.get(p.id) ?? [], accounts));
 }
 
 /** The scope a read names (own work when left out). Unknown clients are refused. */

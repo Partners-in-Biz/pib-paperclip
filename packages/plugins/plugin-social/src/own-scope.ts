@@ -33,6 +33,7 @@ export const OWN_SCOPE_RULES: Readonly<Record<string, Rule>> = Object.freeze(
     ...rules("clients", ["social.clients", "tool:list-clients"]),
     ...rules("client", [
       "social.create-post",
+      "social.skipped-posts",
       "social.review-outcomes",
       "social.run-reviews-now",
       "social.import-media",

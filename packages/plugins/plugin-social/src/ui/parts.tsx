@@ -2,7 +2,7 @@ import { useState, type CSSProperties, type ReactNode } from "react";
 import { Button, CircleAlert, Icon, Info, Pill, Select, TriangleAlert, breakAnywhere, tokens, tone } from "@partnersinbiz/pib-plugin-ui";
 import { PLATFORM_LABELS, isSocialPlatform } from "../platforms.js";
 import { PLATFORM_LOGO } from "./platform-logos.js";
-import { ACCOUNT_TONE, DEST_TONE, POST_TONE, toneOf } from "./series.js";
+import { ACCOUNT_TONE, DEST_TONE, handWaitLabel, POST_TONE, toneOf } from "./series.js";
 import { lacksDestination, NO_DESTINATION_LABEL } from "../readiness.js";
 export { fmtDate, timeLabel, toLocalInput } from "./time.js";
 import { fmtDate } from "./time.js";
@@ -21,7 +21,11 @@ export function platformLabel(platform: string | null | undefined): string {
 export function PostStatus({ post }: { post: { status: string; destinations?: unknown[]; problem?: string | null } }) {
   const { status, problem } = post;
   if (problem) return <Pill tone="bad" dot>{problem}</Pill>;
-  const stored = <Pill tone={toneOf(POST_TONE, status)} dot>{status === "review" ? "in review" : status.replace(/_/g, " ")}</Pill>;
+  // What a person still has to do says more than "publishing".
+  const waiting = handWaitLabel(post);
+  const stored = waiting
+    ? <Pill tone={status === "failed" || status === "partially_published" ? "bad" : "warn"} dot style={{ whiteSpace: "normal", height: "auto", maxWidth: "100%", ...breakAnywhere }}>{waiting}</Pill>
+    : <Pill tone={toneOf(POST_TONE, status)} dot>{status === "review" ? "in review" : status.replace(/_/g, " ")}</Pill>;
   if (!lacksDestination(post)) return stored;
   // A stored "scheduled" is never shown for a post with nowhere to go.
   return (

@@ -136,9 +136,10 @@ export function Composer({ snapshot, post, run, onClose }: {
 }) {
   const [body, setBody] = useState(post?.body ?? "");
   // Posts from before strict scopes may target another scope's account: those are dropped on save.
-  const foreign = (post?.destinations ?? []).filter((d) => !snapshot.accounts.some((a) => a.id === d.accountId) && d.status !== "published");
+  const skipped = useMemo(() => new Set((post?.destinations ?? []).filter((d) => d.status === "skipped").map((d) => d.accountId)), [post]);
+  const foreign = (post?.destinations ?? []).filter((d) => !snapshot.accounts.some((a) => a.id === d.accountId) && d.status !== "published" && d.status !== "skipped");
   const [accountIds, setAccountIds] = useState<Set<string>>(
-    new Set(post?.destinations.map((d) => d.accountId).filter((id) => !foreign.some((d) => d.accountId === id)) ?? []),
+    new Set(post?.destinations.filter((d) => d.status !== "skipped").map((d) => d.accountId).filter((id) => !foreign.some((d) => d.accountId === id)) ?? []),
   );
   const [mediaIds, setMediaIds] = useState<string[]>(post?.media.map((m) => m.assetId).filter((id): id is string => Boolean(id)) ?? []);
   const [firstComment, setFirstComment] = useState(post?.firstComment ?? "");
@@ -160,8 +161,8 @@ export function Composer({ snapshot, post, run, onClose }: {
 
   // The snapshot holds this scope's accounts and media only: a post never mixes clients.
   const accounts = useMemo(
-    () => snapshot.accounts.filter((a) => a.connected && a.status !== "needs_reconnect"),
-    [snapshot.accounts],
+    () => snapshot.accounts.filter((a) => (a.connected && a.status !== "needs_reconnect") || skipped.has(a.id)),
+    [snapshot.accounts, skipped],
   );
   const assets = snapshot.media;
   const [extraAssets, setExtraAssets] = useState<MediaAsset[]>([]);
@@ -184,7 +185,7 @@ export function Composer({ snapshot, post, run, onClose }: {
   const activeTab = selectedPlatforms.includes(overrideTab as SocialPlatform) ? (overrideTab as SocialPlatform) : selectedPlatforms[0];
 
   // An account the post already went out on stays on it.
-  const published = useMemo(() => new Set((post?.destinations ?? []).filter((d) => d.status !== "pending" && d.status !== "failed").map((d) => d.accountId)), [post]);
+  const published = useMemo(() => new Set((post?.destinations ?? []).filter((d) => d.status !== "pending" && d.status !== "failed" && d.status !== "skipped").map((d) => d.accountId)), [post]);
   const toggleAccount = (id: string) => setAccountIds((prev) => {
     const next = new Set(prev);
     if (next.has(id)) next.delete(id);
@@ -325,8 +326,9 @@ export function Composer({ snapshot, post, run, onClose }: {
           accounts={accounts}
           selected={accountIds}
           locked={published}
+          skipped={skipped}
           onToggle={(account) => toggleAccount(account.id)}
-          onAll={() => setAccountIds(new Set(accounts.map((a) => a.id)))}
+          onAll={() => setAccountIds(new Set(accounts.filter((a) => !skipped.has(a.id)).map((a) => a.id)))}
           onNone={() => setAccountIds(new Set(published))}
         />
       </div>

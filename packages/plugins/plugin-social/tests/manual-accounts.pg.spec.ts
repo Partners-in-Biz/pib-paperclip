@@ -234,15 +234,15 @@ describe.skipIf(!available)("manual accounts: add, publish hand-off, mark as pos
     const { id } = await addManualAccountRecord(ctx, viewer, { platform: "tiktok", handle: "@veloxmath" });
     await seedPost("scheduled", [id]);
     await publishPost(ctx, config, "p1");
-    const detail = await skipDestinationRecord(ctx, viewer, { postId: "p1", destinationId: "d1" });
+    const detail = await skipDestinationRecord(ctx, viewer, { postId: "p1", destinationId: "d1", reason: "Not needed" });
     // It was the only destination: nothing went out, so the post is back to approved, and archived.
     expect(detail.status).toBe("approved");
     expect(detail.destinations).toHaveLength(1);
-    expect(detail.destinations[0]).toMatchObject({ status: "skipped", handPost: null, skipped: { by: { kind: "person", id: "u1" }, reason: "No reason given" } });
+    expect(detail.destinations[0]).toMatchObject({ status: "skipped", handPost: null, skipped: { by: { kind: "person", id: "u1" }, reason: "Not needed" } });
     expect((await getPost(ctx, "co", "p1"))!.archived_at).not.toBeNull();
     expect(issues).toHaveLength(1);
     expect(closed).toEqual(["issue-1"]);
-    await expect(skipDestinationRecord(ctx, viewer, { postId: "p1", destinationId: "d1" })).rejects.toThrow(/Only a destination that waits/);
+    await expect(skipDestinationRecord(ctx, viewer, { postId: "p1", destinationId: "d1", reason: "Not needed" })).rejects.toThrow(/Only a destination that waits/);
   });
 
   it("skipping beside a published destination leaves the post published, and a retry cannot bring the skip back", async () => {
@@ -251,7 +251,7 @@ describe.skipIf(!available)("manual accounts: add, publish hand-off, mark as pos
     await seedPost("publishing", [id, "afb"]);
     await client.query(`UPDATE ${T("destinations")} SET status = 'published', published_at = now() WHERE id = 'd2'`);
     await publishPost(ctx, config, "p1");
-    expect((await skipDestinationRecord(ctx, viewer, { postId: "p1", destinationId: "d1" })).status).toBe("published");
+    expect((await skipDestinationRecord(ctx, viewer, { postId: "p1", destinationId: "d1", reason: "Not needed" })).status).toBe("published");
     expect(await resetFailedDestinations(ctx, "co", "p1")).toBe(0);
     expect((await dests())[0]).toMatchObject({ id: "d1", status: "skipped" });
   });

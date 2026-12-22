@@ -52,7 +52,7 @@ export function Switch<T extends string>({ options, value, onChange, label }: { 
  * The scope's accounts as buttons: press one to add it to the post or take it off. `locked` accounts cannot be taken
  * off (already published there, or publishing now).
  */
-export function AccountPicker({ accounts, selected, onToggle, onAll, onNone, busyId, locked, lockedHint = "Already posted here" }: {
+export function AccountPicker({ accounts, selected, onToggle, onAll, onNone, busyId, locked, lockedHint = "Already posted here", skipped }: {
   accounts: Account[];
   selected: Set<string>;
   onToggle: (account: Account) => void;
@@ -61,21 +61,25 @@ export function AccountPicker({ accounts, selected, onToggle, onAll, onNone, bus
   busyId?: string | null;
   locked?: Set<string>;
   lockedHint?: string;
+  /** Accounts whose copy was skipped: shown, never ticked and not pressable. */
+  skipped?: Set<string>;
 }) {
+  const total = accounts.filter((a) => !skipped?.has(a.id)).length;
   const accent = tone("accent");
   return (
     <div style={{ display: "grid", gap: 6 }}>
       {accounts.length > 1 && (onAll || onNone) ? (
         <Row>
-          <Muted>{selected.size} of {accounts.length} selected</Muted>
-          {onAll ? <SmallButton onClick={onAll} disabled={selected.size === accounts.length}>All</SmallButton> : null}
+          <Muted>{selected.size} of {total} selected</Muted>
+          {onAll ? <SmallButton onClick={onAll} disabled={selected.size === total}>All</SmallButton> : null}
           {onNone ? <SmallButton onClick={onNone} disabled={selected.size === 0}>None</SmallButton> : null}
         </Row>
       ) : null}
       <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
         {accounts.map((account) => {
-          const on = selected.has(account.id);
-          const fixed = locked?.has(account.id) ?? false;
+          const off = skipped?.has(account.id) ?? false;
+          const on = !off && selected.has(account.id);
+          const fixed = off || (locked?.has(account.id) ?? false);
           const handle = atHandle(account.handle);
           return (
             <button
@@ -83,16 +87,16 @@ export function AccountPicker({ accounts, selected, onToggle, onAll, onNone, bus
               type="button"
               aria-pressed={on}
               disabled={fixed || busyId === account.id}
-              title={fixed ? lockedHint : on ? "Press to take this account off the post" : "Press to post to this account"}
+              title={off ? "Skipped for this post" : fixed ? lockedHint : on ? "Press to take this account off the post" : "Press to post to this account"}
               onClick={() => onToggle(account)}
               style={{ appearance: "none", display: "flex", gap: 8, alignItems: "center", padding: "6px 10px 6px 6px", borderRadius: 999, border: `1px solid ${on ? accent.border : tokens.border}`, background: on ? accent.soft : "transparent", color: tokens.fg, cursor: fixed ? "default" : "pointer", fontFamily: "inherit", minWidth: 0, maxWidth: "100%", opacity: busyId === account.id ? 0.6 : 1 }}
             >
               <Avatar url={account.avatarUrl} platform={account.platform} size={24} />
               <span style={{ display: "grid", textAlign: "left", minWidth: 0 }}>
                 <span style={{ fontSize: 12, fontWeight: 600, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{account.displayName}</span>
-                <span style={{ fontSize: 11, color: tokens.muted, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{platformLabel(account.platform)}{handle ? ` · ${handle}` : ""}{account.manual ? " · by hand" : ""}</span>
+                <span style={{ fontSize: 11, color: tokens.muted, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{platformLabel(account.platform)}{handle ? ` · ${handle}` : ""}{account.manual ? " · by hand" : ""}{off ? " · skipped" : ""}</span>
               </span>
-              <span aria-hidden="true" style={{ fontSize: 13, fontWeight: 700, color: on ? accent.fg : tokens.muted, width: 14, textAlign: "center" }}>{on ? "✓" : "+"}</span>
+              <span aria-hidden="true" style={{ fontSize: 13, fontWeight: 700, color: on ? accent.fg : tokens.muted, width: 14, textAlign: "center" }}>{off ? "–" : on ? "✓" : "+"}</span>
             </button>
           );
         })}

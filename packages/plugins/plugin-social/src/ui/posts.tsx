@@ -4,7 +4,7 @@ import { editableViaDraft, PLATFORM_LABELS, isSocialPlatform, xReplyIntentUrl, t
 import { ApprovalPolicyCard, PostApproval } from "./approvals.js";
 import { Thumb } from "./composer.js";
 import { MediaViewer } from "./media-viewer.js";
-import { canPostByHand, HandPost } from "./hand-post.js";
+import { canPostByHand, HandPost, SkippedCopy } from "./hand-post.js";
 import { Banner, Card, chipStyle, destinationLabel, DestinationStatus, ExternalLink, fmtDate, ignore, Muted, PlatformBadge, platformLabel, PostStatus, Row, scopeParams, SmallButton, timeLabel, toLocalInput } from "./parts.js";
 import { isNotScheduled, lacksDestination } from "../readiness.js";
 import { hasProblem, calendarState, DEST_TONE, POST_TONE, toneOf } from "./series.js";
@@ -26,6 +26,8 @@ const FILTERS = [
   { id: "published", label: "Published" },
   { id: "by_hand", label: "Post by hand" },
   { id: "problems", label: "Problems" },
+  // Read from the worker, not the snapshot: a post whose every copy was skipped is archived.
+  { id: "skipped", label: "Skipped" },
 ];
 
 /** The publish time came and a person still has to post it on a manual account. */
@@ -44,7 +46,23 @@ export function PostsTab({ posts, snapshot, run, onOpen, onNew }: { posts: Post[
   // List: compact rows. Preview: each post as its platform shows it.
   const [view, setView] = useStoredChoice("pib.social.posts.view", ["list", "preview"] as const, "list");
   const q = search.trim().toLowerCase();
-  const count = (id: string) => id === "all" ? posts.length : id === "by_hand" ? posts.filter(waitsForHand).length : id === "not_scheduled" ? posts.filter(isNotScheduled).length : id === "problems" ? posts.filter(hasProblem).length : posts.filter((p) => inStatus(p, id) && !(id === "published" && p.problem)).length;
+  // null = still loading. Read again whenever the page reloads (a mark as posted takes a post off the list).
+  const [skippedPosts, setSkippedPosts] = useState<Post[] | null>(null);
+  useEffect(() => {
+    if (filter !== "skipped") return;
+    let cancelled = false;
+    run("social.skipped-posts", scopeParams(snapshot))
+      .then((res) => {
+        if (!cancelled) setSkippedPosts(res as Post[]);
+      })
+      .catch(() => {
+        if (!cancelled) setSkippedPosts([]);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [filter, snapshot]);
+  const count = (id: string) => id === "skipped" ? (filter === "skipped" ? skippedPosts?.length ?? 0 : 0) : id === "all" ? posts.length : id === "by_hand" ? posts.filter(waitsForHand).length : id === "not_scheduled" ? posts.filter(isNotScheduled).length : id === "problems" ? posts.filter(hasProblem).length : posts.filter((p) => inStatus(p, id) && !(id === "published" && p.problem)).length;
   const reviewCount = count("review");
   const runReviewsNow = () => {
     setRunningReviews(true);
@@ -57,14 +75,14 @@ export function PostsTab({ posts, snapshot, run, onOpen, onNew }: { posts: Post[
       .catch(ignore)
       .finally(() => setRunningReviews(false));
   };
-  const rows = useMemo(() => posts.filter((post) => {
+  const rows = useMemo(() => (filter === "skipped" ? skippedPosts ?? [] : posts).filter((post) => {
     if (filter === "problems" && !hasProblem(post)) return false;
     if (filter === "published" && (post.status !== "published" || post.problem)) return false;
     if (filter === "by_hand" && !waitsForHand(post)) return false;
     if (filter === "not_scheduled" && !isNotScheduled(post)) return false;
-    if (!["all", "problems", "published", "by_hand", "not_scheduled"].includes(filter) && !inStatus(post, filter)) return false;
+    if (!["all", "problems", "published", "by_hand", "not_scheduled", "skipped"].includes(filter) && !inStatus(post, filter)) return false;
     return !q || post.body.toLowerCase().includes(q);
-  }), [posts, filter, q]);
+  }), [posts, skippedPosts, filter, q]);
   return (
     <div style={{ display: "grid", gap: 10 }}>
       {snapshot.space === "me" ? null : <ApprovalPolicyCard snapshot={snapshot} run={run} />}
@@ -83,7 +101,9 @@ export function PostsTab({ posts, snapshot, run, onOpen, onNew }: { posts: Post[
       {reviewNotice ? (
         <Banner tone="info" title="Reviews triggered">{reviewNotice}</Banner>
       ) : null}
-      {rows.length === 0 ? (
+      {filter === "skipped" && !skippedPosts ? (
+        <Muted>Loading…</Muted>
+      ) : rows.length === 0 ? (
         <EmptyState icon={FileText} title="No posts here" description="Write a post, pick destinations, and send it for review." action={snapshot.canPost === false ? undefined : <Button type="button" onClick={onNew}>+ New post</Button>} />
       ) : view === "preview" ? (
         <div style={{ display: "grid", gap: 12, gridTemplateColumns: fluidColumns(300, "auto-fill"), alignItems: "start" }}>
@@ -92,7 +112,6 @@ export function PostsTab({ posts, snapshot, run, onOpen, onNew }: { posts: Post[
               <Row style={{ justifyContent: "space-between" }}>
                 <Row>
                   <PostStatus post={post} />
-                  {waitsForHand(post) ? <Pill size="sm" tone="warn" dot>post by hand</Pill> : null}
                 </Row>
                 <SmallButton onClick={() => onOpen(post)}>Open</SmallButton>
               </Row>
@@ -114,7 +133,6 @@ export function PostsTab({ posts, snapshot, run, onOpen, onNew }: { posts: Post[
               <Row style={{ justifyContent: "space-between" }}>
                 <Row>
                   <PostStatus post={post} />
-                  {waitsForHand(post) ? <Pill size="sm" tone="warn" dot>post by hand</Pill> : null}
                   {post.source !== "manual" ? <Muted>{post.source.replace("_", " ")}</Muted> : null}
                 </Row>
                 <Muted>{timeLabel(post, snapshot.config.timezone)}</Muted>
@@ -220,6 +238,8 @@ export function PostDetail({ post, snapshot, run, onClose, onEdit }: { post: Pos
   const pickable: Account[] = canPick ? snapshot.accounts.filter((a) => (a.connected && a.status !== "needs_reconnect") || post.destinations.some((d) => d.accountId === a.id)) : [];
   const onPost = new Set(post.destinations.map((d) => d.accountId));
   const fixed = new Set(post.destinations.filter((d) => d.status !== "pending" && d.status !== "failed").map((d) => d.accountId));
+  const skipped = new Set(post.destinations.filter((d) => d.status === "skipped").map((d) => d.accountId));
+  const ticked = new Set([...onPost].filter((id) => !skipped.has(id)));
   const toggleAccount = (account: Account) => {
     setToggling(account.id);
     run(onPost.has(account.id) ? "social.detach" : "social.attach", { postId: post.id, accountId: account.id })
@@ -238,7 +258,6 @@ export function PostDetail({ post, snapshot, run, onClose, onEdit }: { post: Pos
       <Row style={{ justifyContent: "space-between" }}>
         <Row>
           <PostStatus post={post} />
-          {waitsForHand(post) ? <Pill size="sm" tone="warn" dot>post by hand</Pill> : null}
         </Row>
         <Muted>{snapshot.space === "me" ? "My Social" : post.clientName ?? "Own work"}</Muted>
       </Row>
@@ -285,7 +304,7 @@ export function PostDetail({ post, snapshot, run, onClose, onEdit }: { post: Pos
         {canPick && pickable.length ? (
           <>
             <Muted>Press an account to add it or take it off.{post.status === "review" ? " A change here means the post needs approving in its new form." : ""}</Muted>
-            <AccountPicker accounts={pickable} selected={onPost} locked={fixed} busyId={toggling} onToggle={toggleAccount} />
+            <AccountPicker accounts={pickable} selected={ticked} locked={fixed} skipped={skipped} busyId={toggling} onToggle={toggleAccount} />
           </>
         ) : null}
         {canPick && pickable.length === 0 ? <Muted>No connected accounts yet. Connect one on the Accounts tab.</Muted> : null}
@@ -309,6 +328,7 @@ export function PostDetail({ post, snapshot, run, onClose, onEdit }: { post: Pos
             {d.lastError ? <Muted style={{ color: tone("bad").fg }}>{d.lastError}</Muted> : null}
             {canPostByHand(post, d, isUser)
               ? <HandPost post={post} destination={d} run={run} />
+              : d.status === "skipped" ? <SkippedCopy post={post} destination={d} run={run} snapshot={snapshot} />
               : d.externalUrl ? <ExternalLink href={d.externalUrl}>View on {platformLabel(d.platform)}</ExternalLink> : null}
           </div>
         ))}
