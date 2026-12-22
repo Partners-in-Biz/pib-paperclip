@@ -71,6 +71,26 @@ async function bootInbound(options: { store?: Store; jev?: boolean; messaging?: 
 
 const consentEvents = (emit: { mock: { calls: unknown[][] } }) => emit.mock.calls.filter(([name]) => name === HANDOFF_EVENTS.consentRecorded).map((call) => call[2] as Record<string, any>);
 
+describe("an unreadable text reply (PAR-22861)", () => {
+  it.each([
+    { name: "stops a cold (ICP) enrollment", icp: "icp-1", status: "stopped" },
+    { name: "leaves a campaign without an ICP running", icp: null, status: "running" },
+  ])("$name and opens one review issue", async ({ icp, status }) => {
+    const s = store();
+    s.campaigns!.find((row) => row.id === "camp-own")!.icp_id = icp;
+    s.campaign_enrollments!.push(enrollment("e-own", "camp-own", "ada"));
+    s.channel_messages!.push(sentMessage("e-own", "camp-own", ADA, "own"));
+    const { harness, mock } = await bootInbound({ store: s });
+    mock.inboundQueue.push(reply(ADA, OWN_NUMBER, "Who is this?", "SMunclear1"));
+    await harness.runJob("poll-messaging");
+    expect(s.campaign_enrollments![0]).toMatchObject({ status });
+    const issues = await harness.ctx.issues.list({ companyId: CO, originKind: "plugin:partnersinbiz.campaigns" });
+    expect(issues).toHaveLength(1);
+    expect(issues[0]!.title).toBe("Check reply from Ada Lovelace (SMS)");
+    expect(issues[0]!.description!.includes("already stopped for this contact")).toBe(status === "stopped");
+  });
+});
+
 describe("STOP words", () => {
   it("put the number on that sender's list, stop their campaigns, cancel the open step issue and tell the CRM", async () => {
     const s = store();

@@ -84,7 +84,7 @@ export async function checkReply(ctx: PluginContext, issue: DoneCheckIssue): Pro
   const campaign = await getCampaign(ctx, enrollment.campaignId);
   return {
     done: false,
-    missing: [`The reply from ${contact.name} to campaign "${campaign?.name ?? enrollment.campaignId}" has no answer or decision yet: answer it (\`partnersinbiz.mailbox:create-draft\`) and log it with \`log-reply\` (messageId \`${messageId}\`), or \`stop-enrollment\` / \`suppress-address\`.`],
+    missing: [`The reply from ${contact.name} to campaign "${campaign?.name ?? enrollment.campaignId}" has no answer or decision yet: answer it (\`partnersinbiz.mailbox:create-draft\`) and log it with \`log-reply\` (messageId \`${messageId}\`), or ${enrollment.status === "stopped" ? "" : "\`stop-enrollment\` / "}\`suppress-address\`.`],
   };
 }
 

@@ -33,6 +33,7 @@ import {
   updateMessage,
 } from "./db.js";
 import { classifyKeyword, normalizePhone, type InboundIntent, type MessagingChannel } from "./channels.js";
+import { isColdCampaign } from "./client-exclusion.js";
 import { recipientRef, recipientsByPhone, resolveRecipient } from "./recipient.js";
 import { campaignReplyPlan, clientPrefix, isReplyKind, pushDate, REPLY_KIND_LABELS } from "./domain.js";
 import { jevConfigFor, REPLY_QUESTIONS, replyState } from "./jev.js";
@@ -103,7 +104,8 @@ async function processInbound(ctx: PluginContext, companyId: string, msg: Inboun
   const kind = answer && answer.type === "choice" && isReplyKind(answer.choice) ? answer.choice : null;
   const confidence = answer && answer.type === "choice" ? answer.confidence : null;
   const confident = Boolean(kind && shouldAct(answer, "update"));
-  const plan = campaignReplyPlan(kind, confident);
+  const cold = isColdCampaign(campaign);
+  const plan = campaignReplyPlan(kind, confident, cold);
   if (confident && decision?.ids.reply_kind) await markDecisionActed(ctx, decision.ids.reply_kind).catch(() => undefined);
 
   const stepPosition = last.step_position;
@@ -126,6 +128,7 @@ async function processInbound(ctx: PluginContext, companyId: string, msg: Inboun
     const reason = !config ? "Smart sorting is not set up, so the reply was not read." : !decision ? "Smart sorting could not be reached, so the reply was not read." : kind && !confident ? `Smart sorting thinks it is ${REPLY_KIND_LABELS[kind]} but is only ${pct(confidence)} sure.` : kind ? `Smart sorting read it as ${REPLY_KIND_LABELS[kind]}.` : "Smart sorting could not tell what kind of reply it is.";
     const lines = [
       `${name} (\`${recipientRef(enrollment.contactId)}\`) replied by ${channelName} to campaign "${campaign.name}" (step ${stepPosition}). ${followUp ? `Smart sorting read it as **${REPLY_KIND_LABELS[kind!]}** (${pct(confidence)} sure), so the campaign is stopped for this contact.` : reason}`,
+      ...(cold && !followUp ? ["", "This is a cold campaign, so it is already stopped for this contact: no further step goes to them."] : []),
       "",
       `The plugin cannot answer a text. Reach them another way (call, or email through \`partnersinbiz.mailbox:create-draft\`), log what you did with \`partnersinbiz.campaigns:log-reply\` (messageId \`${msg.providerId}\`, outcome \`answered\` or \`no-reply-needed\`), then mark this issue done.`,
       followUp ? "Log the next step on the contact in the CRM too." : `If they asked to stop in their own words, record it: \`partnersinbiz.campaigns:suppress-phone\` (phone, channel \`${msg.channel}\`${campaign.clientRef ? `, client \`${campaign.clientKind ?? "company"}:${campaign.clientRef}\`` : ""}).`,

@@ -78,7 +78,7 @@ The weekly "Campaign review" issue (one per scope and ISO week) and an automatic
 
 ## Replies
 - With Jev: interested or a question stops this campaign for them and opens "Reply from" for you: answer, then log it in the CRM. Not now stops it. Unsubscribe stops that sender's campaigns and adds the address to the do-not-email list. A bounce stops and suppresses. Out of office moves the next step 5 days.
-- Jev unsure or not set up: "Check reply from" asks you to read it and choose: \`suppress-address\` (they want no more email), \`stop-enrollment\` (not now, or they want a person), or leave it running.
+- Jev unsure or off: "Check reply from" asks you to read it and choose: \`suppress-address\` (no more email), \`stop-enrollment\` (not now, or wants a person), or leave it running (not ICP: stopped).
 - A text reply opens the same issue with the message in it. You cannot answer a text from here: call or email them, then record it.
 - Record what you did with \`log-reply\` (messageId from the issue, outcome \`answered\` with the mailDraftId, or \`no-reply-needed\` for an automatic reply), then mark the issue done.
 

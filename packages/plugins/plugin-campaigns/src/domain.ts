@@ -697,10 +697,17 @@ export interface CampaignReplyPlan {
   summary: string;
 }
 
-/** `confident` is false below the `update` threshold or without Jev: a person decides. */
-export function campaignReplyPlan(kind: ReplyKind | null, confident: boolean): CampaignReplyPlan {
+/**
+ * `confident` is false below the `update` threshold or without Jev: a person decides.
+ * In a cold (ICP) campaign such a reply also stops the enrollment, so no further cold
+ * email goes to someone who may have asked us to stop.
+ */
+export function campaignReplyPlan(kind: ReplyKind | null, confident: boolean, cold: boolean): CampaignReplyPlan {
   const base: CampaignReplyPlan = { event: "reply", stop: "none", suppress: null, pushDays: null, issue: null, summary: "" };
-  if (!kind || !confident) return { ...base, issue: "review", summary: "Opened an issue for the campaign owner to decide." };
+  const review: CampaignReplyPlan = cold
+    ? { ...base, stop: "this", issue: "review", summary: "Stopped this campaign for the contact and opened an issue for the campaign owner to decide." }
+    : { ...base, issue: "review", summary: "Opened an issue for the campaign owner to decide." };
+  if (!kind || !confident) return review;
   switch (kind) {
     case "interested":
     case "question":
@@ -714,7 +721,7 @@ export function campaignReplyPlan(kind: ReplyKind | null, confident: boolean): C
     case "out_of_office":
       return { ...base, event: null, pushDays: 5, summary: "Moved the next step 5 days later." };
     default:
-      return { ...base, issue: "review", summary: "Opened an issue for the campaign owner to decide." };
+      return review;
   }
 }
 

@@ -885,7 +885,8 @@ export async function handleReply(ctx: PluginContext, companyId: string, mail: M
   const kind = answer && answer.type === "choice" && isReplyKind(answer.choice) ? answer.choice : null;
   const confidence = answer && answer.type === "choice" ? answer.confidence : null;
   const confident = Boolean(kind && shouldAct(answer, "update"));
-  const plan = campaignReplyPlan(kind, confident);
+  const cold = isColdCampaign(campaign);
+  const plan = campaignReplyPlan(kind, confident, cold);
   if (confident && decision?.ids.reply_kind) await markDecisionActed(ctx, decision.ids.reply_kind).catch(() => undefined);
 
   const stepPosition = sent?.stepPosition ?? enrollment.stepPosition;
@@ -952,11 +953,19 @@ export async function handleReply(ctx: PluginContext, companyId: string, mail: M
       ]
       : [
         `${name} (\`${recipientRef(enrollment.contactId)}\`) replied to campaign "${campaign.name}". ${reason}`,
+        ...(cold ? ["", "This is a cold campaign, so it is already stopped for this contact: no further step goes to them."] : []),
         "",
         `Read it with \`partnersinbiz.mailbox:get-message\` (messageId \`${mail.messageId}\`), then do one of these and mark this issue done:`,
         `- They ask to stop getting these emails: \`partnersinbiz.campaigns:suppress-address\` (email \`${mail.from.email}\`, reason \`unsubscribe\`${campaign.clientRef ? `, client \`${campaign.clientKind ?? "company"}:${campaign.clientRef}\`` : ""}). ${campaign.clientRef ? "Every campaign of this client stops for them" : "Every campaign of PiB's own stops for them"} and the CRM and Mailbox are told.`,
-        `- Not interested now, or they want a person: \`partnersinbiz.campaigns:stop-enrollment\` (enrollmentId \`${enrollment.id}\`), and answer them with ${draft} when they asked something, then ${logged}, outcome \`answered\`).`,
-        `- An automatic reply (out of office): leave it running and say so with ${logged}, outcome \`no-reply-needed\`).`,
+        ...(cold
+          ? [
+            `- They asked something or want a person: answer them with ${draft}, then ${logged}, outcome \`answered\`).`,
+            `- Nothing to answer (not now, or an automatic reply): ${logged}, outcome \`no-reply-needed\`).`,
+          ]
+          : [
+            `- Not interested now, or they want a person: \`partnersinbiz.campaigns:stop-enrollment\` (enrollmentId \`${enrollment.id}\`), and answer them with ${draft} when they asked something, then ${logged}, outcome \`answered\`).`,
+            `- An automatic reply (out of office): leave it running and say so with ${logged}, outcome \`no-reply-needed\`).`,
+          ]),
         "When you close it, Campaigns checks the reply was answered or a decision was logged; if it reopens, finish what it lists.",
       ];
     lines.push("", `**Subject:** ${subject}`, "", `> ${mail.snippet.replace(/\n+/g, " ").slice(0, 500)}`);
