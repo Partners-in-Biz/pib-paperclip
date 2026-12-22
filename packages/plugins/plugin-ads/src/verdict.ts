@@ -13,6 +13,7 @@ import { raiseSweepAlert } from "./evaluate.js";
 import { adsAssignee, openIssueOnce, projectForScope } from "./issues.js";
 import { formatMoney } from "./money.js";
 import { ADS_ORIGINS } from "./platforms.js";
+import { code } from "./proposal-text.js";
 import { resultOf } from "./providers/meta.js";
 import type { AdInsightRange, AdInsightRow } from "./providers/types.js";
 import type { AdsRuntime } from "./runtime.js";
@@ -55,7 +56,7 @@ async function judgeCampaign(rt: AdsRuntime, account: AccountRow, brief: BuiltBr
     if (ended) await finishVerdictRun(rt.ctx, rt.companyId, brief.id, { issueId: null, learningId: null, at: rt.now().toISOString() });
     return;
   }
-  const window = picked.state === "full" ? picked.window : picked.state === "none" && ended ? picked.last : null;
+  const window = picked.state === "full" ? picked.window : picked.state === "none" && ended ? picked.best : null;
 
   const oldest = addDays(today, -(MAX_READ_DAYS - 1));
   // A window older than the read may go back (the account was not synced for months) is read by itself.
@@ -171,7 +172,8 @@ async function conclude(rt: AdsRuntime, account: AccountRow, brief: BuiltBrief, 
 }
 
 const oneLine = (s: string) => s.replace(/[\p{Cc}\u2028\u2029]+/gu, " ").trim();
-const cell = (s: string) => oneLine(s).replace(/[|`<>[\]\\*_]/g, " ").slice(0, 120);
+/** Free text in a table cell. A pipe ends a cell even inside a code span. */
+const cell = (s: string) => code(s.replaceAll("|", "/"));
 
 /** What the next brief of this client is told: the winner's own words when the ad came from the brief, else its name. */
 async function winnerText(rt: AdsRuntime, brief: BuiltBrief, winner: StoredVerdict, campaign: string): Promise<string> {
@@ -186,7 +188,7 @@ function verdictText(campaign: string, account: AccountRow, verdicts: StoredVerd
   const { windowStart, windowEnd, event, currency } = verdicts[0]!;
   const winner = verdicts.find((v) => v.winner);
   return [
-    `The ads of **${cell(campaign)}** (${cell(account.name)}), judged together on ${windowStart} to ${windowEnd}. A lead is the campaign's own event, ${cell(event)}.`,
+    `The ads of ${code(campaign)} (${code(account.name)}), judged together on ${windowStart} to ${windowEnd}. A lead is the campaign's own event, ${code(event)}.`,
     "",
     "| Ad | Verdict | Why | Spend | Impressions | Leads | Cost per lead | Frequency |",
     "|---|---|---|---|---|---|---|---|",

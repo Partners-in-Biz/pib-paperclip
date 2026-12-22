@@ -63,7 +63,7 @@ Migration `016_ad_verdicts.sql`: `ad_verdicts` (one row per ad and window, writt
 
 For a campaign made from a brief, after each full sync of its account:
 
-- **Window.** Seven full days from the campaign's first spend day. With spend on fewer than 5 of them the window is dropped and a new one starts on the next spend day. A campaign that ends (archived, or past the brief's end date) without a full window gets "too little data" for every ad.
+- **Window.** Seven full days from the campaign's first spend day. With spend on fewer than 5 of them the window is dropped and a new one starts on the next spend day, also when that day is inside the dropped week. A campaign that ends (archived, or past the brief's end date) without a full window gets "too little data" for every ad.
 - **Read.** Until the verdict, every sync reads that campaign's ads again from the first spend day (90 days at most). On verdict day one more read gives each ad's frequency over the whole window. Leads count the campaign's own event only.
 - **No good read, no verdict.** A read that fails on 3 days running, or spend on a finished day without any ad rows, raises a `sync_failed` alert.
 - **Order of the rules.** Under 1000 impressions: too little data. Falling click rate and a frequency over 3: remake. No leads for twice the campaign's cost per lead: pause. Under 10 leads: too little data. Lowest cost per lead with another ad to compare: keep, winner. Up to 30% dearer, or nothing to compare with: keep. Dearer: pause. A remake ad is never compared.

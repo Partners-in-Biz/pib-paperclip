@@ -2,8 +2,8 @@
 
 ## 0.10.0
 
-- (PAR-22254): a seven-day verdict per ad for every Meta campaign made from a brief: too little data, remake, pause or keep, on one shared window of seven full days with spend on at least five. Each verdict is stored once, one task per campaign tells the ads agent, and a winner that beat at least one other ad is saved as a learning for that client's next brief. It is advice: nothing is changed in Meta. A read that fails three days running, or spend without ad rows, raises a `sync_failed` alert and gives no verdict.
-- (PAR-22254): `list-variants` marks a winner only when at least two ads of the campaign have enough data. Migration 016 adds `ad_verdict_runs` and `ad_verdicts`. No capability change. Tested on mocks and stored data, not yet against live Meta. Rollback: deploy the version before; the two tables stay unused.
+- (PAR-22254): a seven-day verdict per ad for every Meta campaign made from a brief: too little data, remake, pause or keep, on one shared window of seven full days with spend on at least five. A window with too little spend is dropped and the next starts on the next spend day, so a test switch-on does not use it up. Each verdict is stored once, one task per campaign tells the ads agent, and a winner that beat at least one other ad is saved as a learning for that client's next brief. It is advice: nothing is changed in Meta. A read that fails three days running, or spend without ad rows, raises a `sync_failed` alert and gives no verdict.
+- (PAR-22254): `list-variants` marks a winner only when at least two ads of the campaign have enough data. Migration 016 adds `ad_verdict_runs` and `ad_verdicts`. The task of any ads alert now holds the alert text in a code span, since it has names from the platform. No capability change. Tested on mocks and stored data, not yet against live Meta. Rollback: deploy the version before; the two tables stay unused.
 
 ## 0.9.0
 

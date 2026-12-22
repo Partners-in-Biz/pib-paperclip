@@ -24,21 +24,24 @@ export type WindowState =
   | { state: "full"; window: Window }
   /** A window that has not finished. */
   | { state: "waiting" }
-  /** Every window so far had too few days with spend (`last` is the latest), or there was no spend at all. */
-  | { state: "none"; last: Window | null };
+  /** Every window had too few days with spend (`best` is the one with the most, the first of equals), or there was no spend at all. */
+  | { state: "none"; best: Window | null };
 
-/** The first window of seven full days, from the first day with spend, that had spend on at least five. `spendDays` is sorted, oldest first. */
+/**
+ * The first window of seven full days that had spend on at least five. It starts on a day with spend; after a dropped one the next starts on the next
+ * day with spend, also inside the dropped week, so a test switch-on just before the launch costs nothing. `spendDays` is sorted, oldest first.
+ */
 export function pickWindow(spendDays: string[], today: string): WindowState {
-  let last: Window | null = null;
-  let start: string | undefined = spendDays[0];
-  while (start) {
+  let best: Window | null = null;
+  let most = 0;
+  for (const start of spendDays) {
     const window: Window = { start, end: addDays(start, WINDOW_DAYS - 1) };
     if (window.end >= today) return { state: "waiting" };
-    if (spendDays.filter((d) => d >= window.start && d <= window.end).length >= MIN_SPEND_DAYS) return { state: "full", window };
-    last = window;
-    start = spendDays.find((d) => d > window.end);
+    const days = spendDays.filter((d) => d >= window.start && d <= window.end).length;
+    if (days >= MIN_SPEND_DAYS) return { state: "full", window };
+    if (days > most) [best, most] = [window, days];
   }
-  return { state: "none", last };
+  return { state: "none", best };
 }
 
 /** One ad over the window. In `days`, `conversions` is the campaign's own event only. */
