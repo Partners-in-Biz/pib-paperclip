@@ -1,5 +1,5 @@
 import type { JsonSchema, PaperclipPluginManifestV1 } from "@paperclipai/plugin-sdk";
-import { COCKPIT_ROUTE, jevConfigSchema, secretField, SETUP_STATUS_ROUTE, SKILL_SYNC_JOB } from "@partnersinbiz/pib-plugin-kit";
+import { COCKPIT_ROUTE, DECISIONS_ROLLUP_JOB, decisionsRollupSettingSchema, jevConfigSchema, secretField, SETUP_STATUS_ROUTE, SKILL_SYNC_JOB } from "@partnersinbiz/pib-plugin-kit";
 import { PLUGIN_ID } from "./namespace.js";
 import { SKILLS } from "./skills.js";
 import { ACCOUNTING_TOOLS } from "./tools.js";
@@ -41,6 +41,7 @@ const instanceConfigSchema: JsonSchema = {
       default: false,
     },
     jev: jevConfigSchema() as unknown as JsonSchema,
+    decisionsRollupEnabled: decisionsRollupSettingSchema(),
     r2: {
       type: "object",
       title: "Private file storage (Cloudflare R2)",
@@ -60,7 +61,7 @@ const instanceConfigSchema: JsonSchema = {
 const manifest: PaperclipPluginManifestV1 = {
   id: PLUGIN_ID,
   apiVersion: 1,
-  version: "0.6.3",
+  version: "0.7.0",
   displayName: "Accounting",
   description: "Partners in Biz's books: chart of accounts, journals every plugin posts to, bank reconciliation, VAT201, reports, assets and the accountant pack.",
   author: "Partners in Biz",
@@ -88,6 +89,8 @@ const manifest: PaperclipPluginManifestV1 = {
     "plugin.state.read",
     "plugin.state.write",
     "jobs.schedule",
+    // The nightly Gemini Decisions spend rollup (PAR-21483 T3b). Stop-first.
+    "finance.events.create",
     "events.subscribe",
     "events.emit",
     "ui.page.register",
@@ -100,6 +103,7 @@ const manifest: PaperclipPluginManifestV1 = {
   tools: ACCOUNTING_TOOLS,
   apiRoutes: [SETUP_STATUS_ROUTE, COCKPIT_ROUTE],
   jobs: [
+    { ...DECISIONS_ROLLUP_JOB },
     {
       jobKey: "redeliver",
       displayName: "Deliver bank matches and check approvals",

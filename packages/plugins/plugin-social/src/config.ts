@@ -10,6 +10,7 @@
 import type { JsonSchema, PluginContext } from "@paperclipai/plugin-sdk";
 import { pluginUiBase,
   buildKeyring,
+  decisionsRollupSettingSchema,
   jevConfigSchema,
   readPreferences,
   requirePublicBaseUrl,
@@ -241,6 +242,7 @@ export function buildInstanceConfigSchema(): JsonSchema {
       },
       // Inbox triage and Growth Lab post features. Empty: built-in rules (inbox items stay new, no feature tags).
       jev: jevConfigSchema() as unknown as JsonSchema,
+      decisionsRollupEnabled: decisionsRollupSettingSchema(),
       r2: {
         type: "object",
         title: "Cloudflare R2 media",

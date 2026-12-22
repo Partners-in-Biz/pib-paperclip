@@ -1,4 +1,5 @@
 import type { PaperclipPluginManifestV1 } from "@paperclipai/plugin-sdk";
+import { DECISIONS_ROLLUP_JOB } from "@partnersinbiz/pib-plugin-kit";
 import { instanceConfigSchema } from "./config.js";
 import { NAMESPACE_SLUG, PLUGIN_ID, STUDIO_ASSET_CARD, STUDIO_CANVAS_CARD, STUDIO_EDIT_CARD, STUDIO_GENERATE_CARD, STUDIO_MEDIA_CARD } from "./namespace.js";
 import { STUDIO_TOOLS } from "./tools.js";
@@ -6,7 +7,7 @@ import { STUDIO_TOOLS } from "./tools.js";
 const manifest: PaperclipPluginManifestV1 = {
   id: PLUGIN_ID,
   apiVersion: 1,
-  version: "0.1.121",
+  version: "0.1.122",
   displayName: "Studio",
   description: "Creative assets and image and video generation for people and agents. Every file is saved to private storage and tied to a company, client, project and task. Credits are tracked per client, under monthly caps a company owner sets.",
   author: "Partners in Biz",
@@ -51,6 +52,7 @@ const manifest: PaperclipPluginManifestV1 = {
   },
   tools: STUDIO_TOOLS,
   jobs: [
+    { ...DECISIONS_ROLLUP_JOB },
     {
       jobKey: "process-queue",
       displayName: "Process generations",

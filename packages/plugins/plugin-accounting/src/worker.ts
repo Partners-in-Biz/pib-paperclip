@@ -1,3 +1,4 @@
+import { registerDecisionsRollupJob } from "@partnersinbiz/pib-plugin-kit";
 import {
   definePlugin,
   runWorker,
@@ -767,6 +768,7 @@ const plugin = definePlugin({
     registerModuleWatch(ctx);
     registerRoleWatch(ctx);
 
+    registerDecisionsRollupJob(ctx, PLUGIN_ID);
     ctx.jobs.register("redeliver", () =>
       trackJob(ctx, "redeliver", async () => {
         const result = await redeliverJob(ctx);

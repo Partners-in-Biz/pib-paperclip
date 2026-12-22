@@ -1,3 +1,4 @@
+import { registerDecisionsRollupJob } from "@partnersinbiz/pib-plugin-kit";
 import { runCalendarCheck } from "./calendar-check.js";
 import { runReadinessEscalation } from "./readiness-escalation.js";
 import { setDefaultDestinationsRecord } from "./default-destinations.js";
@@ -796,6 +797,7 @@ const plugin = definePlugin({
     g.action("social.preferences-save", async (params, context) => savePreferencesAction(ctx, context, objectParams(params)));
     for (const routeKey of API_ROUTE_KEYS) g.apiRoute(routeKey, (input, check) => handleApiRoute(ctx, input, check));
 
+    registerDecisionsRollupJob(ctx, PLUGIN_ID);
     registerJob(ctx, "publish-due", () => publishDueJob(ctx, ensure));
     registerJob(ctx, "refresh-tokens", async () => {
       const summary = await refreshTokensJob(ctx, ensure, (companyId) => hourlyUpkeep(ctx, companyId));

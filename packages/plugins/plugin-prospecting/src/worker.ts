@@ -3,6 +3,7 @@
  * answers erasure requests and reports its counts. ICP tools (W1-12), source runs (W1-16), the filter (W1-18) and the
  * scorer (W1-19) build on this. It never sends mail, never writes the CRM and never spends.
  */
+import { registerDecisionsRollupJob } from "@partnersinbiz/pib-plugin-kit";
 import { definePlugin, runWorker, type PluginContext, type PluginPerformActionContext } from "@paperclipai/plugin-sdk";
 import { createAccessGuard, createSkillSyncer, registerCompanyBootstrap, registerCrmProjection, trackJob } from "@partnersinbiz/pib-plugin-kit";
 import { PROSPECTING_ACCESS_TABLE } from "./access-table.js";
@@ -98,6 +99,7 @@ const plugin = definePlugin({
     // Promotion of an approved tranche into the CRM (W1-22): Campaigns asks, the person's page sends the CRM import.
     registerPromoteRoute(ctx);
     // The daily purge of unpromoted candidates (W1-24): 30 days, a tombstone hash stays.
+    registerDecisionsRollupJob(ctx, PLUGIN_ID);
     ctx.jobs.register(PURGE_JOB_KEY, async (job) => {
       const result = await trackJob(ctx, PURGE_JOB_KEY, () => purgeCandidates(ctx));
       ctx.logger.info("Prospecting purge finished", { purged: result.purged, more: result.more, trigger: job.trigger });

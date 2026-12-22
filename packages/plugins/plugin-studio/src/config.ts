@@ -4,7 +4,7 @@
  * set on the Studio page by a company owner and apply to the next generation.
  */
 import type { JsonSchema, PluginContext } from "@paperclipai/plugin-sdk";
-import { SecretResolver, secretField } from "@partnersinbiz/pib-plugin-kit";
+import { decisionsRollupSettingSchema, SecretResolver, secretField } from "@partnersinbiz/pib-plugin-kit";
 import { StudioError } from "./errors.js";
 import type { PrivateBucket } from "./storage.js";
 
@@ -66,6 +66,7 @@ export function instanceConfigSchema(): JsonSchema {
           pixabayApiKey: secretField("Pixabay API key", "Optional free Pixabay API key (pixabay.com/api/docs) for commercial-safe B-roll video & photo search."),
         },
       },
+      decisionsRollupEnabled: decisionsRollupSettingSchema(),
       financeEmit: {
         type: "boolean",
         title: "Report spend to Finance",

@@ -219,9 +219,12 @@ describe("the own-checks run line", () => {
 describe("the trigger label", () => {
   it("wraps every handler passed to ctx.jobs.register", async () => {
     const s = await setup();
-    expect(s.registered()).toBe(Object.values(JOBS).length);
-    expect(s.jobs.size).toBe(Object.values(JOBS).length);
-    expect([...s.jobs.values()].filter(isJobHandler)).toHaveLength(Object.values(JOBS).length);
+    // Every JOBS entry plus the kit's decisions-spend-rollup job.
+    const total = Object.values(JOBS).length + 1;
+    expect(s.registered()).toBe(total);
+    expect(s.jobs.size).toBe(total);
+    expect(s.jobs.has("decisions-spend-rollup")).toBe(true);
+    expect([...s.jobs.values()].filter(isJobHandler)).toHaveLength(total);
   });
 
   it("is job for the healthAlerts and credentialsCheck job handlers", async () => {

@@ -1,3 +1,4 @@
+import { registerDecisionsRollupJob } from "@partnersinbiz/pib-plugin-kit";
 import { stickerFromAsset } from "./sticker.js";
 import { definePlugin, runWorker, type PluginContext, type PluginPerformActionContext, type ToolRunContext } from "@paperclipai/plugin-sdk";
 import { registerSocialMediaSync } from "./social-media-sync.js";
@@ -935,6 +936,7 @@ const plugin = definePlugin({
     const mattes = createMatteTicker(ctx, { executor: createMatteExecutor() });
     // The one-minute job also runs the matte tick (its own try/catch) and keeps share pages fresh (new preview links)
     // and deletes revoked or expired ones.
+    registerDecisionsRollupJob(ctx, PLUGIN_ID);
     ctx.jobs.register("process-queue", () => processQueueJob({ processQueue: () => processQueue(ctx), matteTick: () => mattes.tick(), publishShares, logger: ctx.logger }));
     // Video renders (PAR-8276 A7a/A7b): one runner per worker. It recovers renders a dead worker left behind now and on
     // every tick, then claims the oldest queued render and runs the pipeline (download, compile, run, verify, upload).

@@ -23,7 +23,7 @@ describe("Prospecting manifest 0.19.0", () => {
   it("is the kit's PIB_PLUGINS.prospecting, a guarded plugin, at one version everywhere", () => {
     expect(PLUGIN_ID).toBe(PIB_PLUGINS.prospecting);
     expect(isGuardedPlugin(PLUGIN_ID)).toBe(true);
-    expect([manifest.version, PLUGIN_VERSION, pkg.version]).toEqual(["0.19.0", "0.19.0", "0.19.0"]);
+    expect([manifest.version, PLUGIN_VERSION, pkg.version]).toEqual(["0.20.0", "0.20.0", "0.20.0"]);
   });
 
   it("declares exactly the wave 1 capabilities: outbound HTTP and secrets only for the scorer; no webhooks, routes, mail or CRM writes", () => {
@@ -33,7 +33,7 @@ describe("Prospecting manifest 0.19.0", () => {
   });
 
   it("declares the purge job, the queued native run job (W2-08) and the spend sweeper (W2-16)", () => {
-    expect(manifest.jobs?.map((j) => [j.jobKey, j.schedule])).toEqual([["purge-candidates", "20 2 * * *"], ["run-native-sources", "* * * * *"], ["sweep-spend-reservations", "*/5 * * * *"]]);
+    expect(manifest.jobs?.map((j) => [j.jobKey, j.schedule])).toEqual([["decisions-spend-rollup", "15 1 * * *"], ["purge-candidates", "20 2 * * *"], ["run-native-sources", "* * * * *"], ["sweep-spend-reservations", "*/5 * * * *"]]);
   });
 
   it("the Companies House key is a secret-ref field only (W2-08)", () => {

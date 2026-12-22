@@ -5,7 +5,7 @@
  * saved config row). Secrets are secret-refs resolved at call time.
  */
 import type { JsonSchema, PluginContext } from "@paperclipai/plugin-sdk";
-import { jevConfigSchema, oauthCallbackUrl, readConfig, secretField, SecretResolver } from "@partnersinbiz/pib-plugin-kit";
+import { decisionsRollupSettingSchema, jevConfigSchema, oauthCallbackUrl, readConfig, secretField, SecretResolver } from "@partnersinbiz/pib-plugin-kit";
 import { DEFAULT_LAUNCH_GATE, LAUNCH_GATES, type LaunchGate } from "./engine/launch.js";
 import { AUTOPILOT_MODES, type AutopilotMode } from "./engine/sprint.js";
 import { DEFAULT_TIMEZONE, validTimezone } from "./engine/time.js";
@@ -92,6 +92,7 @@ export const instanceConfigSchema: JsonSchema = {
       default: [],
     },
     jev: jevConfigSchema() as unknown as JsonSchema,
+    decisionsRollupEnabled: decisionsRollupSettingSchema(),
   },
 };
 

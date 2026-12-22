@@ -1,3 +1,4 @@
+import { registerDecisionsRollupJob } from "@partnersinbiz/pib-plugin-kit";
 import type { PluginApiRequestInput, PluginApiResponse, PluginContext, PluginEvent, PluginPerformActionContext } from "@paperclipai/plugin-sdk";
 import {
   COCKPIT_EVENTS,
@@ -655,6 +656,9 @@ export function registerCockpit(ctx: PluginContext, env: Env = createEnv(ctx)): 
 
   // Every job handler runs under the `job` label, read only by the own-checks log line (run-trigger.ts).
   const registerJob = (key: string, handler: () => Promise<void>) => ctx.jobs.register(key, jobHandler(handler));
+  // The kit's nightly Decisions spend rollup (PAR-21597) registers through the same label.
+  const labelled = Object.create(ctx, { jobs: { value: { ...ctx.jobs, register: (key: string, handler: () => Promise<void>) => registerJob(key, handler) } } }) as typeof ctx;
+  registerDecisionsRollupJob(labelled, PLUGIN_KEY);
   registerJob(JOBS.reemitRoles, async () => {
     const result = await trackJob(ctx, JOBS.reemitRoles, async () => {
       const sent = await reemitRoles(env);

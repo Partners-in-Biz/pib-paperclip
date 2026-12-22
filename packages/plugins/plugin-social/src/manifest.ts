@@ -1,5 +1,5 @@
 import type { PaperclipPluginManifestV1 } from "@paperclipai/plugin-sdk";
-import { COCKPIT_ROUTE, SETUP_STATUS_ROUTE, withMemoryInstruction } from "@partnersinbiz/pib-plugin-kit";
+import { COCKPIT_ROUTE, DECISIONS_ROLLUP_JOB, SETUP_STATUS_ROUTE, withMemoryInstruction } from "@partnersinbiz/pib-plugin-kit";
 import { buildInstanceConfigSchema, DEFAULT_TIMEZONE } from "./config.js";
 import { SOCIAL_AGENT_CAPABILITIES, SOCIAL_AGENT_ICON, SOCIAL_AGENT_NAME, SOCIAL_HIRE_INSTRUCTIONS, SOCIAL_HIRE_ROLE } from "./hire.js";
 import { FEATURE_VIDEO_ROUTINE_KEY, PLAN_ROUTINE_KEY, PLUGIN_ID, REDDIT_ROUTINE_KEY, SOCIAL_AGENT_KEY, SOCIAL_PROJECT_KEY } from "./platforms.js";
@@ -20,7 +20,7 @@ import { SOCIAL_TOOLS } from "./tools.js";
 const manifest: PaperclipPluginManifestV1 = {
   id: PLUGIN_ID,
   apiVersion: 1,
-  version: "0.27.9",
+  version: "0.28.0",
   displayName: "Social",
   description:
     "Connect social accounts for PiB's own work or one CRM client at a time (Meta, LinkedIn, X, TikTok, YouTube, Pinterest, Reddit, Bluesky, Mastodon, Dribbble), draft posts, approve them (a team member by default; a client can approve on a link) and publish on schedule with retries. Inbox triage; Growth Lab. " +
@@ -55,6 +55,8 @@ const manifest: PaperclipPluginManifestV1 = {
     "plugin.state.write",
     "http.outbound",
     "jobs.schedule",
+    // The nightly Gemini Decisions spend rollup (PAR-21483 T3b). Stop-first.
+    "finance.events.create",
     "events.subscribe",
     "events.emit",
     "api.routes.register",
@@ -69,6 +71,7 @@ const manifest: PaperclipPluginManifestV1 = {
   },
   tools: SOCIAL_TOOLS,
   jobs: [
+    { ...DECISIONS_ROLLUP_JOB },
     {
       jobKey: "publish-due",
       displayName: "Publish due posts",
