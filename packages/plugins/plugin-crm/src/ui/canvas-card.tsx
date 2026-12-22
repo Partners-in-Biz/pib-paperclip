@@ -7,7 +7,7 @@
  * see. The node stores ids only; nothing from the node is drawn but through the card.
  */
 import { useEffect, useMemo, useRef } from "react";
-import type { PluginCanvasNodeProps } from "@paperclipai/plugin-sdk/ui";
+import { useHostNavigation, type PluginCanvasNodeProps } from "@paperclipai/plugin-sdk/ui";
 import { createCardBatcher, EntityCanvasCard, type CardBatcher, type CardsResolve } from "@partnersinbiz/pib-plugin-ui";
 import { CARD_COMPANY, CARD_CONTACT } from "../card-types.js";
 import { useCardsResolve } from "./actions.js";
@@ -26,9 +26,10 @@ function useBoardBatcher(key: string): CardBatcher {
 }
 
 function CrmCard({ props, type, kindLabel }: { props: PluginCanvasNodeProps; type: string; kindLabel: string }) {
+  const { linkProps } = useHostNavigation();
   const batcher = useBoardBatcher(`${props.context?.companyId ?? ""}\u0000${props.boardId}`);
   const id = props.assetId?.trim() ?? "";
-  return <EntityCanvasCard batcher={id ? batcher : NO_ID} type={type} id={id || "none"} kindLabel={kindLabel} />;
+  return <EntityCanvasCard linkProps={linkProps} batcher={id ? batcher : NO_ID} type={type} id={id || "none"} kindLabel={kindLabel} />;
 }
 
 export function CrmCompanyCard(props: PluginCanvasNodeProps) {

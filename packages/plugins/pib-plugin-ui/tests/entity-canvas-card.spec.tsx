@@ -23,9 +23,12 @@ afterEach(() => {
 
 const summary = (id: string, extra: Record<string, unknown> = {}) => ({ type: "card-company", id, title: `Company ${id}`, href: `/crm?client=company:${id}`, ...extra });
 
+// Stands in for the host: it adds the company prefix.
+const linkProps = (to: string) => ({ href: `/PAR${to}` });
+
 async function draw(resolve: CardsResolve, id = "c1") {
   const batcher = createCardBatcher(resolve);
-  act(() => root.render(<EntityCanvasCard batcher={batcher} type="card-company" id={id} />));
+  act(() => root.render(<EntityCanvasCard batcher={batcher} type="card-company" id={id} linkProps={linkProps} />));
   await act(async () => {
     await vi.advanceTimersByTimeAsync(40);
   });
@@ -104,10 +107,10 @@ describe("text only", () => {
     expect(container.textContent).toContain(html);
     expect(container.querySelector("a")).toBeNull();
   });
-  it("draws Open with the href, at most four meta rows", async () => {
+  it("draws Open with the host's prefixed href, at most four meta rows", async () => {
     const meta = Array.from({ length: 6 }, (_, i) => ({ label: `L${i}`, value: `V${i}` }));
     await draw(async () => ({ cards: [summary("c1", { meta })] }));
-    expect(container.querySelector("a")?.getAttribute("href")).toBe("/crm?client=company:c1");
+    expect(container.querySelector("a")?.getAttribute("href")).toBe("/PAR/crm?client=company:c1");
     expect(container.querySelectorAll("dt")).toHaveLength(4);
   });
   for (const href of ["/\t/evil.example", "/\n/evil.example", "/\r/evil.example"]) {

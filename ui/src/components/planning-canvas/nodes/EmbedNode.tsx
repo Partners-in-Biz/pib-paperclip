@@ -1,6 +1,7 @@
 import { memo, useMemo } from "react";
 import type { PlanningCanvasEmbedData } from "@paperclipai/shared";
 import { PluginSlotMount, usePluginSlots } from "@/plugins/slots";
+import { useCompany } from "@/context/CompanyContext";
 import { useMemberRestrictionGate } from "@/hooks/useMemberRestrictionGate";
 import { useLatestCanvas } from "@/components/planning-canvas/nodes/canvas-context";
 import { PlaceholderCard } from "@/components/planning-canvas/nodes/node-renderers";
@@ -19,6 +20,8 @@ import { useCanvasPluginProps } from "@/components/planning-canvas/nodes/useCanv
  */
 export const EmbedNode = memo(function EmbedNode({ nodeKey, data, isSelected }: { nodeKey: string; data: PlanningCanvasEmbedData; isSelected: boolean }) {
   const c = useLatestCanvas().current;
+  // Plugin links (`useHostNavigation`) need the prefix: without it they open "Organization not found".
+  const companyPrefix = useCompany().selectedCompany?.issuePrefix ?? null;
   const { slots } = usePluginSlots({ slotTypes: ["canvasNode"], companyId: c.selectedCompanyId });
   const gate = useMemberRestrictionGate(c.selectedCompanyId);
   const slot = useMemo(() => slots.find((s) => s.pluginKey === data.plugin && s.id === data.type), [slots, data.plugin, data.type]);
@@ -46,7 +49,7 @@ export const EmbedNode = memo(function EmbedNode({ nodeKey, data, isSelected }: 
     <div className="h-full min-w-0 overflow-hidden rounded-xl" data-canvas-embed={data.plugin}>
       <PluginSlotMount
         slot={slot}
-        context={{ companyId: c.selectedCompanyId, projectId: board.boardProjectId, entityId: board.boardId }}
+        context={{ companyId: c.selectedCompanyId, companyPrefix, projectId: board.boardProjectId, entityId: board.boardId }}
         componentProps={{ ...board, nodeKey, assetId: data.assetId ?? null, props: data.props }}
         fallback={<PlaceholderCard kind="embed" label="Plugin not installed" />}
       />
