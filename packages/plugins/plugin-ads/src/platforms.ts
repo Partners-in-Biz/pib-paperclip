@@ -4,7 +4,7 @@
  */
 
 export const PLUGIN_ID = "partnersinbiz.ads";
-export const PLUGIN_VERSION = "0.6.5";
+export const PLUGIN_VERSION = "0.7.0";
 /** Managed project that holds PiB's own ads work (a client's work goes in the client's own project). */
 export const ADS_PROJECT_KEY = "ads";
 export const ADS_ROLE_KEY = "ads-manager";
@@ -37,7 +37,7 @@ export function platformLabel(platform: StoredPlatform): string {
 }
 
 /** What a person can ask to change. `creative_check` changes nothing: it only clears ad copy. */
-export const PROPOSAL_KINDS = ["create_campaign", "change_budget", "pause_campaign", "resume_campaign", "create_ad_set", "create_ad_creative", "create_ad", "creative_check", "create_ad_group", "add_keywords", "create_responsive_search_ad"] as const;
+export const PROPOSAL_KINDS = ["create_campaign", "change_budget", "pause_campaign", "resume_campaign", "create_ad_set", "create_ad_creative", "create_ad", "creative_check", "create_ad_group", "add_keywords", "create_responsive_search_ad", "create_campaign_set"] as const;
 export type ProposalKind = (typeof PROPOSAL_KINDS)[number];
 
 export const PROPOSAL_KIND_LABELS: Record<ProposalKind, string> = {
@@ -52,10 +52,11 @@ export const PROPOSAL_KIND_LABELS: Record<ProposalKind, string> = {
   create_ad_group: "New ad group",
   add_keywords: "Add keywords",
   create_responsive_search_ad: "New responsive search ad",
+  create_campaign_set: "Whole new campaign",
 };
 
 /** Kinds that put money at risk (they can raise spend), so a budget cap check and an approval apply. */
-export const SPEND_KINDS: ProposalKind[] = ["create_campaign", "change_budget", "resume_campaign", "create_ad_set"];
+export const SPEND_KINDS: ProposalKind[] = ["create_campaign", "change_budget", "resume_campaign", "create_ad_set", "create_campaign_set"];
 
 export const PROPOSAL_STATUSES = [
   "needs_changes",

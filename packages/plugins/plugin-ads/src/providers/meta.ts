@@ -390,6 +390,14 @@ export const metaProvider: AdsProvider = {
     if (res.success === false) throw new ProviderError("Meta did not accept the budget change.");
   },
 
+  async adImages(env, token, account, hashes) {
+    if (!hashes.length) return [];
+    const rows = await pages<Record<string, unknown>>(env, token, `/${actId(account.externalId)}/adimages`, { fields: "hash,permalink_url,status", hashes: JSON.stringify(hashes), limit: 200 }, "Meta ad images");
+    return rows
+      .filter((r) => str(r.hash) && str(r.status).toUpperCase() !== "DELETED")
+      .map((r) => ({ hash: str(r.hash), url: str(r.permalink_url).startsWith("https://") ? str(r.permalink_url) : null }));
+  },
+
   async uploadAdImage(env, token, account, { filename, imageBase64 }) {
     const images = await post<{ images?: Record<string, { hash?: string }> }>(
       env,

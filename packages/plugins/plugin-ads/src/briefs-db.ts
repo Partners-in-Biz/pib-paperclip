@@ -174,6 +174,64 @@ export async function saveBrief(ctx: PluginContext, companyId: string, read: Bri
   return res.rowCount > 0;
 }
 
+/** Hands a draft to a proposal, so its content and sources stop moving. False when it is no longer the draft that was read. */
+export async function claimBrief(ctx: PluginContext, companyId: string, read: BriefRow, proposalId: string): Promise<boolean> {
+  const res = await ctx.db.execute(
+    `UPDATE ${table(ctx, "ad_briefs")} SET status = 'proposed', proposal_id = $4, revision = revision + 1, updated_at = now()
+     WHERE company_id = $1 AND id = $2 AND revision = $3::int AND status = 'draft' AND campaign_external_id IS NULL`,
+    [companyId, read.id, read.revision, proposalId],
+  );
+  return res.rowCount > 0;
+}
+
+/** Saves a revision's changes to the brief its proposal holds. False when it changed since it was read. */
+export async function saveProposedBrief(ctx: PluginContext, companyId: string, read: BriefRow, proposalId: string, next: BriefContent): Promise<boolean> {
+  const res = await ctx.db.execute(
+    `UPDATE ${table(ctx, "ad_briefs")} SET title = $5, goal = $6, account_id = $7::text, inputs = $8::jsonb, angles = $9::jsonb, draft_ads = $10::jsonb, revision = revision + 1, updated_at = now()
+     WHERE company_id = $1 AND id = $2 AND revision = $3::int AND proposal_id = $4 AND status = 'proposed'`,
+    [companyId, read.id, read.revision, proposalId, next.title, next.goal, next.account_id, JSON.stringify(next.inputs), JSON.stringify(next.angles), JSON.stringify(next.draft_ads)],
+  );
+  return res.rowCount > 0;
+}
+
+/** Gives one brief back when its proposal could not be saved. */
+export async function unclaimBrief(ctx: PluginContext, companyId: string, briefId: string, proposalId: string): Promise<void> {
+  await ctx.db.execute(
+    `UPDATE ${table(ctx, "ad_briefs")} SET status = 'draft', proposal_id = NULL, revision = revision + 1, updated_at = now() WHERE company_id = $1 AND id = $2 AND proposal_id = $3 AND status = 'proposed'`,
+    [companyId, briefId, proposalId],
+  );
+}
+
+/**
+ * Briefs whose proposal ended without running are drafts again. Also run hourly, so a stop between the two writes does not strand a brief; one whose
+ * proposal was never saved is freed after an hour.
+ */
+export async function releaseEndedBriefs(ctx: PluginContext, companyId: string): Promise<number> {
+  const res = await ctx.db.execute(
+    `UPDATE ${table(ctx, "ad_briefs")} AS b SET status = 'draft', proposal_id = NULL, revision = b.revision + 1, updated_at = now()
+     WHERE b.company_id = $1 AND b.status = 'proposed' AND b.campaign_external_id IS NULL AND (
+       EXISTS (SELECT 1 FROM ${table(ctx, "proposals")} p WHERE p.company_id = b.company_id AND p.id = b.proposal_id AND p.status IN ('rejected', 'cancelled', 'expired'))
+       OR (b.updated_at < now() - interval '1 hour' AND NOT EXISTS (SELECT 1 FROM ${table(ctx, "proposals")} p WHERE p.company_id = b.company_id AND p.id = b.proposal_id)))`,
+    [companyId],
+  );
+  return res.rowCount;
+}
+
+/** A person made the campaign by hand from this proposal: the brief has its campaign. */
+export async function markBriefBuilt(ctx: PluginContext, companyId: string, proposalId: string): Promise<void> {
+  await ctx.db.execute(`UPDATE ${table(ctx, "ad_briefs")} SET status = 'built', revision = revision + 1, updated_at = now() WHERE company_id = $1 AND proposal_id = $2 AND status = 'proposed'`, [companyId, proposalId]);
+}
+
+/** Whether another proposal that can still run asks for a campaign with this name on the account. */
+export async function activeProposalNamed(ctx: PluginContext, companyId: string, accountId: string, name: string, exceptProposalId: string | null): Promise<boolean> {
+  const rows = await ctx.db.query<Raw>(
+    `SELECT 1 AS one FROM ${table(ctx, "proposals")} WHERE company_id = $1 AND account_id = $2 AND kind IN ('create_campaign', 'create_campaign_set') AND status IN ('needs_changes', 'in_review', 'approved', 'executing')
+     AND lower(payload->>'name') = lower($3) AND id <> COALESCE($4::text, '') LIMIT 1`,
+    [companyId, accountId, name, exceptProposalId],
+  );
+  return rows.length > 0;
+}
+
 /** Adds a source under the brief's own scope, while the brief is still a draft. Null when it no longer is. */
 export async function insertSource(ctx: PluginContext, companyId: string, briefId: string, s: NewSource, addedBy: string): Promise<string | null> {
   const id = randomUUID();

@@ -58,8 +58,12 @@ export interface Normalized {
   addition: SpendAddition | null;
   creative: Creative | null;
   /** Further copy lines the precheck must read too (an RSA has up to 19 texts; `creative` carries only the first few). */
-  extraCopy?: Array<{ where: string; field: "headline" | "description"; text: string }>;
+  extraCopy?: Array<{ where: string; field: "headline" | "primaryText" | "description"; text: string }>;
+  /** The images of a whole campaign as the ad account has them, for the approval card (links are shown, not approved). */
+  images?: Array<{ hash: string; url: string | null }>;
   specialAdCategories: string[];
+  /** The revision of the brief a whole campaign was built from. */
+  briefRevision?: number;
 }
 
 function creativeFrom(raw: unknown): Creative | null {
@@ -535,7 +539,8 @@ export async function normalizeProposal(rt: AdsRuntime, scope: ScopeRow, input: 
       specialAdCategories: [],
     };
   }
-  // creative_check
+  // A kind with no branch here must not be read as ad copy. A whole campaign is built from its brief (campaign-set.ts).
+  if (kind !== "creative_check") throw new AdsError(`There is no way to build a "${kind}" proposal here.`, "kind_unchecked");
   const platform = optionalString(input, "platform", 10) ?? "meta";
   if (platform !== "meta" && platform !== "google") throw new AdsError("platform must be meta or google");
   const creative = creativeFrom(input.creative);

@@ -1,5 +1,9 @@
 # Ads changelog
 
+## 0.7.0
+
+- (PAR-22252): new proposal kind `create_campaign_set`: one approval for a whole Meta campaign (one ad set, 1 to 6 image ads), built from a brief and checked again before a run. The image check and the duplicate-name check read the ad account live. Running it comes in the next version; until then a run is refused before anything is sent. An unknown proposal kind now throws in every check instead of passing. Migration 015 only widens the kind check. No capability change. Rollback: deploy the version before; the migration may stay, but first cancel any open `create_campaign_set` proposal, which older code cannot show.
+
 ## 0.6.5
 
 - A call limited to a person's own companies now names that person when the run is someone else's, with the way out (take the task over, or change access in Setup under People). Who is allowed or refused is unchanged (PAR-22316, kit 0.58.1).

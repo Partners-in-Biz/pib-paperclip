@@ -3,6 +3,7 @@ import { teamAgentId, type TeamRoleKey } from "@partnersinbiz/pib-plugin-kit";
 import type { PluginContext } from "@paperclipai/plugin-sdk";
 import { daysBetween } from "./dates.js";
 import type { ApprovalRow, ProposalRow, ScopeRow } from "./db.js";
+import { AdsError } from "./domain.js";
 import type { ProposalKind } from "./platforms.js";
 
 /** The team role whose agent may approve, as the owner's delegate, a proposal within the owner threshold. */
@@ -29,7 +30,9 @@ export function ownerThresholdMinor(scope: Pick<ScopeRow, "currency" | "owner_th
   return scope.currency === "ZAR" ? DEFAULT_OWNER_THRESHOLD_MINOR : 0;
 }
 
-/** Lifetime budget for a proposal, null when unbounded. */
+const UNBOUNDED_KINDS: readonly ProposalKind[] = ["create_ad_set", "create_ad_creative", "create_ad", "create_ad_group", "add_keywords", "create_responsive_search_ad"];
+
+/** Lifetime budget for a proposal, null when unbounded. Throws for a kind with no branch here. */
 export function lifetimeBudgetMinor(p: Pick<ProposalRow, "kind" | "payload" | "impact">): number | null {
   const x = p.payload;
   const impact = p.impact;
@@ -90,17 +93,24 @@ export function lifetimeBudgetMinor(p: Pick<ProposalRow, "kind" | "payload" | "i
     return campaignTotal + adSetsTotal;
   }
 
-  return null;
+  // The brief's whole budget: the daily budget is that total over its days, rounded down.
+  if (p.kind === "create_campaign_set") {
+    return typeof x.totalBudgetMinor === "number" && Number.isFinite(x.totalBudgetMinor) && x.totalBudgetMinor > 0 ? x.totalBudgetMinor : null;
+  }
+
+  // No lifetime is worked out for these: unbounded, so the owner decides.
+  if (UNBOUNDED_KINDS.includes(p.kind)) return null;
+  throw new AdsError(`No lifetime budget rule exists for "${p.kind}", so nobody can be asked to approve it.`, "lifetime_unchecked");
 }
 
 /**
  * Kinds that can raise spend: only the owner (Peet, a person) approves them, whatever the amount or currency (PAR-6684). Pause and a true budget
  * decrease keep the role route. A kind here that is also in SPEND_KINDS needs a branch in `assertPlatformCapsFor` (PAR-3765).
  */
-export const SPEND_RAISING_KINDS: readonly ProposalKind[] = ["create_campaign", "create_ad_set", "resume_campaign", "change_budget", "create_ad_group", "add_keywords", "create_responsive_search_ad", "create_ad"];
+export const SPEND_RAISING_KINDS: readonly ProposalKind[] = ["create_campaign", "create_ad_set", "resume_campaign", "change_budget", "create_ad_group", "add_keywords", "create_responsive_search_ad", "create_ad", "create_campaign_set"];
 
 /** Kinds that create something on the platform: always created PAUSED. */
-export const CREATE_KINDS: readonly ProposalKind[] = ["create_campaign", "create_ad_set", "create_ad_creative", "create_ad", "create_ad_group", "add_keywords", "create_responsive_search_ad"];
+export const CREATE_KINDS: readonly ProposalKind[] = ["create_campaign", "create_ad_set", "create_ad_creative", "create_ad", "create_ad_group", "add_keywords", "create_responsive_search_ad", "create_campaign_set"];
 
 /**
  * Whether a proposal can raise spend. change_budget is a decrease only when the new and the current daily budget are both numbers and new < current;

@@ -430,6 +430,13 @@ describe("Google Ads: changing (only ever called from an approved proposal)", ()
     expect(result).toEqual({ imageHash: "hash-bytes-1" });
   });
 
+  it("looks up images by hash in this ad account; a deleted one does not count", async () => {
+    const { fetchImpl, seen } = scripted([[/GET .*\/act_123456\/adimages/, { body: { data: [{ hash: "h1", permalink_url: "https://www.facebook.com/ads/image/?d=1", status: "ACTIVE" }, { hash: "h2", status: "DELETED" }] } }]]);
+    expect(await metaProvider.adImages!(env(metaApp(), fetchImpl), token, accountRef, ["h1", "h2", "h3"])).toEqual([{ hash: "h1", url: "https://www.facebook.com/ads/image/?d=1" }]);
+    expect(new URL(seen[0]!.url).searchParams.get("hashes")).toBe('["h1","h2","h3"]');
+    expect(seen[0]!.url).not.toContain(token.accessToken);
+  });
+
   it("uploads a video and returns the id", async () => {
     const { fetchImpl, seen } = scripted([[/POST .*\/act_123456\/advideos/, { body: { id: "vid-123" } }]]);
     const result = await metaProvider.uploadAdVideo(env(metaApp(), fetchImpl), token, accountRef, { videoUrl: "https://example.test/video.mp4", title: "My video" });

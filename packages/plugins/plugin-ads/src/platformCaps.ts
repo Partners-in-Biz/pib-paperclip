@@ -90,7 +90,7 @@ async function accountOrRefuse(rt: AdsRuntime, accountId: unknown): Promise<Acco
 export async function assertPlatformCapsFor(rt: AdsRuntime, kind: ProposalKind, payload: Record<string, unknown>, spendKinds: readonly ProposalKind[] = SPEND_KINDS): Promise<void> {
   if (!spendKinds.includes(kind)) return;
 
-  if (kind === "create_campaign") {
+  if (kind === "create_campaign" || kind === "create_campaign_set") {
     await assertPlatformCaps(rt, await accountOrRefuse(rt, payload.accountId), null);
   } else if (kind === "change_budget" || kind === "create_ad_set") {
     await assertPlatformCaps(rt, await accountOrRefuse(rt, payload.accountId), String(payload.campaignExternalId));

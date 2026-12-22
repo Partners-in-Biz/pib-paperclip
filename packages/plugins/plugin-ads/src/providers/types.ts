@@ -291,6 +291,8 @@ export interface AdsProvider {
   activateCampaignChildren?(env: ProviderEnv, token: TokenBundle, account: AccountRef, campaignExternalId: string): Promise<ChildActivation>;
   /** Write: the campaign's daily budget. Refuses a budget shared with other campaigns, or set on ad sets. */
   setCampaignBudget(env: ProviderEnv, token: TokenBundle, account: AccountRef, campaignExternalId: string, dailyBudgetMinor: number): Promise<void>;
+  /** Read: which of these image hashes are in this ad account, with a link to look at each. Optional: a platform without it cannot have a whole campaign proposed. */
+  adImages?(env: ProviderEnv, token: TokenBundle, account: AccountRef, hashes: string[]): Promise<Array<{ hash: string; url: string | null }>>;
   /** Write: upload an image for ads. Returns the image hash. */
   uploadAdImage(env: ProviderEnv, token: TokenBundle, account: AccountRef, params: { filename: string; imageBase64: string }): Promise<{ imageHash: string }>;
   /** Write: upload a video for ads. Returns the video id. */

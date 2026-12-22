@@ -43,6 +43,14 @@ export async function assertCampaignCap(rt: AdsRuntime, kind: ProposalKind, payl
     if (daily > capMinor) throw new AdsError(`One day of this budget (${daily}) is more than the campaign's cap (${capMinor}, minor units).`, "over_campaign_cap");
     return;
   }
+  if (kind === "create_campaign_set") {
+    // Also created paused, but here the cap is not optional: running it writes the cap row right after the campaign.
+    const [capMinor, daily, total] = [payload.capMinor, payload.dailyBudgetMinor, payload.totalBudgetMinor].map((v) => (typeof v === "number" && Number.isFinite(v) && v > 0 ? v : null));
+    if (!capMinor || !daily || !total) throw new AdsError("A whole campaign needs a budget and a hard cap before it can be proposed or run.", "no_campaign_cap");
+    if (capMinor > total) throw new AdsError(`The campaign's cap (${capMinor}) is more than its total budget (${total}, minor units).`, "over_campaign_cap");
+    if (daily > capMinor) throw new AdsError(`One day of this budget (${daily}) is more than the campaign's cap (${capMinor}, minor units).`, "over_campaign_cap");
+    return;
+  }
   const reads = new Map<string, Promise<{ rows: Array<{ campaignExternalId: string; spendMinor: number }> }>>();
   for (const check of checksOf(kind, payload)) {
     const account = check.accountId ? await getAccount(rt.ctx, rt.companyId, check.accountId) : null;

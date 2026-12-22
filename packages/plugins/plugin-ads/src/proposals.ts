@@ -9,7 +9,9 @@
 import { randomUUID } from "node:crypto";
 import type { PluginContext, PluginEvent } from "@paperclipai/plugin-sdk";
 import { approvalReviewerBrief, openApprovalIssue, readCompanyRoles, reopenApprovalForPerson, resolveApprover, wakeIssue } from "@partnersinbiz/pib-plugin-kit";
+import { claimBrief, getBrief, listSources, markBriefBuilt, releaseEndedBriefs, saveProposedBrief, unclaimBrief } from "./briefs-db.js";
 import { capImpact } from "./budgets.js";
+import { assertApproverMaySetCap, normalizeCampaignSet, revisedBrief } from "./campaign-set.js";
 import { assertClientAdsService } from "./client-service.js";
 import { checkCreative } from "./creative.js";
 import {
@@ -62,9 +64,16 @@ function wakeCauseOf(actor: ProposalActor): WakeCause {
 
 const hashOf = (kind: string, scopeKey: string, accountId: string | null, payload: Record<string, unknown>) => sha256(canonicalJson({ kind, scopeKey, accountId, payload })).slice(0, 40);
 
+/** Kinds that follow the scope's own sign-off setting. */
+const SCOPE_SIGNOFF_KINDS: readonly ProposalKind[] = ["create_campaign", "change_budget", "resume_campaign", "create_ad_set", "create_ad_creative", "create_ad", "creative_check", "create_responsive_search_ad", "create_campaign_set"];
+
+/** Kinds that may come without ad copy; any other kind without copy to check is refused. */
+const COPY_OPTIONAL_KINDS: readonly ProposalKind[] = ["create_campaign", "change_budget", "pause_campaign", "resume_campaign", "create_ad_set", "create_ad", "create_ad_group", "add_keywords"];
+
 /** Who must say yes: PiB's owner always; the client too when the scope asks for it and the change adds spend or is the client's copy. A pause needs only the owner. Ad groups and keywords need only the owner (non-spend). A responsive search ad follows the scope's sign-off like other ad copy: it is created paused, so it is not a spend kind. */
 export function signoffsFor(scope: Pick<ScopeRow, "signoffs">, kind: ProposalKind): Role[] {
   if (kind === "pause_campaign" || kind === "create_ad_group" || kind === "add_keywords") return ["owner"];
+  if (!SCOPE_SIGNOFF_KINDS.includes(kind)) throw new AdsError(`Nobody is named to approve a "${kind}" change, so it cannot be proposed.`, "signoffs_unchecked");
   return scope.signoffs === "owner_client" ? ["owner", "client"] : ["owner"];
 }
 
@@ -74,7 +83,7 @@ function withOwnerRoute(scope: ScopeRow, kind: ProposalKind, payload: Record<str
   return { ...snapshot, ownerRoute: route };
 }
 
-async function computeImpact(rt: AdsRuntime, scope: ScopeRow, kind: ProposalKind, addition: Normalized["addition"], payload: Record<string, unknown>) {
+async function computeImpact(rt: AdsRuntime, scope: ScopeRow, { kind, addition, payload, images }: Normalized) {
   const sp = await scopePace(rt, scope);
   const impact = capImpact(sp.pace, sp.today, addition ?? {}, sp.spentTodayMinor);
   const state = SPEND_KINDS.includes(kind) ? impact.state : sp.pace.capMinor === null ? ("no_cap" as const) : ("within" as const);
@@ -89,6 +98,7 @@ async function computeImpact(rt: AdsRuntime, scope: ScopeRow, kind: ProposalKind
     addedThisMonthMinor: impact.addedThisMonthMinor,
     headroomAfterMinor: impact.headroomAfterMinor,
     state,
+    ...(images ? { images } : {}),
   };
   return {
     capState: state,
@@ -97,10 +107,15 @@ async function computeImpact(rt: AdsRuntime, scope: ScopeRow, kind: ProposalKind
 }
 
 function precheckOf(scope: ScopeRow, n: Normalized): Record<string, unknown> {
-  if (!n.creative) return {};
+  if (!n.creative) {
+    if (COPY_OPTIONAL_KINDS.includes(n.kind)) return {};
+    throw new AdsError(`A "${n.kind}" change came without its ad copy, so the copy cannot be checked.`, "copy_unchecked");
+  }
   // The rehearsal platform is checked against Meta's rules.
   const platform = n.platform === "google" ? "google" : "meta";
   const result = checkCreative({ platform, ...n.creative, specialAdCategories: n.specialAdCategories }, { bannedWords: scope.banned_words });
+  // The first ad of a whole campaign: say which ad a finding is about, as the other ads do below.
+  if (n.kind === "create_campaign_set") for (const f of result.findings) if (f.where !== "landingUrl" && f.where !== "copy") f.where = `ad 1 ${f.where}`;
   // A multi-text ad (RSA) carries more copy than `creative` holds: read every other line against the same rules.
   for (const line of n.extraCopy ?? []) {
     for (const f of checkCreative({ platform, [line.field]: line.text, specialAdCategories: n.specialAdCategories }, { bannedWords: scope.banned_words }).findings) {
@@ -156,6 +171,24 @@ async function openApproval(rt: AdsRuntime, p: ProposalRow, scope: ScopeRow, act
   return { id: result.id, assignedTo: result.assignedTo };
 }
 
+/**
+ * Takes the brief out of draft, then saves the proposal, and gives the brief back when that fails. Two proposals for one brief race on the claim:
+ * only one wins. The brief is read again first, so what is claimed is what the payload was built from; sources can move until the claim, so they
+ * are read after it.
+ */
+async function withClaimedBrief(rt: AdsRuntime, n: Normalized, proposalId: string, save: () => Promise<unknown>): Promise<void> {
+  const brief = await getBrief(rt.ctx, rt.companyId, String(n.payload.briefId));
+  const moved = () => new AdsError("The brief changed while this was being proposed. Read it again, then propose it.", "brief_taken");
+  if (!brief || n.briefRevision !== brief.revision || !(await claimBrief(rt.ctx, rt.companyId, brief, proposalId))) throw moved();
+  try {
+    if (!(await listSources(rt.ctx, rt.companyId, brief)).some((s) => s.state === "checked")) throw moved();
+    await save();
+  } catch (error) {
+    await unclaimBrief(rt.ctx, rt.companyId, brief.id, proposalId);
+    throw error;
+  }
+}
+
 /** The agent or person asks for a change. Returns what happens next; refuses what cannot be a proposal. */
 export async function createProposal(rt: AdsRuntime, actor: ProposalActor, input: Record<string, unknown>): Promise<ProposalResult> {
   const scopeKey = typeof input.scopeKey === "string" ? input.scopeKey : "";
@@ -163,15 +196,15 @@ export async function createProposal(rt: AdsRuntime, actor: ProposalActor, input
   const scope = (await getScope(rt.ctx, rt.companyId, scopeKey)) ?? (input.kind === "creative_check" ? await ensureScope(rt.ctx, rt.companyId, scopeKey, "ZAR") : null);
   if (!scope) throw new AdsError(`${scopeLabelOf(scopeKey)} has no ad account registered yet, so there is nothing to change. Register one (register-ad-account) first.`);
   await assertClientAdsService(rt, scopeKey);
-  const n = await normalizeProposal(rt, scope, input);
+  const n = input.kind === "create_campaign_set" ? await normalizeCampaignSet(rt, scope, input) : await normalizeProposal(rt, scope, input);
   const id = randomUUID();
-  const impact = await computeImpact(rt, scope, n.kind, n.addition, n.payload);
+  const impact = await computeImpact(rt, scope, n);
   await assertPlatformCapsFor(rt, n.kind, { ...n.payload, accountId: n.accountId });
   await assertCampaignCap(rt, n.kind, { ...n.payload, accountId: n.accountId });
   const precheck = precheckOf(scope, n);
   const blockers = (precheck as { blockers?: number }).blockers ?? 0;
   const origin = typeof input.origin === "string" && ["agent", "budget_90", "budget_100", "alert", "human"].includes(input.origin) ? input.origin : actor.userId ? "human" : "agent";
-  await insertProposal(rt.ctx, {
+  const save = () => insertProposal(rt.ctx, {
     id,
     companyId: rt.companyId,
     scopeKey,
@@ -192,6 +225,8 @@ export async function createProposal(rt: AdsRuntime, actor: ProposalActor, input
     expiresAt: new Date(rt.now().getTime() + PROPOSAL_TTL_MS).toISOString(),
     createdBy: actorText(actor),
   });
+  if (n.kind === "create_campaign_set") await withClaimedBrief(rt, n, id, save);
+  else await save();
   await audit(rt.ctx, rt.companyId, { actor: actorText(actor), action: "proposal.created", scopeKey, subject: id, detail: { kind: n.kind, title: n.title, capState: impact.capState, blockers } });
   return startReview(rt, actor, id);
 }
@@ -265,6 +300,7 @@ export async function refreshProposal(rt: AdsRuntime, proposalId: string, cause?
   const state = signoffState(p, await listApprovals(rt.ctx, rt.companyId, p.id), rt.now(), await ownerDelegateAgentId(rt.ctx, rt.companyId));
   if (state.rejected) {
     await updateProposal(rt.ctx, rt.companyId, p.id, { status: "rejected" });
+    if (p.kind === "create_campaign_set") await releaseEndedBriefs(rt.ctx, rt.companyId);
     await closeIssue(rt.ctx, rt.companyId, p.approval_issue_id, "cancelled", `Refused by ${state.rejected.decided_by}${state.rejected.note ? `: ${state.rejected.note}` : ""}. Nothing was changed.`);
     await closeIssue(rt.ctx, rt.companyId, p.client_ask_issue_id, "cancelled", "The change was refused; no need to ask the client.");
     return (await getProposal(rt.ctx, rt.companyId, p.id))!;
@@ -358,6 +394,8 @@ export async function recordSignoff(rt: AdsRuntime, input: SignoffInput): Promis
       throw new AdsError("This goes over the month's cap. Approve it on the Ads page with \"over the cap\" ticked, or refuse it.", "over_cap");
     }
   }
+
+  if (input.decision === "approved" && input.role === "owner" && p.kind === "create_campaign_set" && !byAgent) await assertApproverMaySetCap(rt, `user:${input.userId}`);
 
   if (input.decision === "approved" && p.review_state === "changes") throw new AdsError("The Reviewer asked for changes. Ask the ads agent to revise it first.");
   if (input.decision === "approved" && input.role === "owner" && p.review_state === "pending" && !byAgent) {
@@ -484,6 +522,7 @@ export function inputFromPayload(p: ProposalRow): Record<string, unknown> {
   if (p.kind === "create_campaign") {
     return { kind: p.kind, accountId: x.accountId, name: x.name, objective: x.objective, dailyBudgetMinor: x.dailyBudgetMinor, startDate: x.startDate, endDate: x.endDate, specialAdCategories: x.specialAdCategories, audience: x.audience, creative: x.creative, ...appInput(x.app), ...videoInput(x.video), notes: x.notes, reason: x.reason };
   }
+  if (p.kind === "create_campaign_set") return { kind: p.kind, briefId: x.briefId, name: x.name, notes: x.notes, reason: x.reason };
   if (p.kind === "change_budget") return { kind: p.kind, accountId: x.accountId, campaignExternalId: x.campaignExternalId, newDailyBudgetMinor: x.newDailyBudgetMinor, reason: x.reason };
   if (p.kind === "create_ad_group") return { kind: p.kind, accountId: x.accountId, campaignExternalId: x.campaignExternalId, name: x.name, cpcBidMinor: x.cpcBidMinor, reason: x.reason };
   if (p.kind === "create_responsive_search_ad") return { kind: p.kind, accountId: x.accountId, adGroupExternalId: x.adGroupExternalId, headlines: x.headlines, descriptions: x.descriptions, finalUrl: x.finalUrl, path1: x.path1, path2: x.path2, notes: x.notes, reason: x.reason };
@@ -507,9 +546,15 @@ export async function reviseProposal(rt: AdsRuntime, actor: ProposalActor, propo
     merged[key] = key === "creative" && value && typeof value === "object" && base.creative && typeof base.creative === "object" ? { ...(base.creative as object), ...(value as object) } : value;
   }
   merged.kind = p.kind;
-  const n = await normalizeProposal(rt, scope, merged);
-  const impact = await computeImpact(rt, scope, n.kind, n.addition, n.payload);
+  const brief = p.kind === "create_campaign_set" ? await revisedBrief(rt, p, changes) : null;
+  const n = brief ? await normalizeCampaignSet(rt, scope, merged, { proposalId: p.id, brief: brief.next }) : await normalizeProposal(rt, scope, merged);
+  const impact = await computeImpact(rt, scope, n);
   const precheck = precheckOf(scope, n);
+  if (brief) {
+    await assertCampaignCap(rt, n.kind, n.payload);
+    // The brief first: if this stops before the proposal is saved, the two differ and a run refuses it.
+    if (brief.changed && !(await saveProposedBrief(rt.ctx, rt.companyId, brief.read, p.id, brief.next))) throw new AdsError("The brief changed while you were working on it. Read the proposal again, then revise it.", "brief_taken");
+  }
   const blockers = (precheck as { blockers?: number }).blockers ?? 0;
   const contentHash = hashOf(n.kind, scope.scope_key, n.accountId, n.payload);
   const unchanged = contentHash === p.content_hash;
@@ -585,6 +630,7 @@ export async function cancelProposal(rt: AdsRuntime, actor: ProposalActor, propo
   if (!p) throw new AdsError("That proposal was not found.");
   if (!OPEN_PROPOSAL_STATUSES.includes(p.status)) throw new AdsError(`This proposal is ${p.status}; it cannot be cancelled.`);
   await updateProposal(rt.ctx, rt.companyId, p.id, { status: "cancelled", error: reason?.slice(0, 400) ?? null });
+  if (p.kind === "create_campaign_set") await releaseEndedBriefs(rt.ctx, rt.companyId);
   await audit(rt.ctx, rt.companyId, { actor: actorText(actor), action: "proposal.cancelled", scopeKey: p.scope_key, subject: p.id, detail: { reason: reason?.slice(0, 200) ?? null } });
   const why = `Cancelled${reason ? `: ${reason}` : ""}. Nothing was changed.`;
   await closeIssue(rt.ctx, rt.companyId, p.approval_issue_id, "cancelled", why);
@@ -610,6 +656,7 @@ export async function markDoneManually(rt: AdsRuntime, input: { proposalId: stri
   if (!p) throw new AdsError("That proposal was not found.");
   if (p.status !== "approved") throw new AdsError("Only an approved change can be marked done. Approve it first.");
   await updateProposal(rt.ctx, rt.companyId, p.id, { status: "executed", executedNow: true, execution: { manual: true, by: `user:${input.userId}`, note: input.note?.slice(0, 400) ?? null } });
+  if (p.kind === "create_campaign_set") await markBriefBuilt(rt.ctx, rt.companyId, p.id);
   await audit(rt.ctx, rt.companyId, { actor: `user:${input.userId}`, action: "proposal.done_manually", scopeKey: p.scope_key, subject: p.id, detail: { note: input.note?.slice(0, 200) ?? null } });
   await closeRunIssue(rt.ctx, rt.companyId, p.id, "A person made the change in the ad platform and marked it done.");
   return (await getProposal(rt.ctx, rt.companyId, p.id))!;
@@ -688,6 +735,7 @@ export async function sweepProposals(rt: AdsRuntime): Promise<{ expired: number;
       if (after.status !== before) lapsed += 1;
     }
   }
+  await releaseEndedBriefs(rt.ctx, rt.companyId);
   return { expired, lapsed, interrupted };
 }
 
