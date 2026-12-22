@@ -5,9 +5,10 @@
  * the Hermes gateway (reproduced on the host: the turn's `ping` kept running
  * and its admission stayed `started` after SIGTERM to the client). After a
  * timeout, a no-progress stop or a cancel the adapter now calls the gateway's
- * session.interrupt through `hermes --run-module code -q`.
+ * session.interrupt through `hermes --run-module cProfile <script>`.
  *
- * The fake `hermes` below records that call; the Python script itself runs
+ * PAR-22827: the script must not travel on Hermes' stdin; the host's wrapper
+ * drops it. The fake `hermes` below records the call or runs the Python script
  * against fake Hermes modules (gateway_runtime, gateway_client).
  */
 
@@ -39,7 +40,8 @@ afterEach(async () => {
 
 /**
  * `hermes chat ...`: session banner and init event, then `turn`.
- * `hermes --run-module code -q`: records argv and stdin, answers `interrupt`.
+ * `hermes --run-module <module>`: records argv, then `interrupt` (default: the
+ * answer of a gateway that stopped the turn).
  */
 async function fakeHermes(turn: string, interrupt = `echo 'PCINTERRUPT:{"status": "interrupted", "detail": "running"}'`) {
   const bin = path.join(home, "hermes");
@@ -48,7 +50,6 @@ async function fakeHermes(turn: string, interrupt = `echo 'PCINTERRUPT:{"status"
     `#!/usr/bin/env bash
 if [ "$1" = "--run-module" ]; then
   printf '%s\\n' "$*" > "${home}/interrupt.args"
-  cat > "${home}/interrupt.stdin"
   ${interrupt}
   exit 0
 fi
@@ -60,6 +61,17 @@ ${turn}
   );
   return bin;
 }
+
+/** What the host's `hermes-pc` does: run `hermes` as a background job, which gets /dev/null as stdin. */
+async function backgroundingWrapper(target: string) {
+  const bin = path.join(home, "hermes-pc");
+  await fsp.writeFile(bin, `#!/usr/bin/env bash\n( exec "${target}" "$@" ) &\nwait $!\n`, { mode: 0o755 });
+  return bin;
+}
+
+/** The launcher's `--run-module`, with the fake Hermes modules on sys.path. */
+const runModule = (pyRoot: string) =>
+  `exec python3 -c 'import runpy, sys; sys.path.insert(0, "${pyRoot}"); module = sys.argv[2]; del sys.argv[1:3]; runpy.run_module(module, run_name="__main__", alter_sys=True)' "$@"`;
 
 function makeCtx(command: string, config: Record<string, unknown> = {}) {
   return {
@@ -87,9 +99,9 @@ describe.skipIf(!LINUX)("a killed Hermes run interrupts its gateway turn (PAR-21
     const result = await execute(ctx as never);
 
     expect(result.timedOut).toBe(true);
-    expect((await fsp.readFile(path.join(home, "interrupt.args"), "utf8")).trim()).toBe("--run-module code -q");
-    const stdin = await fsp.readFile(path.join(home, "interrupt.stdin"), "utf8");
-    expect(stdin).toContain(JSON.stringify(["paperclip-interrupt", SESSION, home]));
+    expect((await fsp.readFile(path.join(home, "interrupt.args"), "utf8")).trim()).toMatch(
+      new RegExp(`^--run-module cProfile -o /dev/null \\S+ ${SESSION} ${home}$`),
+    );
     expect(logsOf(ctx)).toContain("Stopped the session's turn in the Hermes gateway (session.interrupt) (running)");
   }, 30_000);
 
@@ -99,7 +111,7 @@ describe.skipIf(!LINUX)("a killed Hermes run interrupts its gateway turn (PAR-21
     const result = await execute(ctx as never);
 
     expect(result.errorCode).toBe("no_progress");
-    expect(await exists(path.join(home, "interrupt.stdin"))).toBe(true);
+    expect(await exists(path.join(home, "interrupt.args"))).toBe(true);
     expect(logsOf(ctx)).toContain("Stopped the session's turn in the Hermes gateway");
   }, 30_000);
 
@@ -112,8 +124,19 @@ describe.skipIf(!LINUX)("a killed Hermes run interrupts its gateway turn (PAR-21
 
     expect(result.timedOut).toBe(false);
     expect(result.signal).toBe("SIGTERM");
-    expect(await exists(path.join(home, "interrupt.stdin"))).toBe(true);
+    expect(await exists(path.join(home, "interrupt.args"))).toBe(true);
     expect(logsOf(ctx)).toContain("Stopped the session's turn in the Hermes gateway");
+  }, 30_000);
+
+  it.skipIf(!HAS_PYTHON)("reaches the gateway through a wrapper that drops stdin (PAR-22827)", async () => {
+    const root = await fakeHermesModules({ session_id: SESSION, running: true, execution_generation: 7, pending: [] });
+    const command = await backgroundingWrapper(await fakeHermes(`while true; do sleep 1; done`, runModule(root)));
+    const ctx = makeCtx(command, { timeoutSec: 2, noProgressTimeoutSec: 0 });
+
+    await execute(ctx as never);
+
+    expect(logsOf(ctx)).toContain("Stopped the session's turn in the Hermes gateway (session.interrupt) (running)");
+    expect((await callsOf()).map(([method]) => method)).toEqual(["session.resume", "session.interrupt"]);
   }, 30_000);
 
   it("a failed interrupt is logged and changes nothing else", async () => {
@@ -127,6 +150,7 @@ describe.skipIf(!LINUX)("a killed Hermes run interrupts its gateway turn (PAR-21
     expect(result.timedOut).toBe(true);
     expect(result.errorCode).toBeUndefined();
     expect(logsOf(ctx)).toContain("Warning: could not stop the session's turn in the Hermes gateway: unavailable");
+    expect(logsOf(ctx)).toContain("stderr: Traceback: boom");
   }, 30_000);
 
   it("a run that ends on its own does not call it", async () => {
@@ -137,7 +161,7 @@ describe.skipIf(!LINUX)("a killed Hermes run interrupts its gateway turn (PAR-21
     const result = await execute(ctx as never);
 
     expect(result.exitCode).toBe(0);
-    expect(await exists(path.join(home, "interrupt.stdin"))).toBe(false);
+    expect(await exists(path.join(home, "interrupt.args"))).toBe(false);
   }, 30_000);
 });
 
@@ -159,6 +183,17 @@ describe("interruptGatewayTurn", () => {
       status: "error",
       detail: "spawn ENOENT",
     });
+  });
+
+  it("logs the tail of stdout and stderr when no marker is printed", async () => {
+    const run = vi.fn(async () => ({ exitCode: 0, signal: null, timedOut: false, stdout: "first\n>>> \n", stderr: "now exiting\n" }));
+    const outcome = await interruptGatewayTurn({
+      hermesCmd: "hermes",
+      sessionId: SESSION,
+      run: run as never,
+      onLog: async () => undefined,
+    });
+    expect(outcome).toEqual({ status: "unavailable", detail: "exit 0: stdout: first | >>>; stderr: now exiting" });
   });
 
   it("reads the marker line after REPL prompts", () => {
@@ -207,15 +242,16 @@ async def connect_gateway(endpoint=None):
   return root;
 }
 
-function runScript(pyRoot: string) {
-  const call = buildGatewayInterruptInvocation("hermes", SESSION, home);
-  // What `hermes --run-module code -q` does with stdin: the Hermes tree on sys.path, then a REPL.
-  const result = spawnSync("python3", ["-c", `import sys; sys.path.insert(0, ${JSON.stringify(pyRoot)}); import code; code.interact(banner="", exitmsg="")`], {
+async function runScript(pyRoot: string) {
+  const hermes = await fakeHermes("", runModule(pyRoot));
+  const call = buildGatewayInterruptInvocation(hermes, SESSION, home);
+  const result = spawnSync(call.command, call.args, {
     input: call.stdin,
     encoding: "utf8",
-    env: { ...process.env, HERMES_HOME: "/elsewhere" },
+    env: { ...process.env, HERMES_HOME: "/elsewhere", TMPDIR: home },
     timeout: 20_000,
   });
+  expect((await fsp.readdir(home)).filter((name) => name.startsWith("paperclip-hermes-interrupt-"))).toEqual([]);
   return parseGatewayInterruptOutput(result.stdout);
 }
 
@@ -229,7 +265,7 @@ describe.skipIf(!HAS_PYTHON)("the session.interrupt script", () => {
   it("interrupts a running turn with the session's execution generation, in the run's HERMES_HOME", async () => {
     const root = await fakeHermesModules({ session_id: SESSION, stored_session_id: SESSION, running: true, execution_generation: 7, pending: [] });
 
-    expect(runScript(root)).toEqual({ status: "interrupted", detail: "running" });
+    expect(await runScript(root)).toEqual({ status: "interrupted", detail: "running" });
     expect(await callsOf()).toEqual([
       ["session.resume", { session_id: SESSION }],
       ["session.interrupt", { session_id: SESSION, execution_generation: 7 }],
@@ -239,21 +275,21 @@ describe.skipIf(!HAS_PYTHON)("the session.interrupt script", () => {
   it("interrupts a started admission even when the snapshot is not marked running", async () => {
     const root = await fakeHermesModules({ session_id: SESSION, running: false, execution_generation: 2, pending: [{ status: "started" }] });
 
-    expect(runScript(root)?.status).toBe("interrupted");
+    expect((await runScript(root))?.status).toBe("interrupted");
     expect((await callsOf()).map(([method]) => method)).toEqual(["session.resume", "session.interrupt"]);
   });
 
   it("leaves an idle session alone", async () => {
     const root = await fakeHermesModules({ session_id: SESSION, running: false, execution_generation: 3, pending: [] });
 
-    expect(runScript(root)).toEqual({ status: "idle" });
+    expect(await runScript(root)).toEqual({ status: "idle" });
     expect((await callsOf()).map(([method]) => method)).toEqual(["session.resume"]);
   });
 
   it("never starts a gateway", async () => {
     const root = await fakeHermesModules({ running: true }, false);
 
-    expect(runScript(root)).toEqual({ status: "no_gateway", detail: "absent" });
+    expect(await runScript(root)).toEqual({ status: "no_gateway", detail: "absent" });
     expect(await callsOf()).toEqual([]);
   });
 });

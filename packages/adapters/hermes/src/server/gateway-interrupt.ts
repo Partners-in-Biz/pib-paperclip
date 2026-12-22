@@ -5,10 +5,15 @@
  * no-progress watchdog, cancel) only detaches the client: the turn keeps running
  * in the gateway, with its tools and their child processes. The gateway's own
  * Stop is the `session.interrupt` RPC; Hermes has no CLI verb for it, so this
- * runs a short Python script through Hermes' own interpreter
- * (`hermes --run-module code -q`, the script on stdin) that attaches to the
- * running gateway (never starts one), reads the session and interrupts its
+ * runs a short Python script through Hermes' own interpreter that attaches to
+ * the running gateway (never starts one), reads the session and interrupts its
  * running turn. Best effort: every failure is logged and never fails the run.
+ *
+ * PAR-22827: the script must not travel on Hermes' stdin. The host's `hermes`
+ * wrapper (`hermes-pc`, local and ssh) starts the real binary as a background
+ * job, and a non-interactive shell gives that job /dev/null as stdin. So `sh`
+ * writes the script to a private temp file and Hermes runs it by path
+ * (`hermes --run-module cProfile`; `--run-module` takes no script of its own).
  */
 
 import type { RunProcessResult } from "@paperclipai/adapter-utils/server-utils";
@@ -63,19 +68,31 @@ except BaseException as exc:
     _pc_out(status="error", detail=(type(exc).__name__ + ": " + str(exc))[:200])
 `;
 
-/** The `hermes` invocation: the script travels base64-encoded on stdin as one REPL line. */
+/** $1 = hermes, $2 = session id, $3 = HERMES_HOME; the script arrives on sh's stdin. */
+const RUN_SCRIPT_FILE = [
+  "umask 077",
+  'd=$(mktemp -d "${TMPDIR:-/tmp}/paperclip-hermes-interrupt-XXXXXX") || exit 1',
+  `trap 'rm -rf "$d"' EXIT`,
+  "trap 'exit 143' HUP INT TERM",
+  'cat > "$d/interrupt.py" || exit 1',
+  '"$1" --run-module cProfile -o /dev/null "$d/interrupt.py" "$2" "$3"',
+].join("\n");
+
 export function buildGatewayInterruptInvocation(
   hermesCmd: string,
   sessionId: string,
   hermesHome: string | undefined,
 ): { command: string; args: string[]; stdin: string } {
-  const script = Buffer.from(GATEWAY_INTERRUPT_SCRIPT, "utf8").toString("base64");
-  const argv = JSON.stringify(["paperclip-interrupt", sessionId, hermesHome ?? ""]);
   return {
-    command: hermesCmd,
-    args: ["--run-module", "code", "-q"],
-    stdin: `import base64, sys; sys.argv = ${argv}; exec(base64.b64decode("${script}"))\n`,
+    command: "sh",
+    args: ["-c", RUN_SCRIPT_FILE, "sh", hermesCmd, sessionId, hermesHome ?? ""],
+    stdin: GATEWAY_INTERRUPT_SCRIPT,
   };
+}
+
+/** The last few non-empty lines of an output stream, on one line. */
+function tail(output: string): string {
+  return (output || "").trim().split(/\r?\n/).slice(-3).join(" | ").slice(-200);
 }
 
 export function parseGatewayInterruptOutput(stdout: string): GatewayInterruptOutcome | null {
@@ -124,7 +141,7 @@ export async function interruptGatewayTurn(input: {
       status: "unavailable",
       detail: result.timedOut
         ? `no answer within ${GATEWAY_INTERRUPT_TIMEOUT_SEC}s`
-        : `exit ${result.exitCode ?? result.signal ?? "?"}: ${(result.stderr || "").trim().split(/\r?\n/).pop()?.slice(0, 200) ?? ""}`,
+        : `exit ${result.exitCode ?? result.signal ?? "?"}: stdout: ${tail(result.stdout)}; stderr: ${tail(result.stderr)}`,
     };
   } catch (err) {
     outcome = { status: "error", detail: err instanceof Error ? err.message.slice(0, 200) : String(err).slice(0, 200) };
