@@ -9,6 +9,7 @@ import { resolveExternalTestDatabaseUrl } from "../../__tests__/helpers/external
 import { getEmbeddedPostgresTestSupport, startEmbeddedPostgresTestDatabase } from "../../__tests__/helpers/embedded-postgres.js";
 import { createPostgresWakeQueueAdapter, createWakeAdmissionWriter } from "../../modules/wake-queue/adapters/postgres.js";
 import { createReleaseIssueExecution } from "../../modules/wake-queue/application/use-cases.js";
+import { CRITICAL_RUN_YIELD_AGE_MS } from "./instance-run-limit.js";
 import { createHeartbeatQueue, DEFERRED_WAKE_CONTEXT_KEY, prioritizeQueuedRunsForClaim, QUEUED_RUN_STARVATION_AGE_MS, shouldDeferFollowupWakeForSameIssue, shouldQueueFollowupForRunningIssueWake, type HeartbeatQueueDependencies } from "./queue.js";
 import { createWakeQueue } from "../../modules/wake-queue/index.js";
 import { TransactionScope } from "../../modules/wake-queue/application/ports.js";
@@ -36,6 +37,7 @@ describe("prioritizeQueuedRunsForClaim", () => {
     ["active", { status: "in_progress", priority: "high" }],
     ["routine", { status: "todo", priority: "medium" }],
     ["waiting", { status: "todo", priority: "critical" }],
+    ["urgent", { status: "todo", priority: "critical" }],
   ]);
   const dependencyReadiness = new Map([["waiting", { isDependencyReady: false }]]);
   const order = (runs: ReturnType<typeof run>[]) =>
@@ -55,6 +57,25 @@ describe("prioritizeQueuedRunsForClaim", () => {
       run("active-retry", minutesAgo(1), "active"),
       run("routine", minutesAgo(aged), "routine"),
     ])[0]).toBe("routine");
+  });
+
+  it("starts critical work before aged and in_progress work, oldest critical run first", () => {
+    expect(order([
+      run("routine-aged", minutesAgo(60), "routine"),
+      run("active-young", minutesAgo(1), "active"),
+      run("urgent-young", minutesAgo(1), "urgent"),
+      run("urgent-aged", minutesAgo(30), "urgent"),
+      run("blocked-critical", minutesAgo(40), "waiting"),
+    ])).toEqual(["urgent-aged", "urgent-young", "routine-aged", "active-young", "blocked-critical"]);
+  });
+
+  it("lets a run that waited two hours go ahead of critical work", () => {
+    const overdue = CRITICAL_RUN_YIELD_AGE_MS / 60_000;
+    expect(order([
+      run("urgent", minutesAgo(90), "urgent"),
+      run("routine-almost", minutesAgo(overdue - 1), "routine"),
+      run("routine-overdue", minutesAgo(overdue), "routine"),
+    ])).toEqual(["routine-overdue", "urgent", "routine-almost"]);
   });
 
   it("claims aged runs oldest first, before younger runs, and keeps dependency-blocked runs last", () => {

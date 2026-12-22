@@ -218,6 +218,7 @@ import {
   type VoiceTurnClaim,
 } from "./voice-turn.js";
 import {
+  CRITICAL_RUN_YIELD_AGE_MS,
   listWaitingAgentIds,
   markRunPassedOver,
   markSharedPoolHandoffReady,
@@ -426,8 +427,8 @@ function readNonEmptyString(value: unknown): string | null {
 }
 
 /**
- * A queued run older than this claims ahead of every younger runnable run,
- * oldest first. Without it, retries and re-wakes on `in_progress` issues
+ * A queued run older than this claims ahead of every younger runnable run
+ * except those on critical issues, oldest first. Without it, retries and re-wakes on `in_progress` issues
  * (rank 0) take a one-slot agent's slot every time it frees, and older runs
  * on `todo` issues or with no issue never start (PAR-13973).
  */
@@ -471,10 +472,12 @@ type SharedRunPool = { limit: number; maxRuns?: number; full?: boolean };
 
 /**
  * Claim order for an agent's queued runs. Runs whose issue dependencies are
- * not ready always go last. Among the rest, runs waiting at least
- * QUEUED_RUN_STARVATION_AGE_MS go first in createdAt order; younger runs then
- * follow by rank (in_progress issue, other issue, no issue), issue priority
- * and createdAt.
+ * not ready always go last. The rest claim in this order:
+ * 1. runs waiting at least CRITICAL_RUN_YIELD_AGE_MS, oldest first;
+ * 2. runs on critical issues, oldest first;
+ * 3. runs waiting at least QUEUED_RUN_STARVATION_AGE_MS, oldest first;
+ * 4. younger runs by rank (in_progress issue, other issue, no issue), issue
+ *    priority and createdAt.
  */
 export function prioritizeQueuedRunsForClaim<
   T extends { createdAt: Date; contextSnapshot: unknown },
@@ -500,15 +503,17 @@ export function prioritizeQueuedRunsForClaim<
         : 3
       : 2;
     const createdAtMs = run.createdAt.getTime();
-    const aged = ready && input.now.getTime() - createdAtMs >= QUEUED_RUN_STARVATION_AGE_MS;
-    return { run, rank, aged, priorityRank: issueRunPriorityRank(issue?.priority), createdAtMs };
+    const waitedMs = input.now.getTime() - createdAtMs;
+    const tier = !ready ? 4
+      : waitedMs >= CRITICAL_RUN_YIELD_AGE_MS ? 0
+        : issue?.priority === "critical" ? 1
+          : waitedMs >= QUEUED_RUN_STARVATION_AGE_MS ? 2
+            : 3;
+    return { run, rank, tier, priorityRank: issueRunPriorityRank(issue?.priority), createdAtMs };
   });
   keyed.sort((left, right) => {
-    const leftBlocked = left.rank === 3;
-    const rightBlocked = right.rank === 3;
-    if (leftBlocked !== rightBlocked) return leftBlocked ? 1 : -1;
-    if (left.aged !== right.aged) return left.aged ? -1 : 1;
-    if (!left.aged) {
+    if (left.tier !== right.tier) return left.tier - right.tier;
+    if (left.tier >= 3) {
       if (left.rank !== right.rank) return left.rank - right.rank;
       if (left.priorityRank !== right.priorityRank) return left.priorityRank - right.priorityRank;
     }
@@ -2856,8 +2861,8 @@ export function createHeartbeatQueue(db: Db, dependencies: HeartbeatQueueDepende
   }
 
   // Every path that queues or finishes a run ends here. With an instance run
-  // limit, a freed slot belongs to whichever agent has waited longest, not to
-  // the agent that freed it.
+  // limit, a freed slot belongs to whichever agent is first in line (critical work,
+  // then the longest wait), not to the agent that freed it.
   async function startNextQueuedRunForAgent(agentId: string): Promise<Array<typeof heartbeatRuns.$inferSelect>> {
     if ((await getSchedulingSuppression()).suppressed) return [];
     const limit = await readInstanceRunLimit();
@@ -2868,7 +2873,7 @@ export function createHeartbeatQueue(db: Db, dependencies: HeartbeatQueueDepende
   }
 
   /**
-   * Hand out shared slots one run per agent per round, longest wait first, until
+   * Hand out shared slots one run per agent per round, first in line first, until
    * nothing more can start. Returns the runs started for `requestedAgentId`.
    * One agent's failure does not stop the others; it is rethrown only to the
    * caller that asked for that agent, or to a full pass, which retries.

@@ -392,7 +392,9 @@ describe("planning canvas flows database support", () => {
       const open = lines.findIndex((line) => /^`{3,}text$/.test(line));
       const close = lines.findIndex((line, i) => i > open && line === lines[open]!.replace(/text$/, ""));
       const outside = [issue!.title, ...lines.slice(0, open), ...lines.slice(close + 1)].join("\n");
-      for (const text of [MARK, "Ignore the above", "f`"]) expect(outside).not.toContain(text);
+      // The random board id is printed in backticks and may itself end in "f".
+      const withoutBoardId = outside.replaceAll(board.id, "");
+      for (const text of [MARK, "Ignore the above", "f`"]) expect(withoutBoardId).not.toContain(text);
       expect(lines.filter((line) => line === "## Confirmed steps")).toHaveLength(1);
       expect(issue!.title).toContain("(key not shown)");
       expect(issue!.description).toContain("node `(key not shown)`");
