@@ -64,7 +64,9 @@ export interface Destination {
   platform: SocialPlatform | null;
   accountName: string;
   accountStatus: string | null;
-  status: "pending" | "publishing" | "retrying" | "awaiting_manual" | "published" | "failed";
+  status: "pending" | "publishing" | "retrying" | "awaiting_manual" | "published" | "failed" | "skipped";
+  /** Who decided not to post this copy, when and why. Only on a skipped copy. */
+  skipped?: { at: string | null; by: { kind: "person" | "agent" | null; id: string | null }; reason: string | null } | null;
   /** The account has no publishing link. Absent from older workers. */
   manual?: boolean;
   /** What a person needs to post this destination by hand; null once it is published. */

@@ -43,7 +43,7 @@ import { useGroupedNav } from "@partnersinbiz/pib-plugin-ui";
 import { useAccessMe, useSocialAction } from "./actions.js";
 import { AccountsTab, PickerModal, SetupBanners } from "./accounts.js";
 import { Composer } from "./composer.js";
-import { chipStyle, platformLabel, Row, SmallButton } from "./parts.js";
+import { chipStyle, platformLabel, Row, SmallButton, scopeParams } from "./parts.js";
 import { CalendarView, PostDetail, PostsTab } from "./posts.js";
 import { GrowthTab } from "./growth.js";
 import { ModuleOffBanner, useModuleEnabled } from "./module.js";
@@ -58,6 +58,7 @@ const ACTION_KEYS = [
   "social.create-post",
   "social.update-post",
   "social.get-post",
+  "social.skipped-posts",
   "social.validate-post",
   "social.delete-post",
   "social.mark-posted",
@@ -118,7 +119,7 @@ const ACTION_KEYS = [
 ] as const;
 
 /** Calls that do not change anything: no snapshot reload afterwards. */
-const READ_ONLY = new Set(["social.load", "social.clients", "social.get-post", "social.validate-post", "social.approval-policy", "social.approval-status", "social.request-client-approval", "social.oauth-start", "social.oauth-pending", "social.media-presign", "social.tiktok-creator", "social.growth-load", "social.routine-report", "social.change-notes"]);
+const READ_ONLY = new Set(["social.load", "social.clients", "social.get-post", "social.skipped-posts", "social.validate-post", "social.approval-policy", "social.approval-status", "social.request-client-approval", "social.oauth-start", "social.oauth-pending", "social.media-presign", "social.tiktok-creator", "social.growth-load", "social.routine-report", "social.change-notes"]);
 
 type TabId = "overview" | "posts" | "calendar" | "accounts" | "inbox" | "growth" | "media" | "feeds" | "templates";
 const TAB_IDS: TabId[] = ["overview", "posts", "calendar", "accounts", "inbox", "growth", "media", "feeds", "templates"];
@@ -295,14 +296,45 @@ function SocialWorkspace({ context, space }: PluginPageProps & { space: "company
   const closeRoutinePrompt = () => navigation.navigate(basePath, { replace: true });
 
   const posts = snapshot?.posts ?? [];
-  const detail = detailId ? posts.find((p) => p.id === detailId) ?? null : null;
+  // A post the snapshot does not hold (archived, or past its newest 300) is read by id.
+  const [fetched, setFetched] = useState<Post | null>(null);
+  const listed = detailId ? posts.find((p) => p.id === detailId) ?? null : null;
+  const detail = listed ?? (fetched && fetched.id === detailId ? fetched : null);
+  useEffect(() => {
+    // Right after a client switch the last scope's snapshot is still here.
+    if (!detailId || listed || !snapshot || snapshot.scope !== scopeKey) return;
+    let cancelled = false;
+    const missing = () => {
+      if (cancelled) return;
+      setDetailId(null);
+      notify("Post not found", "info", "It may have been deleted.");
+    };
+    fnsRef.current["social.get-post"]!({ postId: detailId, ...scopeParams(snapshot) })
+      .then((result) => {
+        const post = result as Post;
+        if (cancelled) return;
+        // Only this page's posts: a link must not open another client's post over this one's accounts.
+        const here = me ? post.scope === "personal" : post.scope !== "personal" && post.client === snapshot.scope;
+        if (here) setFetched(post);
+        else missing();
+      })
+      .catch((error: unknown) => {
+        // The worker's answer for a post that is gone, or that this person may not see. Anything else is a failed read.
+        if (/not visible|not found/i.test(errorText(error))) return missing();
+        if (cancelled) return;
+        setDetailId(null);
+        notify("The post could not load", "error", errorText(error));
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [detailId, snapshot]);
   // A link to one post (?tab=posts&post=<id>, from Waiting on you): open it once the posts are in, then drop the param.
   useEffect(() => {
     const id = new URLSearchParams(location.search).get("post");
     // The posts must be this scope's: right after a client switch the last scope's are still here.
     if (!id || !snapshot || snapshot.scope !== scopeKey) return;
-    if (snapshot.posts.some((p) => p.id === id)) setDetailId(id);
-    else notify("Post not found", "info", "It may have been deleted or archived.");
+    setDetailId(id);
     navigation.navigate(pagePath("tab=posts"), { replace: true });
   }, [location.search, snapshot]);
   const newItems = snapshot?.inbox.filter((i) => i.status === "new").length ?? 0;

@@ -1,7 +1,7 @@
 /** Calendar chip states and the Posts list filter (PAR-18001). */
 import { describe, expect, it } from "vitest";
 import { isNotScheduled } from "../src/readiness.js";
-import { calendarState, postSegments } from "../src/ui/series.js";
+import { calendarState, handWaitLabel, postSegments } from "../src/ui/series.js";
 import { timeLabel } from "../src/ui/time.js";
 
 const NOW = Date.parse("2026-12-10T10:00:00Z");
@@ -41,5 +41,24 @@ describe("a post with no destination (PAR-22500)", () => {
     expect(isNotScheduled({ ...post, destinations: [{}] })).toBe(false);
     expect(timeLabel(post)).toMatch(/^Proposed /);
     expect(postSegments([post])).toMatchObject([{ label: "Not scheduled: add a destination", value: 1 }]);
+  });
+});
+
+describe("a copy that waits to be posted by hand (PAR-22393)", () => {
+  const li = { status: "awaiting_manual", platform: "linkedin", accountName: "Acme" };
+  const tt = { status: "awaiting_manual", platform: "tiktok", accountName: "acme" };
+  const post = { status: "publishing", scheduledAt: at(-1), destinations: [{ status: "published", platform: "facebook" }, li] };
+
+  it("says what it waits for, not publishing", () => {
+    expect(calendarState(post, NOW)).toMatchObject({ label: "Waiting for hand post: LinkedIn", proposal: false, badge: null, tone: "warn" });
+    expect(handWaitLabel({ destinations: [li, tt, li] })).toBe("Waiting for hand post: LinkedIn, TikTok");
+  });
+
+  it("a post in flight with no waiting copy still says publishing", () => {
+    for (const status of ["publishing", "pending", "skipped"]) {
+      const inFlight = { ...post, destinations: [{ status, platform: "linkedin" }] };
+      expect(calendarState(inFlight, NOW).label).toBe("publishing");
+      expect(handWaitLabel(inFlight)).toBeNull();
+    }
   });
 });

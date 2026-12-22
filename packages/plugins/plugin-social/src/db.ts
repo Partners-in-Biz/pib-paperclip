@@ -828,6 +828,21 @@ export async function listPersonalPosts(ctx: PluginContext, companyId: string, v
   );
 }
 
+/**
+ * The newest 100 posts with a skipped copy, archived ones included: a post whose every copy was skipped is archived
+ * and would otherwise be out of reach. `me` set = that user's personal posts; otherwise the org posts in `scope`.
+ */
+export async function listSkippedPosts(ctx: PluginContext, companyId: string, scope: ClientScope, me: string | null = null): Promise<PostRow[]> {
+  const params: unknown[] = [companyId];
+  let where = "company_id = $1";
+  if (me) where += personalScopeClause(me, params);
+  else where += scopeClause(scope, params) + orgOnlyClause();
+  return ctx.db.query<PostRow>(
+    `SELECT ${POST_COLS} FROM ${table(ctx, "posts")} WHERE ${where} AND EXISTS (SELECT 1 FROM ${table(ctx, "destinations")} sd WHERE sd.post_id = ${table(ctx, "posts")}.id AND sd.status = 'skipped') ORDER BY created_at DESC LIMIT 100`,
+    params,
+  );
+}
+
 export async function getPost(ctx: PluginContext, companyId: string, id: string): Promise<PostRow | null> {
   const rows = await ctx.db.query<PostRow>(
     `SELECT ${POST_COLS} FROM ${table(ctx, "posts")} WHERE id = $1 AND company_id = $2 LIMIT 1`,
@@ -948,7 +963,10 @@ export async function setPostScheduleIssue(ctx: PluginContext, companyId: string
   await ctx.db.execute(`UPDATE ${table(ctx, "posts")} SET schedule_issue_id = $3 WHERE id = $1 AND company_id = $2`, [id, companyId, issueId]);
 }
 
-/** Guarded status change: only applies when the post is still in one of `from`. */
+/**
+ * Guarded status change: only applies when the post is still in one of `from`. A post that goes back to work or towards
+ * publishing is no longer archived, in the same statement: an archived post is on no list, so it would go out unseen.
+ */
 export async function setPostStatus(
   ctx: PluginContext,
   companyId: string,
@@ -962,6 +980,7 @@ export async function setPostStatus(
         SET status = $3,
             scheduled_at = CASE WHEN $4::boolean THEN $5::timestamptz ELSE scheduled_at END,
             drafted_at = CASE WHEN $3::text = 'draft' THEN now() ELSE drafted_at END,
+            archived_at = CASE WHEN $3::text IN ('draft', 'scheduled', 'publishing') THEN NULL ELSE archived_at END,
             updated_at = now()
       WHERE id = $1 AND company_id = $2 AND status = ANY(${textArrayParam(6)})`,
     [id, companyId, to, scheduledAt !== undefined, scheduledAt ?? null, JSON.stringify(from)],
@@ -996,7 +1015,7 @@ export async function setPostOutcome(ctx: PluginContext, id: string, fields: {
   );
 }
 
-/** A person marked a copy as posted: the post is live again, whatever archived it. */
+/** A copy was marked as posted, or a new copy was added: the post is live again, whatever archived it. */
 export async function clearPostArchived(ctx: PluginContext, companyId: string, id: string): Promise<void> {
   await ctx.db.execute(
     `UPDATE ${table(ctx, "posts")} SET archived_at = NULL, updated_at = now() WHERE id = $1 AND company_id = $2 AND archived_at IS NOT NULL`,
@@ -1115,6 +1134,14 @@ export async function destinationsForPost(ctx: PluginContext, postId: string): P
   );
 }
 
+export async function destinationsForPosts(ctx: PluginContext, companyId: string, postIds: string[]): Promise<DestinationRow[]> {
+  if (postIds.length === 0) return [];
+  return ctx.db.query<DestinationRow>(
+    `SELECT ${DEST_COLS} FROM ${table(ctx, "destinations")} WHERE company_id = $1 AND post_id = ANY(${textArrayParam(2)}) ORDER BY created_at`,
+    [companyId, JSON.stringify(postIds)],
+  );
+}
+
 export async function destinationsForCompany(ctx: PluginContext, companyId: string): Promise<DestinationRow[]> {
   return ctx.db.query<DestinationRow>(
     `SELECT ${DEST_COLS} FROM ${table(ctx, "destinations")} WHERE company_id = $1 ORDER BY created_at`,
@@ -1157,7 +1184,9 @@ export async function insertDestination(ctx: PluginContext, input: { companyId: 
      ON CONFLICT (post_id, account_id) DO NOTHING`,
     [id, input.companyId, input.postId, input.accountId],
   );
-  return { id, created: result.rowCount === 1 };
+  const created = result.rowCount === 1;
+  if (created) await clearPostArchived(ctx, input.companyId, input.postId);
+  return { id, created };
 }
 
 export async function deleteDestination(ctx: PluginContext, companyId: string, postId: string, accountId: string): Promise<number> {

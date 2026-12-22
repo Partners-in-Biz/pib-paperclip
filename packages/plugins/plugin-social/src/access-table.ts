@@ -36,6 +36,7 @@ export const ACCESS_TABLE: AccessTable = Object.freeze({
   "social.load": ownPosts("view"),
   "social.clients": ownPosts("view"),
   "social.get-post": ownPosts("view"),
+  "social.skipped-posts": ownPosts("view"),
   "social.validate-post": ownPosts("view"),
   "social.change-notes": ownPosts("view"),
   "social.approval-status": ownPosts("view"),

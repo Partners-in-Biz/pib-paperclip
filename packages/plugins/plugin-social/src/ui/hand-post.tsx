@@ -4,9 +4,9 @@
  * example TikTok before its app approval) and for a destination whose automatic publish failed.
  */
 import { useState } from "react";
-import { Button, Input, tokens, tone } from "@partnersinbiz/pib-plugin-ui";
-import { ExternalLink, ignore, Muted, platformLabel, Row, SmallButton } from "./parts.js";
-import type { Destination, Post, RunAction } from "./types.js";
+import { Button, Input, breakAnywhere, tokens, tone } from "@partnersinbiz/pib-plugin-ui";
+import { ExternalLink, fmtDate, ignore, Muted, platformLabel, Row, SmallButton } from "./parts.js";
+import type { Destination, Post, RunAction, Snapshot } from "./types.js";
 
 type ShareNavigator = Navigator & { canShare?: (data: { files?: File[] }) => boolean };
 
@@ -59,9 +59,45 @@ async function mediaFiles(media: Post["media"]): Promise<File[] | null> {
 }
 
 export function canPostByHand(post: Post, d: Destination, isUser: boolean): boolean {
-  if (!isUser || !d.handPost || d.status === "published" || d.status === "publishing") return false;
+  if (!isUser || !d.handPost || d.status === "published" || d.status === "publishing" || d.status === "skipped") return false;
   if (!["approved", "scheduled", "publishing", "partially_published", "failed"].includes(post.status)) return false;
   return Boolean(d.manual) || d.status === "failed";
+}
+
+const SKIP_REASON_MIN = 3;
+
+/** A skipped copy: who, when and why. A person can still mark it as posted. */
+export function SkippedCopy({ post, destination: d, run, snapshot }: { post: Post; destination: Destination; run: RunAction; snapshot: Pick<Snapshot, "viewer" | "agent" | "config"> }) {
+  const [link, setLink] = useState("");
+  const [busy, setBusy] = useState(false);
+  const label = platformLabel(d.platform);
+  const by = d.skipped?.by;
+  const who = by?.kind === "agent"
+    ? by.id && by.id === snapshot.agent.agentId ? snapshot.agent.name ?? "the Social agent" : "an agent"
+    : by?.id && by.id === snapshot.viewer.userId ? "you" : "a team member";
+  // The same posts the worker takes a mark on; a published post only for its skipped copies.
+  const canMark = Boolean(snapshot.viewer.userId) && ["approved", "scheduled", "publishing", "partially_published", "failed", "published"].includes(post.status);
+  const mark = () => {
+    setBusy(true);
+    run("social.mark-destination-posted", { postId: post.id, destinationId: d.id, url: link.trim() || undefined }, `Marked as posted on ${label}`)
+      .catch(ignore)
+      .finally(() => setBusy(false));
+  };
+  return (
+    <div style={{ display: "grid", gap: 8, minWidth: 0 }}>
+      <Muted style={breakAnywhere}>
+        Skipped by {who}{d.skipped?.at ? ` on ${fmtDate(d.skipped.at, snapshot.config.timezone)}` : ""}: {d.skipped?.reason ?? "no reason recorded"}
+      </Muted>
+      {canMark ? (
+        <Row style={{ alignItems: "flex-end" }}>
+          <div style={{ flex: "1 1 220px", minWidth: 0 }}>
+            <Input value={link} onChange={(e) => setLink(e.target.value)} aria-label={`Link to the post on ${label} (optional)`} placeholder="Link (optional)" style={{ height: 30, fontSize: 12 }} />
+          </div>
+          <SmallButton disabled={busy} onClick={mark}>{busy ? "Saving…" : "Mark as posted"}</SmallButton>
+        </Row>
+      ) : null}
+    </div>
+  );
 }
 
 export function HandPost({ post, destination: d, run }: { post: Post; destination: Destination; run: RunAction }) {
@@ -73,6 +109,9 @@ export function HandPost({ post, destination: d, run }: { post: Post; destinatio
   const [noShare, setNoShare] = useState(false);
   const [link, setLink] = useState("");
   const [busy, setBusy] = useState(false);
+  // null = not skipping; a string = the reason being typed.
+  const [reason, setReason] = useState<string | null>(null);
+  const why = reason?.trim() ?? "";
   const hasMedia = post.media.length > 0;
 
   const open = () => {
@@ -132,22 +171,30 @@ export function HandPost({ post, destination: d, run }: { post: Post; destinatio
       </Row>
       <Row style={{ alignItems: "flex-end" }}>
         <div style={{ flex: "1 1 220px", minWidth: 0 }}>
-          <Input value={link} onChange={(e) => setLink(e.target.value)} placeholder={`Link to the post on ${label} (optional)`} style={{ height: 30, fontSize: 12 }} />
+          <Input value={link} onChange={(e) => setLink(e.target.value)} aria-label={`Link to the post on ${label} (optional)`} placeholder="Link (optional)" style={{ height: 30, fontSize: 12 }} />
         </div>
         <SmallButton disabled={busy} onClick={mark}>{busy ? "Saving…" : "Mark as posted"}</SmallButton>
-        {d.status === "awaiting_manual" ? (
-          <SmallButton
-            disabled={busy}
-            onClick={() => {
-              if (window.confirm(`Skip ${label} for this post? The account is removed from the post.`)) {
-                run("social.skip-destination", { postId: post.id, destinationId: d.id }, `Skipped ${label}`).catch(ignore);
-              }
-            }}
-          >
-            Skip
-          </SmallButton>
-        ) : null}
+        {d.status === "awaiting_manual" && reason === null ? <SmallButton disabled={busy} onClick={() => setReason("")}>Skip</SmallButton> : null}
       </Row>
+      {d.status === "awaiting_manual" && reason !== null ? (
+        <form
+          style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}
+          onSubmit={(e) => {
+            e.preventDefault();
+            if (why.length < SKIP_REASON_MIN) return;
+            setBusy(true);
+            run("social.skip-destination", { postId: post.id, destinationId: d.id, reason: why }, `Skipped ${label}`)
+              .catch(ignore)
+              .finally(() => setBusy(false));
+          }}
+        >
+          <div style={{ flex: "1 1 220px", minWidth: 0 }}>
+            <Input autoFocus aria-label={`Why is ${label} skipped?`} value={reason} maxLength={500} onChange={(e) => setReason(e.target.value)} placeholder="Why will this not be posted?" style={{ height: 30, fontSize: 12 }} />
+          </div>
+          <Button type="submit" style={{ height: 28, fontSize: 12 }} disabled={busy || why.length < SKIP_REASON_MIN}>{busy ? "Saving…" : `Skip ${label}`}</Button>
+          <SmallButton disabled={busy} onClick={() => setReason(null)}>Cancel</SmallButton>
+        </form>
+      ) : null}
       {d.externalUrl ? <ExternalLink href={d.externalUrl}>View on {label}</ExternalLink> : null}
     </div>
   );

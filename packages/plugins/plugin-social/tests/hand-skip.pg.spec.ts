@@ -3,19 +3,19 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { PluginContext } from "@paperclipai/plugin-sdk";
 import { startEmbeddedPg } from "@partnersinbiz/pib-plugin-kit/pg-testing";
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { DELEGATE_STATE } from "../src/approval-delegate.js";
 import { reusedMedia } from "../src/approval-flow.js";
 import { cadenceView } from "../src/cadence-record.js";
 import { normalizeCadence } from "../src/cadence.js";
 import { runCalendarCheck } from "../src/calendar-check.js";
-import { claimDestinations, countNotScheduledDue72h, deleteDisabledAccount, duePostRefs, getPost, publishedDestinationsForMetrics, skipAwaitingDestination } from "../src/db.js";
+import { claimDestinations, countNotScheduledDue72h, deleteDisabledAccount, duePostRefs, getPost, listSkippedPosts, publishedDestinationsForMetrics, setPostStatus, skipAwaitingDestination } from "../src/db.js";
 import { markDestinationPostedRecord, skipDestinationRecord } from "../src/manual.js";
 import { myApproveAction } from "../src/my-social.js";
 import { NAMESPACE } from "../src/namespace.js";
 import { publishDueJob } from "../src/publish.js";
 import { defaultReadinessDeps } from "../src/readiness-escalation.js";
-import { attachDestination, detachDestination, getPostDetail, markPostPostedRecord, postAnalyticsRecord, retryPostRecord, updatePostRecord, type Viewer } from "../src/service.js";
+import { archivePostRecord, attachDestination, detachDestination, getPostDetail, markPostPostedRecord, postAnalyticsRecord, retryPostRecord, skippedPostsRecord, transitionPost, updatePostRecord, type Viewer } from "../src/service.js";
 import { samePostOnAccounts, validatePostRow } from "../src/validate.js";
 
 /** PAR-22481: a copy that waits to be posted by hand can be skipped, and the post settles without it. */
@@ -125,6 +125,94 @@ describe.skipIf(!available)("skip a copy that waits to be posted by hand (postgr
   /** The process stopped after the skip was stored and before the post settled. */
   const skipOnly = (id = "d1") => skipAwaitingDestination(ctx, { companyId: "co", postId: "p1", destinationId: id, by: { kind: "agent", id: "a1" }, reason: "stopped here" });
 
+  describe("the Skipped filter (PAR-22482)", () => {
+    const skipped = async (viewer: Viewer, params: Row = {}) => (await skippedPostsRecord(ctx, viewer, params)).map((p) => p.id).sort();
+
+    it("keeps an archived post reachable until it is marked as posted", async () => {
+      await seed("p1", [waiting()]);
+      await skip(person);
+      expect((await row()).archived_at).not.toBeNull();
+      expect(await skipped(person)).toEqual(["p1"]);
+      expect((await getPostDetail(ctx, person, "p1")).destinations[0]!.status).toBe("skipped");
+      await markDestinationPostedRecord(ctx, person, { postId: "p1", destinationId: "d1" });
+      expect(await skipped(person)).toEqual([]);
+      expect((await row()).archived_at).toBeNull();
+    });
+
+    it("reads the copies of all listed posts in one query", async () => {
+      for (const n of [1, 2, 3]) await seed(`s${n}`, [{ id: `c${n}`, account: "li", status: "skipped" }]);
+      const query = vi.spyOn(ctx.db, "query");
+      const posts = await skippedPostsRecord(ctx, person, {});
+      const reads = query.mock.calls.filter(([sql]) => /FROM \S+destinations WHERE/.test(sql) && !sql.includes("sd."));
+      query.mockRestore();
+      expect(posts.map((p) => p.destinations.map((d) => d.id)).sort()).toEqual([["c1"], ["c2"], ["c3"]]);
+      expect(reads).toHaveLength(1);
+    });
+
+    it("shows My Social only the owner's own, and the company page no personal post", async () => {
+      await seed("org", [{ id: "o", account: "li", status: "skipped" }]);
+      await seed("mine", [{ id: "m", account: "li", status: "skipped" }], { owner: "u1" });
+      await seed("theirs", [{ id: "t", account: "li", status: "skipped" }], { owner: "u2" });
+      await seed("client", [{ id: "c", account: "li", status: "skipped" }], { client: "c1" });
+      await seed("none", [waiting("w")]);
+      expect(await skipped(person, { space: "me" })).toEqual(["mine"]);
+      expect(await skipped(person)).toEqual(["org"]);
+      await expect(skipped(agent, { space: "me" })).rejects.toThrow();
+      const ids = async (client: string) => (await listSkippedPosts(ctx, "co", { kind: "company", id: client })).map((p) => p.id);
+      expect(await ids("c1")).toEqual(["client"]);
+      expect(await ids("c2")).toEqual([]);
+    });
+  });
+
+  describe("an archived post is never published while hidden (PAR-22482)", () => {
+    const skippedAway = async () => {
+      await seed("p1", [waiting()]);
+      await skip(person);
+      expect(await row()).toMatchObject({ status: "approved" });
+      expect((await row()).archived_at).not.toBeNull();
+    };
+    const due = () => new Date(Date.now() - 60_000).toISOString();
+
+    it("attach on the archived post brings it back, and it is scheduled in sight", async () => {
+      await skippedAway();
+      await attachDestination(ctx, person, { postId: "p1", accountId: "fb" });
+      expect((await row()).archived_at).toBeNull();
+      expect(await setPostStatus(ctx, "co", "p1", ["approved"], "scheduled", due())).toBe(true);
+      expect((await duePostRefs(ctx)).map((p) => p.id)).toEqual(["p1"]);
+      expect(await row()).toMatchObject({ status: "scheduled", archived_at: null });
+    });
+
+    it("back to draft brings it back; update-post that adds a copy does too", async () => {
+      await skippedAway();
+      await transitionPost(ctx, person, "p1", "draft");
+      expect(await row()).toMatchObject({ status: "draft", archived_at: null });
+      await client.query(`UPDATE ${T("posts")} SET archived_at = now()`);
+      // Only the skipped account ticked: no copy is added, so nothing changes.
+      await updatePostRecord(ctx, person, { postId: "p1", accountIds: ["li"] });
+      expect((await row()).archived_at).not.toBeNull();
+      await updatePostRecord(ctx, person, { postId: "p1", accountIds: ["li", "fb"] });
+      expect((await row()).archived_at).toBeNull();
+    });
+
+    it("a refused attach leaves it archived", async () => {
+      await skippedAway();
+      await expect(attachDestination(ctx, person, { postId: "p1", accountId: "li" })).rejects.toThrow(/was skipped/);
+      expect((await row()).archived_at).not.toBeNull();
+    });
+
+    it("a post archived by hand with a live copy comes back when it is scheduled or retried", async () => {
+      await seed("p1", [{ id: "f", account: "fb", status: "pending" }], { status: "approved" });
+      await archivePostRecord(ctx, person, { postId: "p1" });
+      await setPostStatus(ctx, "co", "p1", ["approved"], "scheduled", due());
+      expect(await row()).toMatchObject({ status: "scheduled", archived_at: null });
+
+      await seed("p2", [{ id: "f2", account: "fb", status: "failed" }], { status: "failed", owner: "u1" });
+      await archivePostRecord(ctx, person, { postId: "p2" });
+      await retryPostRecord(ctx, person, "p2");
+      expect(await row("p2")).toMatchObject({ status: "publishing", archived_at: null });
+    });
+  });
+
   describe("skip and settle", () => {
     it("Facebook and Instagram published + LinkedIn skipped = published, on the date of the copies", async () => {
       await seed("p1", [{ id: "f", account: "fb", status: "published", at: "2026-12-11T07:05:00.000Z" }, { id: "i", account: "ig", status: "published", at: PUBLISHED_AT }, waiting()]);
@@ -149,14 +237,14 @@ describe.skipIf(!available)("skip a copy that waits to be posted by hand (postgr
       expect(byAgent).toMatchObject({ status: "skipped", handPost: null, skipped: { by: { kind: "agent", id: "a1" }, reason: "Old news" } });
       expect(Math.abs(Date.now() - Date.parse(byAgent.skipped!.at!))).toBeLessThan(60_000);
       await seed("p2", [{ id: "d2", account: "li", status: "awaiting_manual" }]);
-      await skip(person, { postId: "p2", destinationId: "d2", reason: undefined });
-      expect(await copy("d2")).toMatchObject({ status: "skipped", skipped_by_kind: "person", skipped_by_id: "u1", skip_reason: "No reason given" });
+      await skip(person, { postId: "p2", destinationId: "d2", reason: "Campaign over" });
+      expect(await copy("d2")).toMatchObject({ status: "skipped", skipped_by_kind: "person", skipped_by_id: "u1", skip_reason: "Campaign over" });
     });
 
-    it("an agent gives a reason of 3 to 500 characters; nothing changes without one", async () => {
+    it("a person and an agent give a reason of 3 to 500 characters; nothing changes without one", async () => {
       await seed("p1", [waiting()]);
       for (const reason of [undefined, "", "  ", "ab", "x".repeat(501)]) await expect(skip(agent, { reason })).rejects.toThrow(/reason/);
-      await expect(skip(person, { reason: "ab" })).rejects.toThrow(/reason/);
+      for (const reason of [undefined, "", "  ", "ab", "x".repeat(501)]) await expect(skip(person, { reason })).rejects.toThrow(/reason/);
       expect((await copy("d1")).status).toBe("awaiting_manual");
     });
 

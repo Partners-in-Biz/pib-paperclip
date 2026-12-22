@@ -26,6 +26,7 @@ export const DEST_TONE: Record<string, ToneName> = {
   publishing: "info",
   retrying: "warn",
   awaiting_manual: "warn",
+  skipped: "neutral",
   published: "ok",
   failed: "bad",
 };
@@ -176,7 +177,7 @@ export function liftTrend(stats: ScopeStats | null | undefined): { labels: strin
 }
 
 const POST_ORDER = ["published", "scheduled", "approved", "review", "draft", "publishing", "partially_published", "failed"];
-const DEST_ORDER = ["published", "publishing", "pending", "retrying", "awaiting_manual", "failed"];
+const DEST_ORDER = ["published", "publishing", "pending", "retrying", "awaiting_manual", "failed", "skipped"];
 
 function words(status: string): string {
   const text = status.replace(/_/g, " ");
@@ -272,6 +273,13 @@ const STEP_WORDS: Record<ReadinessStep, string> = {
   schedule: "needs a schedule",
 };
 
+/** "Waiting for hand post: LinkedIn, TikTok" while a copy waits for a person, else null. Pure. */
+export function handWaitLabel(post: { destinations?: unknown[] }): string | null {
+  const copies = (post.destinations ?? []) as Array<{ status?: string; platform?: string | null; accountName?: string }>;
+  const names = copies.filter((d) => d.status === "awaiting_manual").map((d) => (d.platform ? label(d.platform) : d.accountName ?? "Removed account"));
+  return names.length ? `Waiting for hand post: ${[...new Set(names)].join(", ")}` : null;
+}
+
 /**
  * How a post shows on the calendar. Only a `scheduled` post is solid and carries the "Scheduled" badge. A draft, a post in
  * review or an approved post is only a proposal: dashed, transparent, "Not scheduled: <first step>"; once its slot has
@@ -280,6 +288,8 @@ const STEP_WORDS: Record<ReadinessStep, string> = {
  */
 export function calendarState(post: { status: string; scheduledAt: string | null; destinations?: unknown[]; problem?: string | null }, now: number): { label: string; tone: ToneName; proposal: boolean; badge: string | null } {
   if (post.problem) return { label: "private on YouTube", tone: "bad", proposal: false, badge: null };
+  const waiting = handWaitLabel(post);
+  if (waiting) return { label: waiting, tone: post.status === "failed" || post.status === "partially_published" ? "bad" : "warn", proposal: false, badge: null };
   const at = post.scheduledAt ? Date.parse(post.scheduledAt) : Number.NaN;
   const missed = Number.isFinite(at) && at < now;
   if (lacksDestination(post)) return { label: NO_DESTINATION_LABEL, tone: missed ? "bad" : "neutral", proposal: true, badge: null };

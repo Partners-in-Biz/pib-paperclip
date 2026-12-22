@@ -120,14 +120,11 @@ export async function markDestinationPostedRecord(ctx: PluginContext, viewer: Vi
   return settleAfterHand(ctx, viewer, post, destination, true);
 }
 
-/** A skip without a reason, from a person: the page has no reason field yet. Agents always give one. */
-export const NO_SKIP_REASON = "No reason given";
 const SKIP_REASON_MIN = 3;
 const SKIP_REASON_MAX = 500;
 
-function skipReason(viewer: Viewer, params: Record<string, unknown>): string {
+function skipReason(params: Record<string, unknown>): string {
   const reason = optionalString(params, "reason")?.trim() ?? "";
-  if (!reason && !viewer.isAgent) return NO_SKIP_REASON;
   if (reason.length < SKIP_REASON_MIN || reason.length > SKIP_REASON_MAX) {
     throw new SocialError(`Say why this copy is skipped (reason, ${SKIP_REASON_MIN} to ${SKIP_REASON_MAX} characters)`);
   }
@@ -144,7 +141,7 @@ export async function skipDestinationRecord(ctx: PluginContext, viewer: Viewer, 
   if (viewer.isAgent && post.scope === "personal") throw new SocialError("Agents cannot skip a copy of a personal post. Its owner decides that.");
   const by = viewer.isAgent ? { kind: "agent" as const, id: viewer.agentId } : { kind: "person" as const, id: requireUser(viewer, "skip a copy") };
   const destinationId = requiredString(params, "destinationId");
-  const reason = skipReason(viewer, params);
+  const reason = skipReason(params);
   const destination = (await destinationsForPost(ctx, post.id)).find((d) => d.id === destinationId);
   if (!destination) throw new SocialError("That destination is not on this post");
   if (destination.status !== "awaiting_manual") throw new SocialError("Only a destination that waits to be posted by hand can be skipped");
