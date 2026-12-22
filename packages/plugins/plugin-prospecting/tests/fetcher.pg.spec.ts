@@ -98,21 +98,21 @@ describe.skipIf(!available)("per-host rate: the conditional next_allowed_at UPDA
   it("two waiting workers are spaced by the interval: no two grants closer than it", async () => {
     const a = await pg.openWorker();
     const b = await pg.openWorker();
+    // Each grant's time as the database stored it. A worker's own clock reads it late by however long the reply took.
+    await pg.client.query("CREATE TABLE public.slot_grants (at timestamptz NOT NULL)");
+    await pg.client.query("CREATE FUNCTION public.log_slot_grant() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN INSERT INTO public.slot_grants VALUES (NEW.updated_at); RETURN NEW; END $$");
+    await pg.client.query(`CREATE TRIGGER log_slot_grant AFTER UPDATE OF next_allowed_at ON ${NAMESPACE}.fetch_hosts FOR EACH ROW EXECUTE FUNCTION public.log_slot_grant()`);
     try {
-      const grants: number[] = [];
       const take = async (ctx: PluginContext) => {
-        for (let i = 0; i < 3; i += 1) {
-          await acquireHostSlot(ctx, "spaced.test", 250, { maxWaitMs: 5000 });
-          grants.push(Date.now());
-        }
+        for (let i = 0; i < 3; i += 1) await acquireHostSlot(ctx, "spaced.test", 250, { maxWaitMs: 5000 });
       };
       await Promise.all([take(a.ctx), take(b.ctx)]);
-      grants.sort((x, y) => x - y);
-      const gaps = grants.slice(1).map((t, i) => t - grants[i]!);
-      expect(grants).toHaveLength(6);
-      // The database grants a slot every 250 ms; the worker clock may read up to a few ms early.
-      expect(Math.min(...gaps)).toBeGreaterThanOrEqual(230);
+      const gaps = (await pg.client.query("SELECT EXTRACT(EPOCH FROM (at - lag(at) OVER (ORDER BY at))) * 1000 AS ms FROM public.slot_grants ORDER BY at")).rows as Array<{ ms: string | null }>;
+      expect(gaps).toHaveLength(6);
+      expect(Math.min(...gaps.slice(1).map((g) => Number(g.ms)))).toBeGreaterThanOrEqual(250);
     } finally {
+      await pg.client.query("DROP FUNCTION public.log_slot_grant() CASCADE");
+      await pg.client.query("DROP TABLE public.slot_grants");
       await a.close();
       await b.close();
     }
