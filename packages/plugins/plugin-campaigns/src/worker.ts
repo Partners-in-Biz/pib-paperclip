@@ -1765,9 +1765,9 @@ async function openDueSteps(ctx: PluginContext) {
       // Before the batch: the automatic pause check, once per campaign and run (plan 5.3). A trip pauses it here.
       if (!sendable.has(enrollment.campaignId)) sendable.set(enrollment.campaignId, mayStillSend(ctx, enrollment.companyId, enrollment.campaignId));
       if (!(await sendable.get(enrollment.campaignId))) continue;
-      // A cold campaign goes out by email only (S5-07): one with another delivery is held, never turned into a hand-send task.
+      // A cold campaign goes out by email only (S5-07): with another delivery its step stops with the reason, never a hand-send task (S5-06).
       if (campaign && isColdCampaign(campaign) && campaign.delivery !== "email") {
-        if (firstHeldLog(`${enrollment.campaignId}:cold-delivery`)) ctx.logger.warn("Cold campaign step held: its delivery is not email", { campaignId: enrollment.campaignId, delivery: campaign.delivery });
+        await stopColdStep(ctx, enrollment, `This campaign has delivery "${campaign.delivery}", and a cold email goes out through the Mailbox only: it is never sent by hand`);
         continue;
       }
       const openIssue = async (note?: string) => {

@@ -291,11 +291,18 @@ describe.skipIf(!available)("cold launch approval (postgres)", () => {
     await set("email");
     await s.go("launch");
     expect(await s.enrolled()).toEqual(["ann", "bob"]);
-    // Running with the wrong delivery: the step is held, and no send-by-hand issue opens.
-    await set("issue");
-    await pg.client.query(`UPDATE ${NAMESPACE}.campaign_enrollments SET next_due_at = now() - interval '1 minute'`);
+    // Running with the wrong delivery: each step stops with the reason, and no send-by-hand issue opens.
     const create = vi.spyOn(s.harness.ctx.issues, "create");
-    await s.harness.runJob("open-due-steps");
+    for (const delivery of ["issue", "auto"]) {
+      await set(delivery);
+      await pg.client.query(`DELETE FROM ${NAMESPACE}.campaign_step_events`);
+      await pg.client.query(`UPDATE ${NAMESPACE}.campaign_enrollments SET status = 'running', next_due_at = now() - interval '1 minute'`);
+      await s.harness.runJob("open-due-steps");
+      expect((await pg.client.query(`SELECT DISTINCT status FROM ${NAMESPACE}.campaign_enrollments`)).rows).toEqual([{ status: "stopped" }]);
+      const events = (await pg.client.query(`SELECT event_type, meta->>'why' AS why FROM ${NAMESPACE}.campaign_step_events`)).rows;
+      expect(events).toHaveLength(2);
+      for (const event of events) expect(event).toEqual({ event_type: "failed", why: expect.stringContaining(`delivery "${delivery}"`) });
+    }
     expect(create).not.toHaveBeenCalled();
     expect((await pg.client.query(`SELECT count(*)::int AS n FROM ${NAMESPACE}.outbox WHERE event LIKE '%send%'`)).rows[0]).toEqual({ n: 0 });
   });
