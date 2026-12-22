@@ -5,6 +5,8 @@ import { promisify } from "node:util";
 import { and, eq, sql } from "drizzle-orm";
 import { environmentLeases, executionWorkspaces, heartbeatRuns, issueRecoveryActions, type Db } from "@paperclipai/db";
 import type { ExecutionContinuationEnvelope } from "@paperclipai/shared";
+import { completeShallowGitRepository } from "@paperclipai/adapter-utils/git-workspace-sync";
+import { logger } from "../middleware/logger.js";
 import { isTaskOwnedLocalWorkspace, readableOwnGitRoot, recoveryGenerationSettled, sourceNeedsWorkspaceRepair,
   workspaceHasOtherWriter } from "./fresh-workspace-continuation.js";
 import { materializeIsolatedTaskDirectory } from "./isolated-task-directory.js";
@@ -142,6 +144,15 @@ export async function materializeFreshWorkspaceSeed(input: {
       await execFile("git", ["clone", "--no-local", "--no-checkout", "--", input.sourceCwd, staging], gitOptions);
       await ensureSeedCommit(staging, input.sourceCwd, commit, ref);
       await execFile("git", ["-C", staging, "-c", "core.hooksPath=/dev/null", "checkout", "--detach", commit], gitOptions);
+      // A clone of a shallow source is shallow too, and repairing the source later
+      // does not repair the copy. Try the project remote, then the source's own.
+      const sourceOrigin = await execFile("git", ["-C", input.sourceCwd, "remote", "get-url", "origin"], gitOptions)
+        .then(result => result.stdout.trim(), () => null);
+      const remotes = [input.repoUrl, sourceOrigin].filter((remote): remote is string => !!remote);
+      if (!await completeShallowGitRepository(staging, remotes)) {
+        logger.warn({ issueId: input.issueId, runId: input.runId, sourceCwd: input.sourceCwd },
+          "fresh workspace seed is still shallow: full history could not be fetched");
+      }
       // The old local directory is not a publication target for this attempt.
       await execFile("git", ["-C", staging, "remote", "remove", "origin"], gitOptions);
       if (input.repoUrl) await execFile("git", ["-C", staging, "remote", "add", "origin", input.repoUrl], gitOptions);

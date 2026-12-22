@@ -42,6 +42,19 @@ describe("materializeFreshWorkspaceSeed commit availability", { timeout: 30_000 
   const seed = (baseRef: string | null) =>
     materializeFreshWorkspaceSeed({ companyId: "c1", issueId: "i1", runId: `r${++n}`, sourceCwd: source, baseRef });
 
+  it.each([true, false])("seeds from a shallow source (full history fetchable: %s)", async (fetchable) => {
+    writeFileSync(path.join(upstream, "a.txt"), "a2");
+    git(upstream, "commit", "-qam", "three");
+    rmSync(source, { recursive: true });
+    execFileSync("git", ["clone", "-q", "--depth=1", `file://${upstream}`, source]);
+    if (!fetchable) git(source, "remote", "set-url", "origin", path.join(tmp, "gone"));
+    const dest = await seed(null);
+    expect(git(dest, "rev-parse", "--is-shallow-repository")).toBe(String(!fetchable));
+    expect(git(dest, "rev-list", "--count", "HEAD")).toBe(fetchable ? "2" : "1");
+    expect(git(dest, "for-each-ref", "refs/paperclip")).toBe("");
+    expect(git(source, "rev-parse", "--is-shallow-repository")).toBe("true");
+  });
+
   it("seeds a commit reachable only through a remote-tracking ref", async () => {
     const sha = git(source, "rev-parse", "refs/remotes/origin/x");
     const dest = await seed("refs/remotes/origin/x");

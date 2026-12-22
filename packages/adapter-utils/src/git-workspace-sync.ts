@@ -603,6 +603,64 @@ export async function readSanitizedOriginRemoteUrl(localDir: string): Promise<st
   }
 }
 
+/**
+ * Fetches the history `commit` is missing in a shallow repository, trying each
+ * remote in turn. Only objects are added: refs, HEAD, the index and working
+ * files stay as they are. Returns false when the history of `commit` is still
+ * cut off afterwards. Shallow boundaries it cannot reach do not count.
+ */
+export async function completeShallowGitRepository(
+  localDir: string,
+  remotes: string[] = ["origin"],
+  commit = "HEAD",
+): Promise<boolean> {
+  const isShallow = async () => {
+    const shallowPath = (await runLocalGit(localDir, ["rev-parse", "--git-path", "shallow"])).stdout.trim();
+    const boundaries = await fs.readFile(path.resolve(localDir, shallowPath), "utf8").catch((error) => {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return "";
+      throw error;
+    });
+    for (const boundary of boundaries.split("\n").filter(Boolean)) {
+      // Exit 1 means "not an ancestor"; anything else is a real failure.
+      const reached = await runLocalGit(localDir, ["merge-base", "--is-ancestor", boundary, commit]).then(
+        () => true,
+        (error: unknown) => {
+          if ((error as { code?: unknown }).code === 1) return false;
+          throw error;
+        },
+      );
+      if (reached) return true;
+    }
+    return false;
+  };
+  if (!(await isShallow())) return true;
+
+  // `--unshallow` only deepens the refs it is asked for, so ask for all of them
+  // under a throwaway namespace that is deleted again below.
+  const prefix = `refs/paperclip/unshallow/${randomUUID()}/`;
+  try {
+    for (const remote of remotes) {
+      await runLocalGit(localDir, [
+        "fetch", "--quiet", "--unshallow", "--no-tags", "--no-prune", "--no-recurse-submodules",
+        "--no-write-fetch-head", "--refmap=", "--", remote,
+        `+refs/heads/*:${prefix}heads/*`, `+refs/tags/*:${prefix}tags/*`,
+      ], {
+        timeout: 300_000,
+        maxBuffer: 1024 * 1024,
+        env: { ...process.env, GIT_TERMINAL_PROMPT: "0" },
+      }).catch(() => undefined);
+      // The state decides, not the exit code: a concurrent run may have completed it.
+      if (!(await isShallow())) return true;
+    }
+    return false;
+  } finally {
+    const refs = await runLocalGit(localDir, ["for-each-ref", "--format=%(refname)", prefix], { maxBuffer: 1024 * 1024 });
+    for (const ref of refs.stdout.split("\n").filter(Boolean)) {
+      await runLocalGit(localDir, ["update-ref", "-d", ref]);
+    }
+  }
+}
+
 export async function copyCloneTree(source: string, target: string): Promise<void> {
   await fs.mkdir(target, { recursive: true });
   for await (const entry of await fs.opendir(source)) {

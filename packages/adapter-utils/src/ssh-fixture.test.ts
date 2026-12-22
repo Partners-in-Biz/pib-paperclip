@@ -687,6 +687,86 @@ describe("ssh env-lab fixture", () => {
     expect(lastImport.doneMb).toBe(lastImport.totalMb);
   }, SSH_FIXTURE_TEST_TIMEOUT_MS);
 
+  it.each(["reachable", "unreachable", "beside HEAD"])("never uploads a shallow bundle (origin %s)", async (origin) => {
+    const rootDir = await createFixtureRootDir();
+    const statePath = path.join(rootDir, "state.json");
+    const upstream = path.join(rootDir, "upstream");
+    const localRepo = path.join(rootDir, "local-workspace");
+
+    await mkdir(upstream, { recursive: true });
+    await git(upstream, ["init", "-b", "main"]);
+    await git(upstream, ["config", "user.name", "Paperclip Test"]);
+    await git(upstream, ["config", "user.email", "test@paperclip.dev"]);
+    for (const content of ["one", "two", "three"]) {
+      await writeFile(path.join(upstream, "tracked.txt"), content);
+      await git(upstream, ["add", "tracked.txt"]);
+      await git(upstream, ["commit", "-m", content]);
+    }
+    await git(rootDir, ["clone", ...(origin === "beside HEAD" ? [] : ["--depth=1"]), `file://${upstream}`, localRepo]);
+    if (origin === "beside HEAD") {
+      // A shallow boundary HEAD cannot reach, from a second unrelated remote.
+      const other = path.join(rootDir, "other");
+      await git(rootDir, ["clone", `file://${upstream}`, other]);
+      await git(other, ["checkout", "--orphan", "unrelated"]);
+      for (const message of ["four", "five"]) {
+        await git(other, ["-c", "user.name=Paperclip Test", "-c", "user.email=test@paperclip.dev", "commit", "--allow-empty", "-m", message]);
+      }
+      await git(localRepo, ["remote", "add", "upstream", `file://${other}`]);
+      await git(localRepo, ["fetch", "--depth=1", "upstream", "unrelated"]);
+      expect(await git(localRepo, ["rev-parse", "--is-shallow-repository"])).toContain("true");
+    }
+    if (origin === "unreachable") await git(localRepo, ["remote", "set-url", "origin", path.join(rootDir, "gone")]);
+    await writeFile(path.join(localRepo, "tracked.txt"), "uncommitted");
+    const state = async () => [
+      await git(localRepo, ["for-each-ref"]),
+      await git(localRepo, ["rev-parse", "HEAD"]),
+      await git(localRepo, ["status", "--porcelain"]),
+    ];
+    const before = await state();
+
+    const started = await startSshEnvLabFixtureOrSkip(statePath, "SSH shallow workspace test");
+    if (!started) return;
+    const config = await buildSshEnvLabFixtureConfig(started);
+    const spec = { ...config, remoteCwd: started.workspaceDir } as const;
+    const prepare = prepareWorkspaceForSshExecution({ spec, localDir: localRepo, remoteDir: started.workspaceDir });
+
+    if (origin === "unreachable") {
+      await expect(prepare).rejects.toThrow(`Workspace ${localRepo} is a shallow git checkout`);
+      await expect(stat(path.join(started.workspaceDir, ".paperclip-runtime"))).rejects.toThrow();
+    } else {
+      await prepare;
+      const remote = await runSshCommand(config, `git -C ${JSON.stringify(started.workspaceDir)} rev-list --count HEAD`);
+      expect(remote.stdout.trim()).toBe("3");
+      expect(await git(localRepo, ["rev-parse", "--is-shallow-repository"]))
+        .toContain(origin === "beside HEAD" ? "true" : "false");
+    }
+    expect(await state()).toEqual(before);
+  }, SSH_FIXTURE_TEST_TIMEOUT_MS);
+
+  it("uploads nothing when a project repository is shallow and cannot be completed", async () => {
+    const rootDir = await createFixtureRootDir();
+    const statePath = path.join(rootDir, "state.json");
+    const localRepo = path.join(rootDir, "local-workspace");
+    const nested = path.join(localRepo, ".paperclip-repositories", "docs");
+    const commit = ["-c", "user.name=Paperclip Test", "-c", "user.email=test@paperclip.dev", "commit", "--allow-empty", "-m"];
+
+    await mkdir(localRepo, { recursive: true });
+    await git(localRepo, ["init", "-b", "main"]);
+    await git(localRepo, [...commit, "one"]);
+    await git(localRepo, [...commit, "two"]);
+    await git(rootDir, ["clone", "--depth=1", `file://${localRepo}`, nested]);
+    await git(nested, ["remote", "set-url", "origin", path.join(rootDir, "gone")]);
+
+    const started = await startSshEnvLabFixtureOrSkip(statePath, "SSH shallow project repository test");
+    if (!started) return;
+    const config = await buildSshEnvLabFixtureConfig(started);
+    const spec = { ...config, remoteCwd: started.workspaceDir } as const;
+
+    await expect(prepareWorkspaceForSshExecution({ spec, localDir: localRepo, remoteDir: started.workspaceDir }))
+      .rejects.toThrow(`Workspace ${nested} is a shallow git checkout`);
+    await expect(stat(path.join(started.workspaceDir, ".paperclip-runtime"))).rejects.toThrow();
+  }, SSH_FIXTURE_TEST_TIMEOUT_MS);
+
   it("can dereference local symlinks while syncing to the remote fixture", async () => {
     const rootDir = await createFixtureRootDir();
     const statePath = path.join(rootDir, "state.json");
