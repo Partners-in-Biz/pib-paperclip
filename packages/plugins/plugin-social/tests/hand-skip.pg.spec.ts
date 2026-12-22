@@ -1,8 +1,8 @@
-import { mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { readdirSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { PluginContext } from "@paperclipai/plugin-sdk";
+import { startEmbeddedPg } from "@partnersinbiz/pib-plugin-kit/pg-testing";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { DELEGATE_STATE } from "../src/approval-delegate.js";
 import { reusedMedia } from "../src/approval-flow.js";
@@ -56,14 +56,7 @@ describe.skipIf(!available)("skip a copy that waits to be posted by hand (postgr
 
   beforeAll(async () => {
     const { default: EmbeddedPostgres } = (await import(EMBEDDED)) as { default: new (o: Row) => { initialise: () => Promise<void>; start: () => Promise<void>; stop: () => Promise<void>; getPgClient: () => PgClient } };
-    const { createServer } = await import("node:net");
-    const port = await new Promise<number>((resolve) => {
-      const s = createServer().listen(0, "127.0.0.1", () => { const p = (s.address() as { port: number }).port; s.close(() => resolve(p)); });
-    });
-    const dir = mkdtempSync(join(tmpdir(), "social-skip-pg-"));
-    const pg = new EmbeddedPostgres({ databaseDir: dir, user: "t", password: "t", port, persistent: false, onLog: () => {}, onError: () => {} });
-    await pg.initialise();
-    await pg.start();
+    const { pg, dir } = await startEmbeddedPg(EmbeddedPostgres, "social-skip-pg-");
     client = pg.getPgClient();
     await client.connect();
     await client.query(`CREATE SCHEMA ${NAMESPACE}`);
