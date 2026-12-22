@@ -1137,6 +1137,14 @@ it to false.
 |---|---|
 | Retried run, helper parent | all, each with its mark |
 | Agent run that caused the wake | only those with `passes_on` true |
+| Causing agent run of another wake that folded into the run | only those with `passes_on` true |
+
+When wakes fold into one run, the run context keeps one wake cause (`wakeCause`)
+and lists the other causing runs in `wakeOtherCausingRunIds` (PAR-22389). Only
+the server writes that key; a caller's value is stripped, and a replayed stored
+wake keeps it. Classing and the reader at call time count those runs as causing
+runs. `runWorksFor` does not read them, so their people limit the run but are
+not put on the tasks it writes on.
 
 The current wake task of every source is taken over as true, also when that
 source was never classed. A mark is only raised, never lowered. So a run that

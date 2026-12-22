@@ -17,7 +17,9 @@ import { explicitOperatorRunIdentity } from "../run-identity.js";
 import {
   WAKE_CAUSE_CONTEXT_KEY,
   causingPersonFor,
+  causingRunIdsOfContext,
   coalescedWakeCause,
+  setOtherCausingRunIds,
   readStampedWakeCausingActor,
   type WakeCausingActor,
 } from "./causing-actor.js";
@@ -939,6 +941,11 @@ export interface WakeupOptions {
    * stored wake derives it from them (`wakeCausingActorFromStoredWake`).
    */
   causingActor: WakeCausingActor;
+  /**
+   * Only for the replay of a stored wake: every causing run its server-written
+   * context names (`causingRunIdsOfContext`, PAR-22389). Never from a caller.
+   */
+  replayedCausingRunIds?: string[];
   requestedByActorType?: "user" | "agent" | "system";
   requestedByActorId?: string | null;
   contextSnapshot?: Record<string, unknown>;
@@ -1987,6 +1994,11 @@ export function mergeCoalescedContextSnapshot(
   const wakeCause = coalescedWakeCause(existing, incoming);
   if (wakeCause) merged[WAKE_CAUSE_CONTEXT_KEY] = { ...wakeCause };
   else delete merged[WAKE_CAUSE_CONTEXT_KEY];
+  // PAR-22389: the causing run that is not kept still counts as one.
+  setOtherCausingRunIds(merged, wakeCause, [
+    ...causingRunIdsOfContext(existing),
+    ...causingRunIdsOfContext(incoming),
+  ]);
   const mergedAttachmentOmissions = mergeExternalAttachmentOmissions(
     existing,
     incoming,

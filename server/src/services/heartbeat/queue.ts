@@ -1,4 +1,4 @@
-import { stampWakeCausingActor, wakeCausingActorFromStoredWake } from "./causing-actor.js";
+import { causingRunIdsOfContext, stampWakeCausingActor, wakeCausingActorFromStoredWake } from "./causing-actor.js";
 import {
   MEMBER_AGENT_NOT_LISTED_MESSAGE, MEMBER_RESTRICTED_AGENT_NOT_LISTED, MemberAgentNotListedError, runPersonMayUseAgent,
 } from "./member-agent-list.js";
@@ -2347,6 +2347,7 @@ export function createHeartbeatQueue(db: Db, dependencies: HeartbeatQueueDepende
         .find(t => t === wake.requestedByActorType) ?? "system";
       await enqueueWakeup(wake.agentId, {
         causingActor: wakeCausingActorFromStoredWake(wake, context),
+        replayedCausingRunIds: causingRunIdsOfContext(context),
         source, triggerDetail,
         reason: readNonEmptyString(ownerExit.reason) ?? null,
         payload,
@@ -2511,6 +2512,7 @@ export function createHeartbeatQueue(db: Db, dependencies: HeartbeatQueueDepende
       try {
         const run = await enqueueWakeup(wake.agentId, {
           causingActor: wakeCausingActorFromStoredWake(wake, context),
+          replayedCausingRunIds: causingRunIdsOfContext(context),
           source,
           triggerDetail,
           reason: replayReason,
@@ -2640,6 +2642,7 @@ export function createHeartbeatQueue(db: Db, dependencies: HeartbeatQueueDepende
       const { executionWait: _wait, [DEFERRED_WAKE_CONTEXT_KEY]: _context, ...payload } = parseObject(wake.payload);
       await enqueueWakeup(wake.agentId, {
         causingActor: wakeCausingActorFromStoredWake(wake, context),
+        replayedCausingRunIds: causingRunIdsOfContext(context),
         source: wake.source as WakeupOptions["source"], triggerDetail: wake.triggerDetail as WakeupOptions["triggerDetail"],
         reason: wake.reason ?? undefined, payload, contextSnapshot: context,
         requestedByActorType: wake.requestedByActorType as WakeupOptions["requestedByActorType"],
@@ -3216,7 +3219,7 @@ export function createHeartbeatQueue(db: Db, dependencies: HeartbeatQueueDepende
     // in the run context and in the saved copy a deferred wake replays.
     await stampWakeCausingActor(db, agent.companyId, [
       enrichedContextSnapshot, payload[DEFERRED_WAKE_CONTEXT_KEY] as Record<string, unknown>,
-    ], opts.causingActor);
+    ], opts.causingActor, opts.replayedCausingRunIds);
     if (issueId) {
       const [pending] = await db.select().from(caseHandoffs).where(and(eq(caseHandoffs.companyId, agent.companyId), eq(caseHandoffs.issueId, issueId),
         inArray(caseHandoffs.state, ["awaiting_release", "pending_dispatch"]))).limit(1);
@@ -6289,6 +6292,7 @@ export function createHeartbeatQueue(db: Db, dependencies: HeartbeatQueueDepende
       try {
         const wakeRun = await enqueueWakeup(candidate.agentId, {
           causingActor: wakeCausingActorFromStoredWake(candidate, wakeContext),
+          replayedCausingRunIds: causingRunIdsOfContext(wakeContext),
           allowRunCoalescing: false,
           source: candidate.source as WakeupOptions["source"],
           triggerDetail: (candidate.triggerDetail ??

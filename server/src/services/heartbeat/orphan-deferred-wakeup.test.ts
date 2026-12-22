@@ -16,7 +16,7 @@ import type { Db } from "@paperclipai/db";
 import { resolveExternalTestDatabaseUrl } from "../../__tests__/helpers/external-test-database.js";
 import { startEmbeddedPostgresTestDatabase } from "../../__tests__/helpers/embedded-postgres.js";
 import { createHeartbeatQueue } from "./queue.js";
-import { WAKE_CAUSE_CONTEXT_KEY } from "./causing-actor.js";
+import { WAKE_CAUSE_CONTEXT_KEY, WAKE_OTHER_CAUSING_RUNS_CONTEXT_KEY } from "./causing-actor.js";
 import { createHeartbeatQueueTestDependencies as callbacks } from "../../__tests__/helpers/heartbeat-queue.js";
 import { ORPHAN_DEFERRED_MIN_AGE_MS, ORPHAN_DEFERRED_STALE_CANCEL_AGE_MS } from "./orphan-deferred-wakeup.js";
 
@@ -385,5 +385,41 @@ describe("reclaimOrphanedDeferredWakeups (PAR-15471)", () => {
       agentId: f.agent.id,
       runId: causingRunId,
     });
+  });
+
+  // The stored context holds the merged causes, its requestedBy columns only the first wake's agent.
+  it("keeps every causing run of a deferred wake that others folded into when it is replayed (PAR-22389)", async () => {
+    const f = await seedFixture();
+    const [otherRunId, causingRunId] = [randomUUID(), randomUUID()];
+    const agedAt = new Date(Date.now() - ORPHAN_DEFERRED_MIN_AGE_MS - 60_000);
+    const [orphan] = await db.insert(agentWakeupRequests).values({
+      companyId: f.companyId,
+      agentId: f.agent.id,
+      source: "assignment",
+      triggerDetail: "system",
+      reason: "issue_execution_deferred",
+      status: "deferred_issue_execution",
+      requestedByActorType: "agent",
+      requestedByActorId: f.agent.id,
+      payload: {
+        issueId: f.issue.id,
+        executionWait: { reason: "agent.not_invokable", recoveryActionId: null },
+        _paperclipWakeContext: {
+          issueId: f.issue.id,
+          wakeReason: "issue_assigned",
+          [WAKE_CAUSE_CONTEXT_KEY]: { type: "agent", agentId: randomUUID(), runId: causingRunId },
+          [WAKE_OTHER_CAUSING_RUNS_CONTEXT_KEY]: [otherRunId],
+        },
+      },
+      createdAt: agedAt,
+      requestedAt: agedAt,
+      updatedAt: agedAt,
+    }).returning();
+
+    await f.queue.resumeDeferredExecutionReceipts({ companyId: f.companyId });
+
+    const [updated] = await db.select().from(agentWakeupRequests).where(eq(agentWakeupRequests.id, orphan.id));
+    const [replayedRun] = await db.select().from(heartbeatRuns).where(eq(heartbeatRuns.id, updated.runId!));
+    expect(replayedRun?.contextSnapshot?.[WAKE_OTHER_CAUSING_RUNS_CONTEXT_KEY]).toEqual([otherRunId, causingRunId]);
   });
 });
