@@ -1,3 +1,4 @@
+import { visibilityOf } from "./visibility-state.js";
 import { wakeCauseOf } from "./wake-cause.js";
 /**
  * Operations shared by UI actions and agent tools. Every function takes the
@@ -386,6 +387,7 @@ function destinationOut(d: DestinationRow, account: AccountRow | undefined, post
     lastError: d.last_error,
     publishedAt: iso(d.published_at),
     issueId: d.issue_id,
+    ...visibilityOf(d.status, d.result),
   };
 }
 
@@ -425,6 +427,8 @@ export function postOut(row: PostRow, destinations: DestinationRow[] = [], accou
     createdAt: iso(row.created_at),
     updatedAt: iso(row.updated_at),
     destinations: destinations.map((d) => destinationOut(d, accounts.get(d.account_id), row)),
+    /** A destination is published but its video is private: the post did not reach anyone there. */
+    problem: destinations.map((d) => visibilityOf(d.status, d.result).problem).find(Boolean) ?? null,
   };
 }
 

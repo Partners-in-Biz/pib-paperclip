@@ -75,10 +75,17 @@ export interface Destination {
   lastError: string | null;
   publishedAt: string | null;
   issueId: string | null;
+  /** A published video's visibility. Absent from older workers. */
+  visibility?: { requested: string | null; actual: string | null; checkedAt: string | null; error: string | null } | null;
+  problem?: string | null;
+  /** "Uploaded; visibility not checked". */
+  note?: string | null;
 }
 
 export interface Post extends Scoped {
   id: string;
+  /** Published, but private on the platform. */
+  problem?: string | null;
   body: string;
   status: "draft" | "review" | "approved" | "scheduled" | "publishing" | "published" | "partially_published" | "failed";
   scope: string;

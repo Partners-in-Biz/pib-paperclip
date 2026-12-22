@@ -95,7 +95,7 @@ Each scope (own work, each client) has a Growth program: a goal ("engagement rat
 
 ## Tool list
 
-list-clients, list-connected-accounts, connect-account, refresh-account, create-post, create-personal-draft, update-post, get-post, list-posts, validate-post, attach-destination, detach-destination, request-review, get-approval-policy, get-approval-status, request-client-approval, record-review-verdict, approve-post-as-delegate, return-post-as-delegate, review-outcomes, media-compliance, request-creative, schedule-post, unschedule-post, archive-post, unarchive-post, bulk-schedule, retry-post, create-template, list-templates, list-media-assets, create-media-asset, import-media-from-url, list-issue-attachments, import-media-from-attachment, store-rendered-asset, create-rss-feed, list-rss-feeds, pause-rss-feed, resume-rss-feed, list-inbox, mark-inbox-read, reply-inbox, record-inbox-item, post-analytics, account-analytics, record-post-metrics, recollect-post-metrics, performance-review, hook-board, get-cadence, set-default-destinations, get-playbook, set-focus, propose-playbook-change, decide-playbook-change, list-experiments, propose-experiment, approve-experiment, reject-experiment, propose-feature-question, get-reddit-watch, list-reddit-opportunities, upsert-reddit-opportunity, dismiss-reddit-opportunity, link-reddit-reply.
+list-clients, list-connected-accounts, connect-account, refresh-account, create-post, create-personal-draft, update-post, get-post, list-posts, validate-post, attach-destination, detach-destination, request-review, get-approval-policy, get-approval-status, request-client-approval, record-review-verdict, approve-post-as-delegate, return-post-as-delegate, review-outcomes, media-compliance, request-creative, schedule-post, unschedule-post, archive-post, unarchive-post, bulk-schedule, retry-post, set-youtube-visibility, create-template, list-templates, list-media-assets, create-media-asset, import-media-from-url, list-issue-attachments, import-media-from-attachment, store-rendered-asset, create-rss-feed, list-rss-feeds, pause-rss-feed, resume-rss-feed, list-inbox, mark-inbox-read, reply-inbox, record-inbox-item, post-analytics, account-analytics, record-post-metrics, recollect-post-metrics, performance-review, hook-board, get-cadence, set-default-destinations, get-playbook, set-focus, propose-playbook-change, decide-playbook-change, list-experiments, propose-experiment, approve-experiment, reject-experiment, propose-feature-question, get-reddit-watch, list-reddit-opportunities, upsert-reddit-opportunity, dismiss-reddit-opportunity, link-reddit-reply.
 `;
 
 const CONTENT_DESCRIPTION =
@@ -128,7 +128,7 @@ Schedule campaign posts at least 72 h before their time: the calendar check esca
 | LinkedIn | 3,000 (hook in 200) | up to 20 images or 1 video | 3-5 hashtags at the end |
 | X | 280 weighted (URL = 23) | 4 images or 1 video | 1-2 hashtags |
 | TikTok | 2,200 caption | exactly 1 video (required) | privacy override |
-| YouTube | title 100, description 5,000 | exactly 1 video (required) | title override, privacy default private |
+| YouTube | title 100, description 5,000 | exactly 1 video (required) | title override, privacy default public |
 | Pinterest | title 100, description 500 | 1-5 images (required) | board + link |
 | Reddit | title 300, body 40,000 | link or 1 image | subreddit required, no hashtags |
 | Bluesky | 300 graphemes | up to 4 images (under 1 MB each) | no algorithm; plain voice |
@@ -216,7 +216,7 @@ Per-platform rules for social copy. Limits are hard limits enforced by the platf
 
 ## YouTube
 - Exactly one video. Title up to 100 characters (\`overrides.youtube.title\`), description up to 5,000.
-- Privacy: private (default), unlisted or public (\`overrides.youtube.privacy\`). Unverified Google apps can only upload private videos.
+- Privacy: public (default), unlisted or private (\`overrides.youtube.privacy\`). Post \`problem\` "private on YouTube" = nobody can see it: try \`set-youtube-visibility\` once, report Google's error, never re-post.
 - Shorts: vertical, under 60 seconds; add #Shorts to the title or description.
 - Put links and chapters in the description.
 

@@ -297,7 +297,7 @@ function SocialWorkspace({ context, space }: PluginPageProps & { space: "company
   const detail = detailId ? posts.find((p) => p.id === detailId) ?? null : null;
   const newItems = snapshot?.inbox.filter((i) => i.status === "new").length ?? 0;
   const problems = (snapshot?.accounts ?? []).filter((a) => a.status === "needs_reconnect").length;
-  const failedPosts = posts.filter((p) => p.status === "failed" || p.status === "partially_published").length;
+  const failedPosts = posts.filter((p) => p.status === "failed" || p.status === "partially_published" || p.problem).length;
   const tabLink = (id: string) => navigation.linkProps(pagePath(id === "overview" ? "" : `tab=${id}`));
 
   if (!context.companyId) return <Page title={me ? "My Social" : "Social"} description="Pick a company first." accent="social">{null}</Page>;

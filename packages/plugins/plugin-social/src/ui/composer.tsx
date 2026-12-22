@@ -5,6 +5,7 @@ import {
   OVERRIDE_FIELDS,
   PLATFORM_LABELS,
   PLATFORM_LIMITS,
+  PRIVACY_DEFAULT_LABEL,
   PRIVACY_OPTIONS,
   SOCIAL_MEDIA_MIME,
   type PlatformOverride,
@@ -399,7 +400,7 @@ export function Composer({ snapshot, post, run, onClose }: {
                   return (
                     <Field key={field} label={FIELD_LABEL[field]}>
                       <Select value={value} onChange={(e) => setOverride(activeTab, field, e.target.value)}>
-                        <option value="">Default</option>
+                        <option value="">{PRIVACY_DEFAULT_LABEL[activeTab] ?? "Default"}</option>
                         {PRIVACY_OPTIONS[activeTab]!.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
                       </Select>
                     </Field>

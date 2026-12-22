@@ -184,12 +184,15 @@ function words(status: string): string {
 }
 
 /** Posts per status, toned, in pipeline order. */
-export function postSegments(posts: Pick<Post, "status">[]): Segment[] {
+export function postSegments(posts: Pick<Post, "status" | "problem">[]): Segment[] {
   const counts = new Map<string, number>();
-  for (const p of posts) counts.set(p.status, (counts.get(p.status) ?? 0) + 1);
+  for (const p of posts) {
+    const key = p.problem ? "private" : p.status;
+    counts.set(key, (counts.get(key) ?? 0) + 1);
+  }
   return [...counts.keys()]
     .sort((a, b) => (POST_ORDER.indexOf(a) + 99) % 99 - (POST_ORDER.indexOf(b) + 99) % 99)
-    .map((status) => ({ key: status, label: status === "review" ? "In review" : words(status), value: counts.get(status)!, tone: toneOf(POST_TONE, status) }));
+    .map((status) => ({ key: status, label: status === "review" ? "In review" : status === "private" ? "Private on YouTube" : words(status), value: counts.get(status)!, tone: status === "private" ? "bad" as const : toneOf(POST_TONE, status) }));
 }
 
 /** Destinations per status (worker `stats.destinationStatus`), toned. */
@@ -197,7 +200,7 @@ export function destinationSegments(counts: Record<string, number> | null | unde
   return Object.entries(counts ?? {})
     .filter(([, n]) => n > 0)
     .sort((a, b) => (DEST_ORDER.indexOf(a[0]) + 99) % 99 - (DEST_ORDER.indexOf(b[0]) + 99) % 99)
-    .map(([status, value]) => ({ key: status, label: words(status), value, tone: toneOf(DEST_TONE, status) }));
+    .map(([status, value]) => ({ key: status, label: status === "private" ? "Private on YouTube" : words(status), value, tone: status === "private" ? "bad" as const : toneOf(DEST_TONE, status) }));
 }
 
 /** Measured experiments by verdict: win / loss / no change / inconclusive. */
@@ -228,7 +231,8 @@ export function recentActivity(posts: Post[], now: Date, limit = 8): Activity[] 
   const out: Activity[] = [];
   for (const post of posts) {
     for (const d of post.destinations) {
-      if (d.status === "published" && d.publishedAt) out.push({ id: d.id, at: d.publishedAt, kind: "published", platform: d.platform, accountName: d.accountName, postId: post.id, body: post.body, error: null });
+      if (d.problem) out.push({ id: d.id, at: d.publishedAt ?? now.toISOString(), kind: "failed", platform: d.platform, accountName: d.accountName, postId: post.id, body: post.body, error: d.problem });
+      else if (d.status === "published" && d.publishedAt) out.push({ id: d.id, at: d.publishedAt, kind: "published", platform: d.platform, accountName: d.accountName, postId: post.id, body: post.body, error: null });
       else if (d.status === "failed") out.push({ id: d.id, at: post.updatedAt ?? post.createdAt ?? now.toISOString(), kind: "failed", platform: d.platform, accountName: d.accountName, postId: post.id, body: post.body, error: d.lastError });
     }
   }
@@ -275,7 +279,8 @@ const STEP_WORDS: Record<ReadinessStep, string> = {
  * passed it says it was missed and stays red. The step comes from `missingSteps` with the facts the page has (the server
  * adds media and approval-stage detail to the escalation, not to the snapshot). Pure.
  */
-export function calendarState(post: { status: string; scheduledAt: string | null; destinations?: unknown[] }, now: number): { label: string; tone: ToneName; proposal: boolean; badge: string | null } {
+export function calendarState(post: { status: string; scheduledAt: string | null; destinations?: unknown[]; problem?: string | null }, now: number): { label: string; tone: ToneName; proposal: boolean; badge: string | null } {
+  if (post.problem) return { label: "private on YouTube", tone: "bad", proposal: false, badge: null };
   if (!NOT_SCHEDULED.has(post.status)) return { label: post.status.replace("_", " "), tone: toneOf(POST_TONE, post.status), proposal: false, badge: post.status === "scheduled" ? "Scheduled" : null };
   const at = post.scheduledAt ? Date.parse(post.scheduledAt) : Number.NaN;
   const missed = Number.isFinite(at) && at < now;

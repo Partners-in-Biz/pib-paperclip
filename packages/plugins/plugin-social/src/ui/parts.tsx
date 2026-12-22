@@ -16,7 +16,8 @@ export function platformLabel(platform: string | null | undefined): string {
 }
 
 
-export function PostStatus({ status }: { status: string }) {
+export function PostStatus({ status, problem }: { status: string; problem?: string | null }) {
+  if (problem) return <Pill tone="bad" dot>{problem}</Pill>;
   return <Pill tone={toneOf(POST_TONE, status)} dot>{status === "review" ? "in review" : status.replace(/_/g, " ")}</Pill>;
 }
 
@@ -25,7 +26,8 @@ export function destinationLabel(status: string): string {
   return status === "awaiting_manual" ? "post by hand" : status.replace(/_/g, " ");
 }
 
-export function DestinationStatus({ status }: { status: string }) {
+export function DestinationStatus({ status, problem }: { status: string; problem?: string | null }) {
+  if (problem) return <Pill tone="bad" dot size="sm">private</Pill>;
   return <Pill tone={toneOf(DEST_TONE, status)} dot size="sm">{destinationLabel(status)}</Pill>;
 }
 

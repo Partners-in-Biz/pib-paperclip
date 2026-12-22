@@ -28,6 +28,7 @@ import {
   type WaitingItem,
   type WaitsOn,
 } from "@partnersinbiz/pib-plugin-kit";
+import { privateVideoSql } from "./visibility-state.js";
 import { delegateFacts, listDelegates } from "./approval-delegate.js";
 import { delegateApprovalRefusal } from "./approval-flow.js";
 import { getPolicy, scopeKeyOf, type ApprovalPolicy } from "./approval-policy.js";
@@ -109,7 +110,8 @@ async function part<T>(ctx: PluginContext, label: string, run: () => Promise<T>,
 async function kpis(ctx: PluginContext, companyId: string): Promise<CockpitKpi[]> {
   const rows = await ctx.db.query<Record<string, string | null>>(
     `SELECT
-       (SELECT count(*) FROM ${table(ctx, "posts")} WHERE company_id = $1 AND status IN ('published', 'partially_published') AND published_at >= now() - interval '7 days')::text AS published,
+       (SELECT count(*) FROM ${table(ctx, "posts")} p WHERE p.company_id = $1 AND p.status IN ('published', 'partially_published') AND p.published_at >= now() - interval '7 days'
+          AND NOT EXISTS (SELECT 1 FROM ${table(ctx, "destinations")} d WHERE d.post_id = p.id AND ${privateVideoSql("d")}))::text AS published,
        (SELECT count(*) FROM ${table(ctx, "posts")} WHERE company_id = $1 AND status = 'scheduled' AND scheduled_at >= now() AND scheduled_at < now() + interval '7 days')::text AS scheduled,
        (SELECT count(*) FROM ${table(ctx, "inbox_items")} WHERE company_id = $1 AND ${needsReplySql()})::text AS inbox,
        (SELECT count(*) FROM ${table(ctx, "growth_experiments")} WHERE company_id = $1 AND status = 'running')::text AS experiments,
@@ -619,9 +621,10 @@ async function waitingItems(ctx: PluginContext, companyId: string): Promise<Wait
 
 async function activityItems(ctx: PluginContext, companyId: string): Promise<ActivityItem[]> {
   const out: ActivityItem[] = [];
-  const posts = await ctx.db.query<Scoped & { id: string; body: string; published_at: string; status: string; created_by_agent_id: string | null; n: string }>(
+  const posts = await ctx.db.query<Scoped & { id: string; body: string; published_at: string; status: string; created_by_agent_id: string | null; n: string; hidden: string }>(
     `SELECT p.id, p.body, p.client_kind, p.client_ref, p.client_name, p.published_at::text AS published_at, p.status, p.created_by_agent_id,
-            (SELECT count(*) FROM ${table(ctx, "destinations")} d WHERE d.post_id = p.id AND d.status = 'published')::text AS n
+            (SELECT count(*) FROM ${table(ctx, "destinations")} d WHERE d.post_id = p.id AND d.status = 'published' AND NOT ${privateVideoSql("d")})::text AS n,
+            (SELECT count(*) FROM ${table(ctx, "destinations")} d WHERE d.post_id = p.id AND d.status = 'published' AND ${privateVideoSql("d")})::text AS hidden
        FROM ${table(ctx, "posts")} p
       WHERE p.company_id = $1 AND p.published_at IS NOT NULL ORDER BY p.published_at DESC LIMIT 10`,
     [companyId],
@@ -630,7 +633,7 @@ async function activityItems(ctx: PluginContext, companyId: string): Promise<Act
     const n = count(post.n);
     out.push({
       at: post.published_at,
-      text: `${clientPrefix(post)}Published "${snippet(post.body, 50)}" to ${plural(n, "account")}${post.status === "partially_published" ? " (some failed)" : ""}`,
+      text: `${clientPrefix(post)}Published "${snippet(post.body, 50)}" to ${plural(n, "account")}${post.status === "partially_published" ? " (some failed)" : ""}${count(post.hidden) ? `; private on YouTube, not visible: ${count(post.hidden)}` : ""}`,
       href: path(POSTS, post),
       agentId: post.created_by_agent_id,
     });

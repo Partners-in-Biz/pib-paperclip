@@ -1,5 +1,13 @@
 # Social changelog
 
+## 0.30.0
+
+- YouTube posts are public by default (PAR-22430). A blank privacy used to upload as private and still show as published. The composer option reads "Default (Public)"; an explicit private or unlisted is sent as chosen.
+- The video is read back after upload and the real visibility is stored beside the requested one. A private video shows "Uploaded, but private on YouTube" (`problem` on the post, in the list, the post page and `get-post`), is listed under Problems, not Published, and is left out of the published counts. A failed read-back shows "visibility not checked". Nothing is ever uploaded again for either.
+- `collect-metrics` rereads published YouTube videos (never checked first, then daily while not public or under 32 days old), so old private ones show too.
+- New tool `set-youtube-visibility`: one post, keeps the video's other status fields, returns the actual visibility and Google's error.
+- No migration (uses `destinations.result`). Rollback: deploy 0.29.0; the extra result fields are ignored.
+
 ## 0.29.0
 
 - `store-rendered-asset` accepts the `postId` of a personal draft (PAR-22324). The image and its alt text go in the queue owner's personal media and on the draft; there is no Drive copy (`drive: null`) and no `media.added` event. Same access rule as `update-post`: only the agent that created the draft, only in status `draft`. An agent's edit no longer lands when the owner approves the post meanwhile.

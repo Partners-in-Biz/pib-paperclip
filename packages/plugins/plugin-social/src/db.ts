@@ -1145,6 +1145,33 @@ export async function saveDestinationOutcome(ctx: PluginContext, id: string, fie
   );
 }
 
+/** Published YouTube videos due a visibility read: never checked, or (a day on) not public or still recent. */
+export async function youtubeVisibilityDue(ctx: PluginContext, checkedBefore: string, limit = 200): Promise<DestinationRow[]> {
+  const cols = DEST_COLS.split(", ").map((c) => `d.${c}`).join(", ");
+  return ctx.db.query<DestinationRow>(
+    `SELECT ${cols}
+       FROM ${table(ctx, "destinations")} d
+       JOIN ${table(ctx, "accounts")} a ON a.id = d.account_id
+      WHERE d.status = 'published' AND d.external_id IS NOT NULL AND a.platform = 'youtube'
+        AND a.token_enc IS NOT NULL AND a.status <> 'disabled'
+        AND COALESCE(d.result->>'manual', '') <> 'true'
+        AND (d.result->>'privacyCheckedAt' IS NULL
+          OR (d.result->>'privacyCheckedAt' < $1
+            AND (COALESCE(d.result->>'actualPrivacy', '') <> 'public' OR d.published_at >= now() - interval '32 days')))
+      ORDER BY d.result->>'privacyCheckedAt' NULLS FIRST, d.published_at DESC
+      LIMIT $2`,
+    [checkedBefore, limit],
+  );
+}
+
+/** Merge visibility fields into a destination's result. `updated_at` stays: the 7-day publish counts read it. */
+export async function saveDestinationVisibility(ctx: PluginContext, id: string, fields: Record<string, unknown>): Promise<void> {
+  await ctx.db.execute(
+    `UPDATE ${table(ctx, "destinations")} SET result = result || $2::jsonb WHERE id = $1 AND status = 'published'`,
+    [id, JSON.stringify(fields)],
+  );
+}
+
 export async function setDestinationIssue(ctx: PluginContext, postId: string, issueId: string): Promise<void> {
   await ctx.db.execute(
     `UPDATE ${table(ctx, "destinations")} SET issue_id = $2, updated_at = now() WHERE post_id = $1 AND status = 'failed' AND issue_id IS NULL`,
