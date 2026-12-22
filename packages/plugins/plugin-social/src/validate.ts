@@ -50,7 +50,7 @@ export async function validatePostRow(ctx: PluginContext, companyId: string, pos
 }
 
 /** A web address written out: with a scheme or `www.`, or a domain followed by a path. */
-const RAW_URL = /\bhttps?:\/\/\S|\bwww\.\S|\b[a-z0-9-]+(?:\.[a-z0-9-]+)*\.(?:com|co\.za|online|app|io|net|org)\/\S/i;
+const RAW_URL = /\bhttps?:\/\/\S|\bwww\.\S|\b[a-z0-9-]+(?:\.[a-z0-9-]+)*\.(?:com|co\.za|co\.uk|co|online|app|io|net|org|me|ly|be|in|gle|ee|ai|africa|dev|shop|store|biz|info)\/\S/i;
 export const INSTAGRAM_LINK_WARNING = 'Instagram: the caption has a web address, which nobody can tap there. Give Instagram its own text (override) with "link in bio".';
 
 /** Checks the text Instagram will actually publish (its override when set, else the body). Pure. */

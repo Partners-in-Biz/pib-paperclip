@@ -6,10 +6,15 @@
 import { describe, expect, it, vi } from "vitest";
 import type { PluginContext } from "@paperclipai/plugin-sdk";
 
-const cfg = vi.hoisted(() => ({ readinessEscalation: false, cadenceThrows: false, cadence: null as unknown, focus: null as null | Record<string, unknown> }));
+const cfg = vi.hoisted(() => ({ readinessEscalation: false, cadenceThrows: false, cadence: null as unknown, focus: null as null | Record<string, unknown>, focusThrows: false }));
 vi.mock("../src/growth/sql.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../src/growth/sql.js")>()),
-  sqlCoreStore: () => ({ findProgram: async () => ({ constraints: { focus: cfg.focus } }) }),
+  sqlCoreStore: () => ({
+    findProgram: async () => {
+      if (cfg.focusThrows) throw new Error("focus read failed");
+      return { constraints: { focus: cfg.focus } };
+    },
+  }),
 }));
 vi.mock("../src/config.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../src/config.js")>()),
@@ -71,6 +76,7 @@ function world() {
   cfg.cadenceThrows = false;
   cfg.cadence = null;
   cfg.focus = null;
+  cfg.focusThrows = false;
   const issues: FakeIssue[] = [];
   const comments: Array<{ issueId: string; body: string }> = [];
   const wakes: string[] = [];
@@ -316,6 +322,20 @@ describe("free slots alone (PAR-22664)", () => {
     expect(t.digests()[1]!.title).toContain("1 not approved, due within 48 h");
     expect(t.digests()[1]!.description).toContain("`s-0000-p`");
     expect(t.digests()[1]!.description).not.toContain("`f-0000-p`");
+  });
+
+  it("a scheduled post with no destination, due in the next 48 h, counts as not approved (PAR-22500)", async () => {
+    const t = await seen();
+    t.addPost("n", "scheduled", 40, "A booked time with nowhere to publish to yet.", { accounts: null });
+    expect(await t.run(30)).toMatchObject({ opened: 1 });
+    expect(t.digests()[1]!.title).toContain("1 not approved, due within 48 h");
+    expect(t.digests()[1]!.description).toContain("`n-0000-p`");
+  });
+
+  it("a focus that cannot be read counts as changed, so the slots are not hidden", async () => {
+    const t = await seen();
+    cfg.focusThrows = true;
+    expect(await t.run(14)).toMatchObject({ opened: 1 });
   });
 
   it("a same-opening group opens one", async () => {

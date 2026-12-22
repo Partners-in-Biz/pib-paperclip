@@ -55,6 +55,14 @@ describe("validate-post raw link in the Instagram caption (PAR-22664)", () => {
     expect(await warned("See www.example.org today")).toHaveLength(1);
     expect(await warned("See partnersinbiz.online/book-a-call")).toHaveLength(1);
   });
+  it("warns on a short link or another common domain with a path", async () => {
+    for (const url of ["wa.me/27821234567", "bit.ly/3abcd", "youtu.be/dQw4w9WgXcQ", "example.co.uk/page", "lnkd.in/abc", "forms.gle/abc", "linktr.ee/pib", "velox.ai/play"]) {
+      expect(await warned(`Go to ${url} now`), url).toHaveLength(1);
+    }
+  });
+  it("is quiet for slashes and dots that are not links", async () => {
+    expect(await warned("Email and/or call, 24/7. We use Node.js/React. Write to team@example.co.uk.")).toEqual([]);
+  });
   it("warns on a raw URL in the Instagram override", async () => {
     expect(await warned("Clean body", { instagram: { text: link } })).toHaveLength(1);
   });
