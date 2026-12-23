@@ -181,6 +181,14 @@ describe("skip (PAR-22482)", () => {
     expect(button("Mark as posted", dialog())).toBeDefined();
   });
 
+  it("says automatically for a copy that expired on its own (PAR-23097)", async () => {
+    const expired = copy("d-li", li, "skipped", { skipped: { at: "2026-12-11T07:00:00.000Z", by: { kind: "auto", id: null }, reason: "Nobody posted it" } });
+    listed = [post("expired", "approved", [expired])];
+    await open("?client=company%3Aacme&tab=posts&post=expired");
+    expect(dialog().textContent).toMatch(/Skipped automatically on .*11.*: Nobody posted it/);
+    expect(dialog().textContent).not.toContain("a team member");
+  });
+
   it("the composer saves without the skipped account", async () => {
     listed = [post("mixed", "failed", [copy("f", fb as typeof li, "failed"), skippedCopy()])];
     await open("?client=company%3Aacme&tab=posts&post=mixed");
