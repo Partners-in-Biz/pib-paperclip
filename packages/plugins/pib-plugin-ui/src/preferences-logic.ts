@@ -14,6 +14,8 @@ export type PreferenceDescriptor = {
   min?: number;
   max?: number;
   options?: readonly string[];
+  /** This person may not change it: the control is shown disabled. The server still refuses the save. */
+  disabled?: boolean;
 };
 
 export type PreferencesLoadResult = { fields: PreferenceDescriptor[]; values: PreferenceValues };

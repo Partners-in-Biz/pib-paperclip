@@ -1,5 +1,9 @@
 # Campaigns changelog
 
+## 0.60.2
+
+- Preferences: the "Email gate: lawful basis per country" list is disabled for anyone but the company owner (PAR-23370). The server already refused their save. No migration. Rollback: deploy 0.60.1.
+
 ## 0.60.1
 
 - In a campaign built from an ICP, a reply smart sorting cannot act on (not set up, not reachable, not confident, or something else) now stops that enrollment, by email, SMS or WhatsApp. The review issue still opens and says so. Campaigns without an ICP do not change (PAR-22861). No migration. Rollback: deploy 0.60.0.

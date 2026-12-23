@@ -314,7 +314,7 @@ const plugin = definePlugin({
       return load(ctx, context, params);
     });
     act("campaigns.client-summary", async (_params, context) => ({ clients: await ownClientCounts(ctx, requiredCompany(context)) }));
-    g.action("campaigns.preferences-load", (_params, context) => preferencesLoad(ctx, requiredCompany(context)));
+    g.action("campaigns.preferences-load", (_params, context) => preferencesLoad(ctx, context, requiredCompany(context)));
     g.action("campaigns.preferences-save", async (params, context) => {
       const result = await preferencesSave(ctx, context, (params.patch ?? {}) as Record<string, PreferenceValue | null>);
       if (result.ok && context.companyId) forgetMessagingSetup(context.companyId);

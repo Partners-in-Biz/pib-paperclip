@@ -113,6 +113,12 @@ describe("PreferencesView", () => {
     expect(html).not.toContain(">Save<");
   });
 
+  it("disables only the control of a field this person may not change", () => {
+    const html = render({ fields: fields.map((f) => (f.type === "enum" ? { ...f, disabled: true } : f)) });
+    expect(html.match(/disabled=""/g)).toHaveLength(1);
+    expect(html).toMatch(/<select[^>]*disabled=""/);
+  });
+
   it("renders empty and loading states", () => {
     expect(render({ fields: [], draft: {} })).toContain("No preferences to set.");
     expect(render({ fields: [], draft: {}, loading: true })).toContain("Loading…");
