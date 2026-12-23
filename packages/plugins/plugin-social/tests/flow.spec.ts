@@ -578,3 +578,27 @@ describe("OAuth completion through the bridge", () => {
     });
   });
 });
+
+describe("Pinterest reconnect", () => {
+  it("asks for boards:write on an account stored with the old four scopes", async () => {
+    const account = {
+      id: "old-pinterest-account", company_id: "co", platform: "pinterest", external_id: "board-1", display_name: "acme · Board",
+      scope: "org", owner_user_id: null, client_kind: null, client_ref: null, client_name: null, meta: { boardId: "board-1" },
+      scopes: ["boards:read", "pins:read", "pins:write", "user_accounts:read"],
+    };
+    const config = { ...CONFIG, platforms: { pinterest: { clientId: "pin-id", clientSecret: REF("pin") } } };
+    const ctx = fakeCtx(
+      hostServices({
+        config: { get: vi.fn(async () => config) },
+        secrets: { resolve: vi.fn(async (ref: { secretId: string }) => ({ ...SECRETS, pin: "pin-secret" })[ref.secretId] ?? "") },
+      }).services,
+      { queryResult: (sql, params) => (sql.includes("WHERE id = $1") && params?.[0] === account.id ? [account] : []) },
+    );
+
+    const { authorizeUrl } = await startOAuth(ctx, "co", "user-1", { platform: "pinterest", reconnectAccountId: account.id });
+
+    const url = new URL(authorizeUrl);
+    expect(`${url.origin}${url.pathname}`).toBe("https://www.pinterest.com/oauth/");
+    expect(url.searchParams.get("scope")!.split(",")).toContain("boards:write");
+  });
+});

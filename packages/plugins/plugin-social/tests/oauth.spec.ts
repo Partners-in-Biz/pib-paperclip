@@ -36,7 +36,7 @@ describe("authorize URLs", () => {
     { platform: "x", host: "https://x.com/i/oauth2/authorize", scopes: ["tweet.read", "tweet.write", "users.read", "offline.access", "media.write"], sep: " " },
     { platform: "tiktok", host: "https://www.tiktok.com/v2/auth/authorize/", clientKey: "client_key", scopes: ["user.info.basic", "video.publish"], sep: "," },
     { platform: "youtube", host: "https://accounts.google.com/o/oauth2/v2/auth", scopes: ["https://www.googleapis.com/auth/youtube.upload"], sep: " " },
-    { platform: "pinterest", host: "https://www.pinterest.com/oauth/", scopes: ["boards:read", "pins:write"], sep: "," },
+    { platform: "pinterest", host: "https://www.pinterest.com/oauth/", scopes: ["boards:read", "boards:write", "pins:read", "pins:write", "user_accounts:read"], sep: "," },
     { platform: "reddit", host: "https://www.reddit.com/api/v1/authorize", scopes: ["identity", "submit"], sep: " " },
     { platform: "dribbble", host: "https://dribbble.com/oauth/authorize", scopes: ["public", "upload"], sep: " " },
   ];
