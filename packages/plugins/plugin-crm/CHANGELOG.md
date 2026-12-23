@@ -1,5 +1,9 @@
 # Crm changelog
 
+## 0.69.8
+
+- Speed-to-lead draft requests now settle when the Mailbox answers (`mail.draft.result`): before, every one was re-sent 20 times and ended `failed` in the outbox (PAR-23229). The `redeliver-mail` job deletes failed `crm:stl-draft:` rows whose approval is no longer open; nothing is retried or sent. No migration, no new capability. Rollback: deploy 0.69.7.
+
 ## 0.69.7
 
 - A call limited to a person's own companies now names that person when the run is someone else's, with the way out (take the task over, or change access in Setup under People). Who is allowed or refused is unchanged (PAR-22316, kit 0.58.1).
