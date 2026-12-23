@@ -275,14 +275,17 @@ export async function openPersonalScheduleIssue(ctx: PluginContext, companyId: s
   }
 }
 
-/** Close a hand-post card with a note (never fails the caller). */
-export async function closeManualPostIssue(ctx: PluginContext, companyId: string, issueId: string, note = "Nothing on this card waits to be posted by hand any more. Closing this issue."): Promise<void> {
+/** Close a hand-post card, then say why. Never throws; false when it did not close. The note comes last, so a retry never adds it twice. */
+export async function closeManualPostIssue(ctx: PluginContext, companyId: string, issueId: string, note = "Nothing on this card waits to be posted by hand any more. Closing this issue."): Promise<boolean> {
   try {
-    await ctx.issues.createComment(issueId, note, companyId);
     await ctx.issues.update(issueId, { status: "done" }, companyId);
   } catch (error) {
     ctx.logger.info("Could not close the post-by-hand issue", { companyId, issueId, error: error instanceof Error ? error.message : String(error) });
+    return false;
   }
+  await ctx.issues.createComment(issueId, note, companyId).catch((error: unknown) =>
+    ctx.logger.info("Could not say why the post-by-hand issue closed", { companyId, issueId, error: error instanceof Error ? error.message : String(error) }));
+  return true;
 }
 
 export async function openReconnectIssue(ctx: PluginContext, companyId: string, account: AccountRow, reason: string): Promise<string | null> {

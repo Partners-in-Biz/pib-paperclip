@@ -1338,7 +1338,9 @@ export interface HandCopyRow {
   added_by: string | null;
 }
 
-const HAND_SLOT = "COALESCE(p.scheduled_at, CASE WHEN d.result->>'at' ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}T' THEN (d.result->>'at')::timestamptz END, d.updated_at)";
+/** When the copy started to wait (`parkForHand`); null on a row without it. */
+const HAND_SINCE = "CASE WHEN d.result->>'at' ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}T' THEN (d.result->>'at')::timestamptz END";
+const HAND_SLOT = `COALESCE(p.scheduled_at, ${HAND_SINCE}, d.updated_at)`;
 
 /** `where` is fixed SQL of this file; `$1` is the company. Oldest slot first. */
 function handCopies(ctx: PluginContext, where: string, params: unknown[]): Promise<HandCopyRow[]> {
@@ -1354,14 +1356,26 @@ function handCopies(ctx: PluginContext, where: string, params: unknown[]): Promi
   );
 }
 
-/** Copies that still wait more than `hours` after their slot. */
+/** Copies that still wait more than `hours` after their slot, or after they started to wait when that was later (a late approval). */
 export function expiredHandCopies(ctx: PluginContext, companyId: string, hours: number, limit: number): Promise<HandCopyRow[]> {
-  return handCopies(ctx, `d.status = 'awaiting_manual' AND ${HAND_SLOT} < now() - make_interval(hours => $2::int) ORDER BY slot, d.id LIMIT $3`, [companyId, hours, limit]);
+  return handCopies(ctx, `d.status = 'awaiting_manual' AND GREATEST(${HAND_SLOT}, ${HAND_SINCE}) < now() - make_interval(hours => $2::int) ORDER BY slot, d.id LIMIT $3`, [companyId, hours, limit]);
 }
 
-/** Waiting copies that are not on a daily card yet: new ones, and those from before 0.40.0 (no `hand_card_key`). */
+/**
+ * Waiting copies that are not on a daily card yet: new ones, and those from before 0.40.0 (no `hand_card_key`). Copies
+ * whose card failed go last, the longest-untried first, so they cannot use up the limit of every run.
+ */
 export function handCopiesWithoutCard(ctx: PluginContext, companyId: string, limit: number): Promise<HandCopyRow[]> {
-  return handCopies(ctx, "d.status = 'awaiting_manual' AND (d.hand_card_key IS NULL OR d.issue_id IS NULL) ORDER BY slot, d.id LIMIT $2", [companyId, limit]);
+  return handCopies(ctx, "d.status = 'awaiting_manual' AND (d.hand_card_key IS NULL OR d.issue_id IS NULL) ORDER BY d.result->>'cardFailedAt' NULLS FIRST, slot, d.id LIMIT $2", [companyId, limit]);
+}
+
+/** Remember that the card of these copies failed just now: they go to the back of the queue. */
+export async function markHandCardFailed(ctx: PluginContext, companyId: string, ids: string[]): Promise<void> {
+  await ctx.db.execute(
+    `UPDATE ${table(ctx, "destinations")} SET result = COALESCE(result, '{}'::jsonb) || $2::jsonb
+      WHERE company_id = $1 AND status = 'awaiting_manual' AND id = ANY(${textArrayParam(3)})`,
+    [companyId, JSON.stringify({ cardFailedAt: new Date().toISOString() }), JSON.stringify(ids)],
+  );
 }
 
 /** Every copy on one card, waiting or settled. */

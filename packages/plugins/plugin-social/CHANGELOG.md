@@ -3,8 +3,9 @@
 ## 0.40.0
 
 - One "Post by hand" card per scope per day (`hand-day:<own|company:<id>|contact:<id>|me:<userId>>:<day>`), in place of one per post (PAR-22483). It lists the waiting copies and what happened to the settled ones, closes when nothing on it waits, and reopens for a late copy. A personal copy is never on a company or client card.
-- A copy nobody posted is skipped 72 h after its slot, by "automatically" and with a note. Setting `handPostExpiryHours`: 0 is off, else 24 to 720. A person can still mark it as posted.
+- A copy nobody posted is skipped 72 h after its slot, by "automatically" and with a note. A copy approved after its slot gets its 72 h from the moment it started to wait. Setting `handPostExpiryHours`: 0 is off, else 24 to 720. A person can still mark it as posted.
 - Upgrade without a script: open `post-by-hand:` cards close themselves with a link to the daily card. Expiry, moves and the sweep each handle at most 20 per company per run of `publish-due`, after the due posts. A company with no saved settings is left alone. Nothing is published or marked as posted.
+- A card that cannot be opened or closed goes to the back of the queue, so it does not hold up the others. Account names, post text, skip reasons and agent names are shown on the card as plain text.
 
 ## 0.39.1
 

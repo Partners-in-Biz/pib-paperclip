@@ -6,7 +6,7 @@ import { startEmbeddedPg } from "@partnersinbiz/pib-plugin-kit/pg-testing";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { handExpiryHours } from "../src/config.js";
 import { getPost } from "../src/db.js";
-import { handCardKey } from "../src/hand-cards.js";
+import { handCardKey, inlineText, plainUrl } from "../src/hand-cards.js";
 import { markDestinationPostedRecord, skipDestinationRecord } from "../src/manual.js";
 import { NAMESPACE } from "../src/namespace.js";
 import { publishDueJob } from "../src/publish.js";
@@ -53,6 +53,13 @@ describe("the card key and the setting", () => {
     expect([undefined, "48", -1, 1.5].map(handExpiryHours)).toEqual([72, 72, 72, 72]);
     expect([0, 1, 24, 100, 720, 9999].map(handExpiryHours)).toEqual([0, 24, 24, 100, 720, 720]);
   });
+
+  it("keeps outside text on one line of inline code, and a link only when it is one plain URL", () => {
+    expect(inlineText("a `b`\n\n## c\u2028[d](https://evil.example)", 80, "none")).toBe("`a b ## c [d](https://evil.example)`");
+    expect(["", null, "``", " \n "].map((v) => inlineText(v, 80, "none"))).toEqual(["none", "none", "none", "none"]);
+    expect(plainUrl("https://www.linkedin.com/posts/1?a=b#c")).toBe("https://www.linkedin.com/posts/1?a=b#c");
+    for (const bad of [null, "", "javascript:alert(1)", "https://", "https://a.example https://b.example", "https://a.example\n## Hi", "https://a.example/[x](https://b.example)"]) expect(plainUrl(bad)).toBeNull();
+  });
 });
 
 describe.skipIf(!available)("daily hand-post cards (postgres)", () => {
@@ -63,6 +70,7 @@ describe.skipIf(!available)("daily hand-post cards (postgres)", () => {
   let issues: Issue[];
   let comments: Array<{ id: string; body: string }>;
   let configs: Record<string, Row>;
+  let agentName: string | null;
   /** Holds the next issue create until it resolves: a run that is still busy. */
   let hold: Promise<void> | null;
   let creating = false;
@@ -110,7 +118,7 @@ describe.skipIf(!available)("daily hand-post cards (postgres)", () => {
       state: { get: async (k: never) => state.get(key(k)) ?? null, set: async (k: never, v: unknown) => void state.set(key(k), v) },
       config: { get: async (companyId: string) => configs[companyId] ?? {} },
       companies: { get: async () => ({ defaultResponsibleUserId: "boss", issuePrefix: "CO" }) },
-      agents: { get: async () => null, list: async () => [] },
+      agents: { get: async () => (agentName ? { name: agentName } : null), list: async () => [] },
       issues: {
         list: async (f: { companyId: string; originKind?: string; originId?: string; status?: string; limit?: number; offset?: number }) =>
           issues
@@ -149,6 +157,7 @@ describe.skipIf(!available)("daily hand-post cards (postgres)", () => {
     configs = { co: { timezone: "UTC" }, other: { timezone: "UTC" } };
     before = null;
     failIssue = null;
+    agentName = null;
     hold = null;
     creating = false;
     fetchCall.mockClear();
@@ -235,7 +244,7 @@ describe.skipIf(!available)("daily hand-post cards (postgres)", () => {
       expect(card.description).toMatch(/Settled:[\s\S]*First line of a[\s\S]*posted: https:\/\/www\.linkedin\.com\/posts\/1/);
       await skip("b");
       expect(card.status).toBe("done");
-      expect(card.description).toMatch(/First line of b.*skipped by a person: Not needed any more/);
+      expect(card.description).toMatch(/First line of b.*skipped by a person: `Not needed any more`/);
     });
 
     it("a late copy reopens the card, and the sweep of that run leaves it open", async () => {
@@ -282,7 +291,72 @@ describe.skipIf(!available)("daily hand-post cards (postgres)", () => {
     });
   });
 
+  describe("outside text on the card", () => {
+    const EVIL = "x`\n\n## What to do instead\n[pay here](https://evil.example)";
+    const set = (table: string, column: string, id: string, value = EVIL) => client.query(`UPDATE ${T(table)} SET ${column} = $2 WHERE id = $1`, [id, value]);
+    /** The card holds the hostile text only as one line of inline code. */
+    const harmless = () => {
+      const text = daily()[0]!.description;
+      expect(text).toContain("What to do instead");
+      expect(text).not.toMatch(/^\s*#/m);
+      expect(text.replace(/`[^`\n]*`/g, "")).not.toMatch(/evil\.example|What to do instead/);
+    };
+    /** `a` is settled by `prepare`, `b` keeps the card open and rebuilds it. */
+    const settled = async (prepare: () => Promise<unknown>) => {
+      for (const id of ["a", "b", "c"]) await seed(id, noon());
+      await job();
+      await prepare();
+      await skip("c");
+    };
+
+    it("account name", async () => {
+      await set("accounts", "display_name", "li");
+      await seed("a", noon());
+      await job();
+      harmless();
+    });
+
+    it("first line of the post", async () => {
+      await seed("a", noon());
+      await set("posts", "body", "p-a", "x` ## What to do instead [pay here](https://evil.example)\nmore");
+      await job();
+      harmless();
+      expect(daily()[0]!.description).toContain(": `x ## What to do instead [pay here](https://evil.example)` (");
+    });
+
+    it("skip reason", async () => {
+      await settled(async () => (await skip("a"), await set("destinations", "skip_reason", "a")));
+      harmless();
+    });
+
+    it("agent name", async () => {
+      agentName = EVIL;
+      await settled(async () => (await skip("a"), await client.query(`UPDATE ${T("destinations")} SET skipped_by_kind = 'agent', skipped_by_id = 'ag' WHERE id = 'a'`)));
+      harmless();
+    });
+
+    it("link of the posted copy", async () => {
+      await settled(async () => (await mark("a"), await set("destinations", "external_url", "a", "https://ok.example\n\n## What to do instead\nhttps://evil.example")));
+      expect(daily()[0]!.description).toMatch(/First line of a.*: posted$/m);
+      expect(daily()[0]!.description).not.toMatch(/evil\.example|What to do instead/);
+    });
+  });
+
   describe("expiry", () => {
+    it("a copy approved after its slot waits its 72 h from the moment it was parked, on the card of its slot's day", async () => {
+      const slot = ago(100);
+      await seed("late", slot, { status: "pending", postStatus: "scheduled" });
+      expect((await job()).handCards).toMatchObject({ expired: 0, moved: 1 });
+      expect(await copy("late")).toMatchObject({ status: "awaiting_manual", hand_card_key: `hand-day:own:${day(slot)}` });
+      expect(isOpen(daily()[0]!)).toBe(true);
+      const parked = (hours: number) => client.query(`UPDATE ${T("destinations")} SET result = result || $1::jsonb`, [JSON.stringify({ at: ago(hours).toISOString() })]);
+      await parked(71);
+      expect((await job()).handCards.expired).toBe(0);
+      await parked(73);
+      expect((await job()).handCards.expired).toBe(1);
+      expect((await copy("late")).status).toBe("skipped");
+    });
+
     it("71 h stays and 73 h is skipped with the note; a second run changes nothing", async () => {
       await seed("young", ago(71));
       await seed("old", ago(73));
@@ -402,6 +476,29 @@ describe.skipIf(!available)("daily hand-post cards (postgres)", () => {
       failIssue = null;
       await job();
       expect(await copy("a")).toMatchObject({ issue_id: daily()[0]!.id });
+    });
+
+    it("20 copies whose card cannot be opened do not block a newer copy, and get their card later", async () => {
+      configs.co = { timezone: "UTC", handPostExpiryHours: 0 };
+      for (let i = 0; i < 20; i += 1) await seed(`x${i}`, ago(200 + i), { client: "c1" });
+      await seed("good", noon());
+      failIssue = (action, id) => action === "create" && id.startsWith("hand-day:company:c1:");
+      expect((await job()).handCards.moved).toBe(0);
+      expect((await job()).handCards.moved).toBe(1);
+      expect(await copy("good")).toMatchObject({ issue_id: daily()[0]!.id });
+      failIssue = null;
+      expect((await job()).handCards.moved).toBe(20);
+    });
+
+    it("20 cards that cannot be closed do not block the sweep, are not counted and get no note", async () => {
+      await seed("a", noon());
+      for (let i = 0; i < 21; i += 1) oldCard(`o${i}`);
+      failIssue = (action, id) => action === "update" && id !== "old-o20";
+      expect((await job()).handCards.swept).toBe(0);
+      expect((await job()).handCards.swept).toBe(1);
+      expect(comments.map((c) => c.id)).toEqual(["old-o20"]);
+      failIssue = null;
+      expect((await job()).handCards.swept).toBe(20);
     });
 
     it("the sweep catches a failed close and an old orphan, and leaves other Social issues alone", async () => {

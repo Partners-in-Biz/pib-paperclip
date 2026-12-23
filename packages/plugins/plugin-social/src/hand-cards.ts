@@ -2,7 +2,8 @@
  * Copies that wait for a person to post them by hand (`awaiting_manual`): one card per scope per day, expiry, and the
  * clean-up of cards nobody needs any more. Runs inside `publish-due`, after the due posts went out:
  *
- * 1. Expiry: a copy nobody posted within `handPostExpiryHours` of its slot is skipped, so it never gets a new card.
+ * 1. Expiry: a copy nobody posted within `handPostExpiryHours` of its slot (or of the moment it
+ *    started to wait, when that is later) is skipped, so it never gets a new card.
  * 2. Daily cards: each waiting copy joins the card of its scope and day. A copy from before 0.40.0 still points to a
  *    card of its own post; that card closes with a link to the daily one.
  * 3. Sweep: open hand-post cards that no waiting copy points to are closed.
@@ -14,7 +15,7 @@ import type { PluginContext } from "@paperclipai/plugin-sdk";
 import { localDayHour } from "./calendar-check.js";
 import { clientPrefix, formatClientParam, scopeOfRow } from "./clients.js";
 import { loadSocialConfig, type SocialConfig } from "./config.js";
-import { type HandCopyRow, expiredHandCopies, handCopiesOfCard, handCopiesWithoutCard, iso, setHandCard, skipAwaitingDestination, waitingHandCardIds } from "./db.js";
+import { type HandCopyRow, expiredHandCopies, handCopiesOfCard, handCopiesWithoutCard, iso, markHandCardFailed, setHandCard, skipAwaitingDestination, waitingHandCardIds } from "./db.js";
 import { clip } from "./domain.js";
 import { closeManualPostIssue, createIssueSafely, OPEN_STATUS, OPEN_STATUSES, ORIGIN_KIND, personAssignee, projectIdForRow, SOCIAL_ORIGINS } from "./issues.js";
 import { knownCompanies } from "./modules.js";
@@ -29,6 +30,17 @@ const PAGE = 200;
 const message = (error: unknown) => (error instanceof Error ? error.message : String(error));
 const slotOf = (row: HandCopyRow) => iso(row.slot) ?? new Date().toISOString();
 const waits = (row: HandCopyRow) => row.status === "awaiting_manual";
+
+/** Text from outside (a platform, a post, an agent) as one line of inline code, so nothing in it works as markdown. Pure. */
+export function inlineText(value: string | null | undefined, max: number, fallback: string): string {
+  const text = clip((value ?? "").replace(/[\s\p{Cc}\u202A-\u202E\u2066-\u2069]+/gu, " ").replace(/`/g, "").trim(), max).trim();
+  return text ? `\`${text}\`` : fallback;
+}
+
+/** A stored link as text for the card, or null when it is not one plain http(s) URL. Pure. */
+export function plainUrl(value: string | null): string | null {
+  return value && /^https?:\/\/[^\s\p{Cc}`<>()[\]"\\]+$/iu.test(value) && URL.canParse(value) ? value : null;
+}
 
 /** The card a copy belongs to. A personal post branches first, so it never shares a card with company or client work. Pure. */
 export function handCardKey(row: Pick<HandCopyRow, "scope" | "owner_user_id" | "client_kind" | "client_ref">, slot: string, timeZone: string): string {
@@ -59,14 +71,17 @@ async function postLink(ctx: PluginContext, companyId: string, row: HandCopyRow)
 }
 
 async function settledText(ctx: PluginContext, companyId: string, row: HandCopyRow, names: Map<string, string>): Promise<string> {
-  if (row.status === "published") return row.external_url ? `posted: ${row.external_url}` : "posted";
+  if (row.status === "published") {
+    const url = plainUrl(row.external_url);
+    return url ? `posted: ${url}` : "posted";
+  }
   let who = row.skipped_by_kind === "auto" ? "automatically" : row.skipped_by_kind === "agent" ? "by an agent" : "by a person";
   if (row.skipped_by_kind === "agent" && row.skipped_by_id) {
     const id = row.skipped_by_id;
     if (!names.has(id)) names.set(id, (await ctx.agents.get(id, companyId).catch(() => null))?.name ?? "an agent");
-    who = `by ${names.get(id)}`;
+    who = `by ${inlineText(names.get(id), 80, "an agent")}`;
   }
-  return `skipped ${who}: ${row.skip_reason ?? "no reason stored"}`;
+  return `skipped ${who}: ${inlineText(row.skip_reason, 500, "no reason stored")}`;
 }
 
 /** The whole text of a daily card, from what the database says now. */
@@ -74,10 +89,10 @@ async function cardText(ctx: PluginContext, companyId: string, rows: HandCopyRow
   const base = await postLink(ctx, companyId, rows[0]!);
   const names = new Map<string, string>();
   const line = (row: HandCopyRow) => {
-    const platform = isSocialPlatform(row.platform) ? PLATFORM_LABELS[row.platform] : row.platform ?? "Unknown platform";
-    const first = clip(row.body.trim().split("\n")[0]!.trim(), 80) || "(no text)";
+    const platform = isSocialPlatform(row.platform) ? PLATFORM_LABELS[row.platform] : inlineText(row.platform, 40, "Unknown platform");
+    const first = inlineText(row.body.trim().split("\n")[0], 80, "(no text)");
     const post = base ? `[open the post](${base.replace(POST_ID, row.post_id)})` : `post \`${row.post_id}\``;
-    return `- **${platform} · ${row.account_name ?? "deleted account"}**, ${whenText(slotOf(row), timeZone)}: "${first}" (${post}, id \`${row.post_id}\`)`;
+    return `- **${platform}** · ${inlineText(row.account_name, 120, "deleted account")}, ${whenText(slotOf(row), timeZone)}: ${first} (${post}, id \`${row.post_id}\`)`;
   };
   const settled: string[] = [];
   for (const row of rows.filter((r) => !waits(r))) settled.push(`${line(row)}: ${await settledText(ctx, companyId, row, names)}`);
@@ -125,7 +140,7 @@ export async function refreshHandCard(ctx: PluginContext, companyId: string, iss
     }
     if (Object.keys(patch).length) await ctx.issues.update(issueId, patch, companyId);
     if (waiting || !open) return false;
-    await closeManualPostIssue(ctx, companyId, issueId);
+    if (!(await closeManualPostIssue(ctx, companyId, issueId))) return false;
     // The job may have added a copy between the read and the close.
     if (!(await handCopiesOfCard(ctx, companyId, issueId)).some(waits)) return true;
     await ctx.issues.update(issueId, { status: "todo" }, companyId);
@@ -205,11 +220,15 @@ async function moveToDailyCards(ctx: PluginContext, config: SocialConfig): Promi
       moved += await setHandCard(ctx, companyId, rows.map((r) => r.id), cardId, key);
       await refreshHandCard(ctx, companyId, cardId, { added: new Set(rows.map((r) => r.id)), timeZone: timezone });
     } catch (error) {
-      ctx.logger.info("Could not put hand-post copies on their daily card; the next run tries again", { companyId, key, error: message(error) });
+      ctx.logger.info("Could not put hand-post copies on their daily card; a later run tries again", { companyId, key, error: message(error) });
+      await markHandCardFailed(ctx, companyId, rows.map((r) => r.id)).catch(() => undefined);
     }
   }
   return moved;
 }
+
+/** Cards the sweep could not close, the longest-untried first. In memory: after a restart they are simply tried again. */
+const unclosed = new WeakMap<PluginContext, Set<string>>();
 
 async function sweepCards(ctx: PluginContext, companyId: string): Promise<number> {
   const cards: string[] = [];
@@ -222,8 +241,17 @@ async function sweepCards(ctx: PluginContext, companyId: string): Promise<number
   }
   if (cards.length === 0) return 0;
   const needed = new Set(await waitingHandCardIds(ctx, companyId));
+  const failed = unclosed.get(ctx) ?? new Set<string>();
+  unclosed.set(ctx, failed);
+  const orphans = new Set(cards.filter((c) => !needed.has(c)));
+  // Failed ones last, so they cannot use up the limit of every run.
+  const queue = [...[...orphans].filter((c) => !failed.has(c)), ...[...failed].filter((c) => orphans.has(c))];
   let closed = 0;
-  for (const id of cards.filter((c) => !needed.has(c)).slice(0, HAND_LIMIT)) if (await refreshHandCard(ctx, companyId, id)) closed += 1;
+  for (const id of queue.slice(0, HAND_LIMIT)) {
+    failed.delete(id);
+    if (await refreshHandCard(ctx, companyId, id)) closed += 1;
+    else failed.add(id);
+  }
   return closed;
 }
 
