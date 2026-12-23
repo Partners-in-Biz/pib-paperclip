@@ -12,11 +12,14 @@ import {
   companies,
   companyMemberships,
   createDb,
+  executionWorkspaces,
   heartbeatRuns,
   issueAccessGrants,
   issueRecoveryActions,
   issueRelations,
   issues,
+  projects,
+  workspaceOperations,
 } from "@paperclipai/db";
 import { createLocalAgentJwt } from "../agent-auth-jwt.js";
 import { errorHandler } from "../middleware/index.js";
@@ -52,8 +55,8 @@ vi.mock("../adapters/index.ts", async () => {
   };
 });
 
-// Failing-read switch (PAR-12718): makes the issue:read decision throw for one user.
-const failRead = vi.hoisted(() => ({ userId: null as string | null }));
+// Failing-read switch (PAR-12718): makes the issue:read decision throw for one user or on one task.
+const failRead = vi.hoisted(() => ({ userId: null as string | null, issueId: null as string | null }));
 vi.mock("../services/index.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../services/index.js")>();
   return {
@@ -65,6 +68,8 @@ vi.mock("../services/index.js", async (importOriginal) => {
         decide: async (input: Parameters<typeof svc.decide>[0]) => {
           const actor = input.actor as { userId?: string };
           if (input.action === "issue:read" && failRead.userId && actor.userId === failRead.userId)
+            throw new Error("access decision store unavailable");
+          if (input.action === "issue:read" && failRead.issueId && (input.resource as { issueId?: string }).issueId === failRead.issueId)
             throw new Error("access decision store unavailable");
           return svc.decide(input);
         },
@@ -226,6 +231,7 @@ if (process.env.CI && !support.supported) throw new Error("embedded Postgres req
     await db.delete(issueRecoveryActions).where(eq(issueRecoveryActions.companyId, companyId));
     await db.update(agents).set({ status: "idle" }).where(eq(agents.id, X));
     failRead.userId = null;
+    failRead.issueId = null;
     vi.unstubAllEnvs();
     vi.restoreAllMocks();
   }, 30_000);
@@ -390,7 +396,7 @@ if (process.env.CI && !support.supported) throw new Error("embedded Postgres req
       }
       return { dependent, blockers: created };
     };
-    // An agent caller: a human board wake on a blocked task is let through as an interaction.
+    // An agent caller, because a human board wake that counts as an interaction is let through.
     const heldWake = async (issueId: string) => {
       const res = await agentWake(yToken.U, { issueId });
       expect(res.status, JSON.stringify(res.body)).toBe(202);
@@ -430,6 +436,51 @@ if (process.env.CI && !support.supported) throw new Error("embedded Postgres req
       expect(answer).not.toContain(hidden!.id);
       expect(answer).not.toContain(hidden!.identifier);
       expect(answer).not.toContain("Secret blocker title");
+    });
+
+    it("names a private blocker when PAPERCLIP_ISSUE_PRIVACY_MODE is off", async () => {
+      const { dependent, blockers: [hidden] } = await blockedBy({ status: "todo", visibility: "private" });
+      expect((await heldWake(dependent.id)).unreadableBlockerCount).toBe(1);
+      vi.stubEnv("PAPERCLIP_ISSUE_PRIVACY_MODE", "off");
+      const body = await heldWake(dependent.id);
+      expect(body.unresolvedBlockerIssueIds).toEqual([hidden!.id]);
+      expect(body.unreadableBlockerCount).toBe(0);
+      expect(body.message).toContain(`${hidden!.identifier} is todo.`);
+    });
+
+    it("fails closed when the read decision on a blocker throws: 500 and nothing about the blocker", async () => {
+      const { dependent, blockers: [hidden] } = await blockedBy({ status: "todo", visibility: "private" });
+      failRead.issueId = hidden!.id;
+      const res = await agentWake(yToken.U, { issueId: dependent.id });
+      const answer = JSON.stringify(res.body);
+      expect(res.status, answer).toBe(500);
+      for (const secret of [hidden!.id, hidden!.identifier!, "Secret blocker title"]) expect(answer).not.toContain(secret);
+    });
+
+    it("says a done blocker still waits for its workspace to be finalized", async () => {
+      const { dependent, blockers: [blocker] } = await blockedBy({ status: "done" });
+      const [project] = await db.insert(projects).values({ companyId, name: "Finalize project", status: "in_progress" }).returning();
+      const [workspace] = await db.insert(executionWorkspaces).values({
+        companyId, projectId: project!.id, mode: "isolated_workspace", strategyType: "git_worktree",
+        name: "Blocker workspace", status: "active", providerType: "git_worktree",
+      }).returning();
+      await db.update(issues).set({ executionWorkspaceId: workspace!.id }).where(eq(issues.id, blocker!.id));
+      await db.insert(workspaceOperations).values({
+        companyId, executionWorkspaceId: workspace!.id, issueId: blocker!.id, phase: "worktree_prepare", status: "succeeded", startedAt: new Date(),
+      });
+      const body = await heldWake(dependent.id);
+      expect(body.reason).toBe("issue_dependencies_blocked");
+      expect(body.unresolvedBlockerIssueIds).toEqual([blocker!.id]);
+      expect(body.message).toContain(`${blocker!.identifier} is done, but its workspace is not finalized yet.`);
+    });
+
+    it("names the blocker for a wake that names its task only by taskId", async () => {
+      const { dependent, blockers: [blocker] } = await blockedBy({ status: "todo" });
+      const res = await agentWake(yToken.U, { taskId: dependent.id });
+      expect(res.status, JSON.stringify(res.body)).toBe(202);
+      expect(res.body).toMatchObject({
+        status: "skipped", reason: "issue_dependencies_blocked", issueId: dependent.id, unresolvedBlockerIssueIds: [blocker!.id],
+      });
     });
 
     it("keeps the active-run answer ahead of the blockers", async () => {

@@ -1806,18 +1806,19 @@ export function agentRoutes(
     agent: NonNullable<Awaited<ReturnType<typeof svc.getById>>>,
     payload: Record<string, unknown> | null | undefined,
   ) {
-    const issueId = typeof payload?.issueId === "string" && payload.issueId.trim() ? payload.issueId : null;
-    if (!issueId) {
-      return {
-        status: "skipped" as const,
-        reason: "wakeup_skipped",
-        message: "Wakeup was skipped.",
-        issueId: null,
-        executionRunId: null,
-        executionAgentId: null,
-        executionAgentName: null,
-      };
-    }
+    const namedIssueId = readNonEmptyString(payload?.issueId);
+    // A wake that names its task only by `taskId` gets the blocker answer; every other cause stays generic for it.
+    const issueId = namedIssueId ?? readNonEmptyString(payload?.taskId);
+    const genericAnswer = {
+      status: "skipped" as const,
+      reason: "wakeup_skipped",
+      message: "Wakeup was skipped.",
+      issueId: null,
+      executionRunId: null,
+      executionAgentId: null,
+      executionAgentName: null,
+    };
+    if (!issueId) return genericAnswer;
 
     const issue = await db
       .select({
@@ -1829,7 +1830,7 @@ export function agentRoutes(
       .then((rows) => rows[0] ?? null);
 
     const blocker = issue ? await getExecutionBlocker(db, agent.companyId, issueId) : null;
-    if (blocker) return {
+    if (blocker) return !namedIssueId ? genericAnswer : {
       status: "skipped" as const, reason: "execution_reconciliation_required",
       message: blocker.nextAction, issueId,
       executionRunId: blocker.runId, executionAgentId: blocker.agentId, executionAgentName: null,
@@ -1837,17 +1838,11 @@ export function agentRoutes(
 
     const executionRun = issue?.executionRunId ? await heartbeat.getRun(issue.executionRunId) : null;
     if (!executionRun || (executionRun.status !== "queued" && executionRun.status !== "running")) {
-      return {
-        status: "skipped" as const,
-        reason: "wakeup_skipped",
-        message: "Wakeup was skipped.",
-        ...(issue ? await describeWakeupDependencyHold(req, agent.companyId, issueId) : null),
-        issueId,
-        executionRunId: issue?.executionRunId ?? null,
-        executionAgentId: null,
-        executionAgentName: null,
-      };
+      const hold = issue ? await describeWakeupDependencyHold(req, agent.companyId, issueId) : null;
+      if (!hold && !namedIssueId) return genericAnswer;
+      return { ...genericAnswer, ...hold, issueId, executionRunId: issue?.executionRunId ?? null };
     }
+    if (!namedIssueId) return genericAnswer;
 
     const executionAgent = await svc.getById(executionRun.agentId);
     const executionAgentName = executionAgent?.name ?? null;
