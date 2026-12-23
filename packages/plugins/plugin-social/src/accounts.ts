@@ -4,6 +4,7 @@
  */
 import type { PluginContext } from "@paperclipai/plugin-sdk";
 import { openJson, sealJson, TokenKeyError, type TokenKeyring } from "@partnersinbiz/pib-plugin-kit";
+import { liveAvatarUrl } from "./avatar-url.js";
 import { sameClient, scopeColumns, scopeLabel, scopeOfRow, scopeOut, type ClientScope, type ResolvedScope } from "./clients.js";
 import type { SocialConfig } from "./config.js";
 import {
@@ -163,7 +164,7 @@ export function publicAccount(row: AccountRow): Record<string, unknown> {
     displayName: row.display_name,
     handle: row.handle ?? null,
     externalId: row.external_id ?? null,
-    avatarUrl: row.avatar_url ?? null,
+    avatarUrl: liveAvatarUrl(row.avatar_url),
     connected: accountUsable(row),
     /** No publishing link: a person posts for this account by hand. */
     manual: isManual(row),

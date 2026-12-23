@@ -420,6 +420,11 @@ export const facebookProvider: SocialProvider = {
     return { candidates };
   },
   refresh: refreshViaFacebook,
+  async avatar(env, account) {
+    const pageId = str(account.meta.pageId) ?? account.externalId;
+    const page = await metaGet<{ picture?: { data?: { url?: string } } }>(`${graph(env)}/${pageId}`, { fields: "picture{url}", access_token: account.token.accessToken }, "Facebook Page picture");
+    return page.picture?.data?.url ?? null;
+  },
   publish: (env, account, req) => guard(() => facebookPublish(env, account, req)),
   async metrics(env, account, externalId): Promise<MetricsSnapshot | null> {
     // Only video publishing stores a bare id (a Video node): it has no `shares` field and uses video_insights.
@@ -669,6 +674,12 @@ export const instagramProvider: SocialProvider = {
     if (!data.access_token) throw new Error("Instagram did not return a refreshed token");
     const expiresAt = expiresAtFrom(data.expires_in) ?? new Date(Date.now() + 60 * DAY).toISOString();
     return { token: { ...account.token, accessToken: data.access_token, expiresAt }, expiresAt };
+  },
+  async avatar(env, account) {
+    // Instagram Login reads itself as /me; a Facebook Login account is read by id with its Page token.
+    const node = account.meta.via === "facebook_login" ? str(account.meta.igUserId) ?? account.externalId : "me";
+    const me = await metaGet<{ profile_picture_url?: string }>(`${graph(env, igHost(account))}/${node}`, { fields: "profile_picture_url", access_token: account.token.accessToken }, "Instagram picture");
+    return me.profile_picture_url ?? null;
   },
   publish: (env, account, req) => guard(() => instagramPublish(env, account, req)),
   async metrics(env, account, externalId): Promise<MetricsSnapshot | null> {

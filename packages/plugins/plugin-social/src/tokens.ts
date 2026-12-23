@@ -10,6 +10,7 @@
  *   reconnect issue; `needs_reconnect` once expired or when a refresh fails.
  */
 import type { PluginContext } from "@paperclipai/plugin-sdk";
+import { refreshCompanyAvatars } from "./avatars.js";
 import { AccountUnavailable, markNeedsReconnect, openToken, refreshAccountToken, toProviderAccount } from "./accounts.js";
 import { loadSocialConfig, type SocialConfig } from "./config.js";
 import { accountsExpiringBefore, companiesWithAccounts, iso, setAccountState, type AccountRow } from "./db.js";
@@ -119,6 +120,8 @@ export async function refreshTokensJob(
       total.errors += 1;
       ctx.logger.error("Social token refresh failed for company", { companyId, error: error instanceof Error ? error.message : String(error) });
     }
+    // After the tokens, so a picture is asked for with the renewed one.
+    await refreshCompanyAvatars(ctx, config).catch((error) => ctx.logger.warn("Social picture refresh failed for company", { companyId, error: error instanceof Error ? error.message : String(error) }));
   }
   return total;
 }
