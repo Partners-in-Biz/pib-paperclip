@@ -12,10 +12,14 @@ import {
   companies,
   companyMemberships,
   createDb,
+  executionWorkspaces,
   heartbeatRuns,
   issueAccessGrants,
   issueRecoveryActions,
+  issueRelations,
   issues,
+  projects,
+  workspaceOperations,
 } from "@paperclipai/db";
 import { createLocalAgentJwt } from "../agent-auth-jwt.js";
 import { errorHandler } from "../middleware/index.js";
@@ -51,8 +55,8 @@ vi.mock("../adapters/index.ts", async () => {
   };
 });
 
-// Failing-read switch (PAR-12718): makes the issue:read decision throw for one user.
-const failRead = vi.hoisted(() => ({ userId: null as string | null }));
+// Failing-read switch (PAR-12718): makes the issue:read decision throw for one user or on one task.
+const failRead = vi.hoisted(() => ({ userId: null as string | null, issueId: null as string | null }));
 vi.mock("../services/index.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../services/index.js")>();
   return {
@@ -64,6 +68,8 @@ vi.mock("../services/index.js", async (importOriginal) => {
         decide: async (input: Parameters<typeof svc.decide>[0]) => {
           const actor = input.actor as { userId?: string };
           if (input.action === "issue:read" && failRead.userId && actor.userId === failRead.userId)
+            throw new Error("access decision store unavailable");
+          if (input.action === "issue:read" && failRead.issueId && (input.resource as { issueId?: string }).issueId === failRead.issueId)
             throw new Error("access decision store unavailable");
           return svc.decide(input);
         },
@@ -144,7 +150,12 @@ if (process.env.CI && !support.supported) throw new Error("embedded Postgres req
   const expectRunOn = async (send: () => Promise<request.Response>, taskId: string) => {
     const res = await send();
     expect(res.status, JSON.stringify(res.body)).toBe(202);
-    expect(res.body.status, JSON.stringify(res.body)).not.toBe("skipped");
+    // The answer can be generic; the stored refusals name the cause when this fails on CI.
+    const refusals = res.body.status === "skipped"
+      ? await db.select({ reason: agentWakeupRequests.reason, error: agentWakeupRequests.error }).from(agentWakeupRequests)
+        .where(and(eq(agentWakeupRequests.agentId, X), eq(agentWakeupRequests.status, "skipped")))
+      : [];
+    expect(res.body.status, JSON.stringify({ body: res.body, refusals })).not.toBe("skipped");
     expect(res.body.issueId ?? res.body.contextSnapshot?.taskKey, JSON.stringify(res.body)).toBe(taskId);
   };
 
@@ -208,7 +219,8 @@ if (process.env.CI && !support.supported) throw new Error("embedded Postgres req
   // X's runs on P (O's personal project, PAR-14639) can finish and leave P in_progress, which queues an
   // issue_disposition_repair retry that holds P's execution lock; clear it so the next wake on P is not deferred.
   afterEach(async () => {
-    await Promise.race([heartbeatService(db).drainActiveRunExecutions(), new Promise(resolve => setTimeout(resolve, 2_000))]);
+    // Wait long enough for a loaded runner: a run that settles after this cleanup can hold its task for the next case.
+    await Promise.race([heartbeatService(db).drainActiveRunExecutions(), new Promise(resolve => setTimeout(resolve, 20_000))]);
     await db.update(heartbeatRuns).set({ status: "cancelled", finishedAt: new Date() })
       .where(and(eq(heartbeatRuns.agentId, X), inArray(heartbeatRuns.status, ["queued", "running", "scheduled_retry"])));
     await db.update(agentWakeupRequests).set({ status: "cancelled", finishedAt: new Date() })
@@ -219,9 +231,10 @@ if (process.env.CI && !support.supported) throw new Error("embedded Postgres req
     await db.delete(issueRecoveryActions).where(eq(issueRecoveryActions.companyId, companyId));
     await db.update(agents).set({ status: "idle" }).where(eq(agents.id, X));
     failRead.userId = null;
+    failRead.issueId = null;
     vi.unstubAllEnvs();
     vi.restoreAllMocks();
-  });
+  }, 30_000);
 
   afterAll(async () => {
     await flush();
@@ -365,5 +378,135 @@ if (process.env.CI && !support.supported) throw new Error("embedded Postgres req
     vi.stubEnv("PAPERCLIP_ISSUE_PRIVACY_MODE", "off");
     await expectRunOn(() => wake(user(U), { issueId: P }), P);
     await expectRunOn(() => wake(user(U), { taskKey: P }), P);
+  });
+
+  // PAR-22606: a skipped wake on a blocked task says which blockers held it.
+  describe("a wake held by blockers", () => {
+    const blockedBy = async (...blockers: { status: string; visibility?: "private" }[]) => {
+      const make = (title: string, extra: Record<string, unknown>) => issueService(db).create(companyId, {
+        title, assigneeAgentId: X, createdByUserId: O, responsibleUserId: O, status: "todo", ...extra,
+      });
+      const dependent = await make("Dependent task", {});
+      const created = [];
+      for (const { status, visibility } of blockers) {
+        const blocker = await make("Secret blocker title", visibility ? { visibility } : {});
+        await db.update(issues).set({ status }).where(eq(issues.id, blocker.id));
+        await db.insert(issueRelations).values({ companyId, issueId: blocker.id, relatedIssueId: dependent.id, type: "blocks" });
+        created.push(blocker);
+      }
+      return { dependent, blockers: created };
+    };
+    // An agent caller, because a human board wake that counts as an interaction is let through.
+    const heldWake = async (issueId: string) => {
+      const res = await agentWake(yToken.U, { issueId });
+      expect(res.status, JSON.stringify(res.body)).toBe(202);
+      return res.body;
+    };
+
+    it("names an open blocker and its status", async () => {
+      const { dependent, blockers: [blocker] } = await blockedBy({ status: "todo" });
+      expect(await heldWake(dependent.id)).toEqual({
+        status: "skipped",
+        reason: "issue_dependencies_blocked",
+        message: `Wakeup was skipped because this task has unresolved blockers. ${blocker!.identifier} is todo.`,
+        issueId: dependent.id,
+        unresolvedBlockerIssueIds: [blocker!.id],
+        unreadableBlockerCount: 0,
+        executionRunId: null,
+        executionAgentId: null,
+        executionAgentName: null,
+      });
+    });
+
+    it("says a cancelled blocker's link must be removed or replaced", async () => {
+      const { dependent, blockers: [blocker] } = await blockedBy({ status: "cancelled" });
+      const body = await heldWake(dependent.id);
+      expect(body.reason).toBe("issue_dependencies_blocked");
+      expect(body.unresolvedBlockerIssueIds).toEqual([blocker!.id]);
+      expect(body.message).toContain(`${blocker!.identifier} is cancelled: it never clears by itself, so remove or replace the blocker link.`);
+    });
+
+    it("only counts a blocker the caller may not read", async () => {
+      const { dependent, blockers: [open, hidden] } = await blockedBy({ status: "todo" }, { status: "todo", visibility: "private" });
+      const body = await heldWake(dependent.id);
+      expect(body.unresolvedBlockerIssueIds).toEqual([open!.id]);
+      expect(body.unreadableBlockerCount).toBe(1);
+      expect(body.message).toContain("Blockers you cannot read: 1.");
+      const answer = JSON.stringify(body);
+      expect(answer).not.toContain(hidden!.id);
+      expect(answer).not.toContain(hidden!.identifier);
+      expect(answer).not.toContain("Secret blocker title");
+    });
+
+    it("names a private blocker when PAPERCLIP_ISSUE_PRIVACY_MODE is off", async () => {
+      const { dependent, blockers: [hidden] } = await blockedBy({ status: "todo", visibility: "private" });
+      expect((await heldWake(dependent.id)).unreadableBlockerCount).toBe(1);
+      vi.stubEnv("PAPERCLIP_ISSUE_PRIVACY_MODE", "off");
+      const body = await heldWake(dependent.id);
+      expect(body.unresolvedBlockerIssueIds).toEqual([hidden!.id]);
+      expect(body.unreadableBlockerCount).toBe(0);
+      expect(body.message).toContain(`${hidden!.identifier} is todo.`);
+    });
+
+    it("fails closed when the read decision on a blocker throws: 500 and nothing about the blocker", async () => {
+      const { dependent, blockers: [hidden] } = await blockedBy({ status: "todo", visibility: "private" });
+      failRead.issueId = hidden!.id;
+      const res = await agentWake(yToken.U, { issueId: dependent.id });
+      const answer = JSON.stringify(res.body);
+      expect(res.status, answer).toBe(500);
+      for (const secret of [hidden!.id, hidden!.identifier!, "Secret blocker title"]) expect(answer).not.toContain(secret);
+    });
+
+    it("says a done blocker still waits for its workspace to be finalized", async () => {
+      const { dependent, blockers: [blocker] } = await blockedBy({ status: "done" });
+      const [project] = await db.insert(projects).values({ companyId, name: "Finalize project", status: "in_progress" }).returning();
+      const [workspace] = await db.insert(executionWorkspaces).values({
+        companyId, projectId: project!.id, mode: "isolated_workspace", strategyType: "git_worktree",
+        name: "Blocker workspace", status: "active", providerType: "git_worktree",
+      }).returning();
+      await db.update(issues).set({ executionWorkspaceId: workspace!.id }).where(eq(issues.id, blocker!.id));
+      await db.insert(workspaceOperations).values({
+        companyId, executionWorkspaceId: workspace!.id, issueId: blocker!.id, phase: "worktree_prepare", status: "succeeded", startedAt: new Date(),
+      });
+      const body = await heldWake(dependent.id);
+      expect(body.reason).toBe("issue_dependencies_blocked");
+      expect(body.unresolvedBlockerIssueIds).toEqual([blocker!.id]);
+      expect(body.message).toContain(`${blocker!.identifier} is done, but its workspace is not finalized yet.`);
+    });
+
+    it("names the blocker for a wake that names its task only by taskId", async () => {
+      const { dependent, blockers: [blocker] } = await blockedBy({ status: "todo" });
+      const res = await agentWake(yToken.U, { taskId: dependent.id });
+      expect(res.status, JSON.stringify(res.body)).toBe(202);
+      expect(res.body).toMatchObject({
+        status: "skipped", reason: "issue_dependencies_blocked", issueId: dependent.id, unresolvedBlockerIssueIds: [blocker!.id],
+      });
+    });
+
+    it("keeps the active-run answer ahead of the blockers", async () => {
+      const { dependent } = await blockedBy({ status: "todo" });
+      const [active] = await db.insert(heartbeatRuns).values({
+        companyId, agentId: Y, invocationSource: "on_demand", triggerDetail: "manual", status: "running",
+        startedAt: new Date(), contextSnapshot: { issueId: dependent.id },
+      }).returning();
+      await db.update(issues).set({ executionRunId: active!.id, executionLockedAt: new Date() }).where(eq(issues.id, dependent.id));
+      const body = await heldWake(dependent.id);
+      expect(body.reason, JSON.stringify(body)).toBe("issue_execution_deferred");
+      expect(body).not.toHaveProperty("unresolvedBlockerIssueIds");
+      await db.update(heartbeatRuns).set({ status: "cancelled", finishedAt: new Date() }).where(eq(heartbeatRuns.id, active!.id));
+    });
+
+    it("still answers wakeup_skipped for a task with no blocker", async () => {
+      const { dependent } = await blockedBy();
+      await db.update(agents).set({ runtimeConfig: { heartbeat: { enabled: false, wakeOnDemand: false } } }).where(eq(agents.id, X));
+      try {
+        const body = await heldWake(dependent.id);
+        expect(body.reason).toBe("wakeup_skipped");
+        expect(body.message).toBe("Wakeup was skipped.");
+        expect(body).not.toHaveProperty("unresolvedBlockerIssueIds");
+      } finally {
+        await db.update(agents).set({ runtimeConfig: { heartbeat: { enabled: false, wakeOnDemand: true } } }).where(eq(agents.id, X));
+      }
+    });
   });
 });
