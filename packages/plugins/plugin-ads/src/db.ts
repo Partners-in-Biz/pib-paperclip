@@ -953,6 +953,21 @@ export async function listProposals(ctx: PluginContext, companyId: string, optio
   return rows.map(proposalRow);
 }
 
+/**
+ * The highest daily budget Meta refused as too small on this account, from our own failed changes. Meta's two known wordings are "This campaign's
+ * budget is too small." and "To avoid zero results, your budget must be at least ZAR16.00."
+ */
+export async function highestBudgetRefusedAsTooSmall(ctx: PluginContext, companyId: string, accountId: string): Promise<{ proposalId: string; amountMinor: number } | null> {
+  const rows = await ctx.db.query<{ id: string; amount: string | number }>(
+    `SELECT id, COALESCE(payload->>'newDailyBudgetMinor', payload->>'dailyBudgetMinor')::bigint AS amount FROM ${table(ctx, "proposals")}
+     WHERE company_id = $1 AND account_id = $2 AND status = 'failed' AND kind IN ('create_campaign', 'create_campaign_set', 'change_budget')
+       AND error ~* 'budget (is too (small|low)|must be at least)' AND COALESCE(payload->>'newDailyBudgetMinor', payload->>'dailyBudgetMinor') IS NOT NULL
+     ORDER BY amount DESC LIMIT 1`,
+    [companyId, accountId],
+  );
+  return rows[0] ? { proposalId: rows[0].id, amountMinor: Number(rows[0].amount) } : null;
+}
+
 export async function insertProposal(
   ctx: PluginContext,
   p: {

@@ -1,5 +1,14 @@
 # Ads changelog
 
+## 0.13.0
+
+(PAR-23185): two fixes, no migration, no capability change.
+
+- **The run task goes to the Operator** when changes are on, not to the ads agent, which has no right to `execute-ad-change`. The task reads the proposal first: already executed, it only verifies; failed, it reports; still approved, it runs the change once. With changes off the task is as before.
+- **A Meta daily budget under the minimum is refused** when it is proposed or revised (`create_campaign`, `create_campaign_set`, `change_budget`), before anything is saved or an approval opens. The minimum is read from Meta (`minimum_budgets`, billed by impressions). An amount at or below the highest one Meta already refused as too small on the account is refused too. If Meta cannot be read, the approval says the minimum was not checked live. Google is unchanged.
+
+Rollback: deploy 0.12.0. No data to undo.
+
 ## 0.12.0
 
 (PAR-22256): the `pib-ads` skill sets out the flow in order (brief, sources, ads, proposal, verdict, next brief), the source rules, that switching a campaign on is a separate approval, and that a person pauses single ads in Ads Manager. Skill text and version only: no migration, no capability change. This is the release of the new flow that the plan called 0.7.0; that number was already used.

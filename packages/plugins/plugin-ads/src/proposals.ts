@@ -35,13 +35,14 @@ import {
   type ScopeRow,
 } from "./db.js";
 import { AdsError, actorText, canonicalJson, clip, errorMessage, scopeLabelOf, sha256, validScopeKey } from "./domain.js";
-import { accountManagerAssignee, adsAssignee, closeIssue, closeRunIssue, note, openIssueOnce, ORIGIN_KIND, projectForScope } from "./issues.js";
+import { accountManagerAssignee, adsAssignee, closeIssue, closeRunIssue, note, openIssueOnce, ORIGIN_KIND, projectForScope, runAssignee } from "./issues.js";
 import { scopePace } from "./pacing.js";
 import { ADS_ORIGINS, OPEN_PROPOSAL_STATUSES, PROPOSAL_KIND_LABELS, SPEND_KINDS, type ProposalKind } from "./platforms.js";
 import { normalizeProposal, type Normalized } from "./proposal-input.js";
 import { appInput } from "./providers/google-app.js";
 import { videoInput } from "./providers/google-video.js";
 import { videoAdInput } from "./providers/google-video-ad.js";
+import { assertMetaMinimum } from "./meta-minimum.js";
 import { assertPlatformCapsFor } from "./platformCaps.js";
 import { assertCampaignCap } from "./campaignCap.js";
 import { approvalIssueText, clientMessage, code, codeBlock, reviewerChecks } from "./proposal-text.js";
@@ -135,7 +136,7 @@ const writesNote = (scope: ScopeRow, kind: ProposalKind, writesEnabled: boolean)
   if (kind === "creative_check") return "Clearing the copy changes nothing in any ad platform.";
   if (!writesEnabled) return "Changes to ads are switched off for this company in the plugin settings: after approval someone makes the change in the ad platform and marks it done on the Ads page.";
   if (!scope.allow_writes) return "Changes to ads are switched off for this scope: after approval someone makes the change in the ad platform and marks it done on the Ads page, or a person switches changes on for this scope first.";
-  return "Changes are on for this scope: after approval the ads agent runs it with the approval id.";
+  return "Changes are on for this scope: after approval the Operator runs it with the approval id, or a person presses Run it now on the Ads page.";
 };
 
 export interface ProposalResult {
@@ -204,6 +205,7 @@ export async function createProposal(rt: AdsRuntime, actor: ProposalActor, input
   const impact = await computeImpact(rt, scope, n);
   await assertPlatformCapsFor(rt, n.kind, { ...n.payload, accountId: n.accountId });
   await assertCampaignCap(rt, n.kind, { ...n.payload, accountId: n.accountId });
+  const minimumNote = await assertMetaMinimum(rt, n);
   const precheck = precheckOf(scope, n);
   const blockers = (precheck as { blockers?: number }).blockers ?? 0;
   const origin = typeof input.origin === "string" && ["agent", "budget_90", "budget_100", "alert", "human"].includes(input.origin) ? input.origin : actor.userId ? "human" : "agent";
@@ -217,7 +219,7 @@ export async function createProposal(rt: AdsRuntime, actor: ProposalActor, input
     title: clip(n.title, 200),
     summary: n.summary,
     payload: n.payload,
-    impact: impact.snapshot,
+    impact: { ...impact.snapshot, ...minimumNote },
     contentHash: hashOf(n.kind, scopeKey, n.accountId, n.payload),
     precheck,
     reviewState: "not_required",
@@ -328,25 +330,36 @@ export async function refreshProposal(rt: AdsRuntime, proposalId: string, cause?
   return (await getProposal(rt.ctx, rt.companyId, p.id))!;
 }
 
-/** A task for the ads agent: run the approved change with the approval id (or, with writes off, hand it to a person). */
+/**
+ * The task to run an approved change: the Operator's when changes are on. With changes off nothing can run, so the ads agent keeps it for a person.
+ * The change may have run already (a person's "Run it now", or the tool), so the task reads the proposal before it calls anything.
+ */
 async function openRunIssue(rt: AdsRuntime, p: ProposalRow, scope: ScopeRow, cause?: WakeCause): Promise<void> {
   const approvals = await listApprovals(rt.ctx, rt.companyId, p.id);
   const owner = signoffState(p, approvals, rt.now(), await ownerDelegateAgentId(rt.ctx, rt.companyId)).valid.owner;
   const canRun = rt.config.writesEnabled && scope.allow_writes;
+  const steps = canRun
+    ? [
+        `Read \`partnersinbiz.ads:get-ad-proposal\` with \`proposalId\` \`${p.id}\` first. The change may have run already. Then go by its status:`,
+        "",
+        "- `executed`: do not call `execute-ad-change`. Check the campaign with `list-ad-campaigns` and comment what changed.",
+        "- `failed`: comment the error. Do not retry.",
+        `- \`approved\`: call \`partnersinbiz.ads:execute-ad-change\` once, with this \`proposalId\` and the \`approvalId\` it shows (\`${owner?.id ?? "see get-ad-proposal"}\` when this task opened). Then check with \`list-ad-campaigns\` and comment what changed.`,
+        "- Anything else: do not run it. Comment the status.",
+        "",
+        "The approval is single-use and expires 72 hours after it was given. The plugin re-checks the switches, the cap and the numbers; if it refuses, comment why and stop. If you are denied the tool, comment that once and stop: do not ask for a grant. A person can press **Run it now** on the Ads page.",
+      ]
+    : [
+        "Changes to ads are **off** for this scope (or company), so the plugin will not run it. Do not try to get around that. Make the change in the ad platform only if a person asked you to, then ask a person to press **Mark done** on the Ads page; or leave it for the owner.",
+        "",
+        "After it runs, check the campaign in the next sync (`list-ad-campaigns`) and comment what changed.",
+      ];
   await openIssueOnce(rt.ctx, {
     companyId: rt.companyId,
     originId: `${ADS_ORIGINS.run}${p.id}`,
     title: clip(`Run the approved ad change: ${p.title}`, 200),
-    description: [
-      `Approved: ${p.summary}`,
-      "",
-      canRun
-        ? `Call \`partnersinbiz.ads:execute-ad-change\` with \`proposalId\` \`${p.id}\` and \`approvalId\` \`${owner?.id ?? "(see get-ad-proposal)"}\`. The approval is single-use and expires 72 hours after it was given. The plugin re-checks the switches, the cap and the numbers; if it refuses, comment why and stop.`
-        : "Changes to ads are **off** for this scope (or company), so the plugin will not run it. Do not try to get around that. Make the change in the ad platform only if a person asked you to, then ask a person to press **Mark done** on the Ads page; or leave it for the owner.",
-      "",
-      "After it runs, check the campaign in the next sync (`list-ad-campaigns`) and comment what changed.",
-    ].join("\n"),
-    assignee: await adsAssignee(rt.ctx, rt.companyId),
+    description: [`Approved: ${p.summary}`, "", ...steps].join("\n"),
+    assignee: canRun ? await runAssignee(rt.ctx, rt.companyId) : await adsAssignee(rt.ctx, rt.companyId),
     projectId: await projectForScope(rt.ctx, rt.companyId, p.scope_key),
     wakeActor: cause ?? null,
     wakeReason: "An ad change was approved",
@@ -562,6 +575,7 @@ export async function reviseProposal(rt: AdsRuntime, actor: ProposalActor, propo
   const n = brief ? await normalizeCampaignSet(rt, scope, merged, { proposalId: p.id, brief: brief.next }) : await normalizeProposal(rt, scope, merged);
   const impact = await computeImpact(rt, scope, n);
   const precheck = precheckOf(scope, n);
+  const minimumNote = await assertMetaMinimum(rt, n);
   if (brief) {
     await assertPlatformCapsFor(rt, n.kind, n.payload);
     await assertCampaignCap(rt, n.kind, n.payload);
@@ -581,7 +595,7 @@ export async function reviseProposal(rt: AdsRuntime, actor: ProposalActor, propo
     // The account may be another of the same client's: the run and the duplicate check read this column.
     accountId: n.accountId,
     payload: n.payload,
-    impact: impact.snapshot,
+    impact: { ...impact.snapshot, ...minimumNote },
     contentHash,
     precheck,
     capState: impact.capState,

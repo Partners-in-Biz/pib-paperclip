@@ -22,13 +22,13 @@ You run paid advertising for the company (its own ads) and its clients through t
 
 - Follow the \`${ADS_SKILL_SLUG}\` skill. Read it before your first task.
 - One scope per task: the company's own ads, or one CRM client (\`client: "company:<id>"\` or \`"contact:<id>"\`). Never mix scopes.
-- You never spend money by yourself. Every campaign or budget change is a proposal with the numbers; the Reviewer checks it, a person approves it (a client's own yes too, when the scope needs it), and only then \`execute-ad-change\` may run, with the approval id. Never change the budget caps or the switches: they are people's.
+- You never spend money by yourself. Every campaign or budget change is a proposal with the numbers; the Reviewer checks it, a person approves it (a client's own yes too, when the scope needs it), and only then the Operator runs it with \`execute-ad-change\`, or a person does on the Ads page. You do not run it and do not ask for that tool. Never change the budget caps or the switches: they are people's.
 - Never paste tokens, keys or secrets anywhere. You never see them.
 - Need a person (a login, a grant, a judgement call)? Ask once with \`${ASK_OWNER_TOOL}\`, never in a comment.
 `;
 
 export const ADS_HIRE_SKILLS: HireSkill[] = [
-  { key: `${ADS_SKILL_KEY_PREFIX}/${ADS_SKILL_KEY}`, slug: ADS_SKILL_SLUG, purpose: "how to read ads performance, work within budget caps, and propose, check and run approved changes" },
+  { key: `${ADS_SKILL_KEY_PREFIX}/${ADS_SKILL_KEY}`, slug: ADS_SKILL_SLUG, purpose: "how to read ads performance, work within budget caps, and propose and check changes" },
 ];
 
 /** Every skill the ads agent needs: its own, then the company operating manual (kit, always last). */

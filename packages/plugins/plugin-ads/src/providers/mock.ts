@@ -79,13 +79,15 @@ export class MockAdsProvider implements AdsProvider {
   parts: Record<string, Omit<CampaignSetState, "campaign">> = {};
   private creatives: Record<string, { body: string; headline: string }> = {};
   accountCapsData: Record<string, AccountCaps> = {};
+  /** Per account: the minimum daily budget in minor units. */
+  minimumDailyBudgets: Record<string, number> = {};
   disapproved: Record<string, Record<string, number>> = {};
   writes: MockWrite[] = [];
   /** The status execute.ts put on each create request, in call order (it always sends "PAUSED", PAR-6684). */
   createStatuses: Array<{ op: string; status: string | undefined }> = [];
   reads: string[] = [];
   /** Set to make the next call of that kind throw. */
-  failNext: Partial<Record<"insights" | "adInsights" | "listAccounts" | "listCampaigns" | "listAds" | "create" | "status" | "budget" | "refresh" | "caps" | "health" | "adGroup" | "keywords" | "responsiveSearchAd" | "children" | "adImages", ProviderError | AdsError>> = {};
+  failNext: Partial<Record<"insights" | "adInsights" | "listAccounts" | "listCampaigns" | "listAds" | "create" | "status" | "budget" | "refresh" | "caps" | "minimum" | "health" | "adGroup" | "keywords" | "responsiveSearchAd" | "children" | "adImages", ProviderError | AdsError>> = {};
   refreshed = 0;
   /** The clock the demo token expiry follows (tests move it). */
   clock: () => Date = () => new Date();
@@ -295,6 +297,11 @@ export class MockAdsProvider implements AdsProvider {
     this.maybeFail("keywords");
     this.writes.push({ op: "keywords", accountExternalId: account.externalId, adGroupExternalId, keywordCount: request.keywords.length, status: "paused" });
     return { added: request.keywords.length };
+  }
+
+  async minimumDailyBudget(_env: unknown, _token: TokenBundle, account: AccountRef): Promise<number> {
+    this.maybeFail("minimum");
+    return this.minimumDailyBudgets[account.externalId] ?? 100;
   }
 
   async accountCaps(_env: unknown, _token: TokenBundle, account: AccountRef): Promise<AccountCaps> {

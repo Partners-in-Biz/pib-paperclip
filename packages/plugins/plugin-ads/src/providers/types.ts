@@ -301,6 +301,8 @@ export interface AdsProvider {
   adInsights?(env: ProviderEnv, token: TokenBundle, account: AccountRef, range: AdInsightRange): Promise<AdInsightRow[]>;
   listAds(env: ProviderEnv, token: TokenBundle, account: AccountRef): Promise<AdPolicyRow[]>;
   accountCaps(env: ProviderEnv, token: TokenBundle, account: AccountRef): Promise<AccountCaps>;
+  /** The smallest daily budget the account may set, in minor units. Throws when the platform gives none. Meta only. */
+  minimumDailyBudget?(env: ProviderEnv, token: TokenBundle, account: AccountRef): Promise<number>;
   campaignHealth(env: ProviderEnv, token: TokenBundle, account: AccountRef, campaignExternalIds: string[]): Promise<CampaignHealth[]>;
   /** Write: creates the campaign PAUSED. */
   createCampaign(env: ProviderEnv, token: TokenBundle, account: AccountRef, request: CreateCampaignRequest): Promise<{ externalId: string; name: string }>;

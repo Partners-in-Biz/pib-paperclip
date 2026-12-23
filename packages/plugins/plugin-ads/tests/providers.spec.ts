@@ -62,6 +62,21 @@ describe("Meta: reading a whole campaign back", () => {
   });
 });
 
+describe("Meta: the account's minimum daily budget", () => {
+  const rows = { data: [{ currency: "USD", min_daily_budget_imp: 100 }, { currency: "ZAR", min_daily_budget_imp: 1600, min_daily_budget_low_freq: 64000 }] };
+
+  it("reads the account currency's figure for ads billed by impressions, with a GET", async () => {
+    const { fetchImpl, seen } = scripted([[/act_123456\/minimum_budgets/, { body: rows }]]);
+    expect(await metaProvider.minimumDailyBudget!(env(metaApp(), fetchImpl), token, accountRef)).toBe(1600);
+    expect(seen.map((s) => s.method)).toEqual(["GET"]);
+  });
+
+  it("throws when there is no figure for the currency, so it is never read as no minimum", async () => {
+    const { fetchImpl } = scripted([[/minimum_budgets/, { body: { data: [rows.data[0]] } }]]);
+    await expect(metaProvider.minimumDailyBudget!(env(metaApp(), fetchImpl), token, accountRef)).rejects.toBeInstanceOf(ProviderError);
+  });
+});
+
 describe("Meta: signing in", () => {
   it("asks for read access only unless the settings ask for the change permission", () => {
     const read = metaProvider.authorize(env(metaApp()), "state-1");

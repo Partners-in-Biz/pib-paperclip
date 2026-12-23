@@ -46,6 +46,14 @@ export async function adsAssignee(ctx: PluginContext, companyId: string): Promis
   return { via: "none" };
 }
 
+/** Running an approved change: the Operator, else the owner. Not the ads agent: it proposes, and has no right to `execute-ad-change`. */
+export async function runAssignee(ctx: PluginContext, companyId: string): Promise<AdsAssignee> {
+  const route = await routeWork(ctx, companyId, ["operator"]).catch(() => null);
+  if (route?.assigneeAgentId) return { assigneeAgentId: route.assigneeAgentId, via: route.via };
+  if (route?.assigneeUserId) return { assigneeUserId: route.assigneeUserId, via: "owner" };
+  return { via: "none" };
+}
+
 /** Account Manager work (asking a client): the Account Manager role, then the Operator, then the owner. */
 export async function accountManagerAssignee(ctx: PluginContext, companyId: string): Promise<AdsAssignee> {
   const route = await routeWork(ctx, companyId, ["account-manager"]).catch(() => null);

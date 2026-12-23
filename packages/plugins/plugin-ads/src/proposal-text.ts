@@ -18,6 +18,10 @@ export interface ImpactSnapshot {
   addedThisMonthMinor: number;
   headroomAfterMinor: number | null;
   state: "no_cap" | "within" | "exceeds";
+  /** Set when Meta's minimum daily budget could not be read (`meta-minimum.ts`). */
+  minimumUnchecked?: boolean;
+  /** With `minimumUnchecked`: the highest daily budget Meta refused as too small on this account, if any. */
+  highestRefusedMinor?: number | null;
 }
 
 export function impactOf(p: Pick<ProposalRow, "impact">): ImpactSnapshot | null {
@@ -194,6 +198,10 @@ export function impactLines(p: ProposalRow): string[] {
   const i = impactOf(p);
   if (!i) return [];
   const lines: string[] = [];
+  if (i.minimumUnchecked) {
+    const refused = typeof i.highestRefusedMinor === "number" ? `It is above ${money(i.highestRefusedMinor, i.currency)}, the most Meta refused as too small on this account.` : "Meta has refused no amount as too small on this account before.";
+    lines.push(`**Meta's minimum daily budget was not checked live** (Meta could not be read), so Meta may still refuse this amount. ${refused}`);
+  }
   if (i.capMinor === null) {
     lines.push(`Budget cap for ${i.month}: **none set**. A change that adds spend cannot run until a person sets a monthly cap for this scope.`);
     lines.push(`Spent so far this month: ${money(i.spentMinor, i.currency)}.`);

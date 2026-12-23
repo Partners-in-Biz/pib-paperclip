@@ -4,7 +4,7 @@
  */
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { evaluateCompany, resolveStaleAlerts } from "../src/evaluate.js";
-import { getAccount, getProposal, listAlerts, listProposals, updateProposal } from "../src/db.js";
+import { getAccount, getProposal, listAlerts, listProposals, updateProposal, updateScope } from "../src/db.js";
 import { AdsError } from "../src/domain.js";
 import { cancelProposal, createProposal, markDoneManually, recordClientRequest, recordReview, recordSignoff, reviseProposal, sweepProposals } from "../src/proposals.js";
 import { proposalDetail } from "../src/records.js";
@@ -203,11 +203,24 @@ describe.skipIf(!available)("the Reviewer, then a person", () => {
     expect(approval).toMatchObject({ role: "owner", decision: "approved", decided_by: `user:${OWNER}`, content_hash: p.content_hash, over_cap_ack: false });
     expect(Date.parse(approval!.expires_at!) - NOW.getTime()).toBe(72 * 3_600_000);
     const run = (await w.issues()).find((i) => i.originId === `ads-run:${p.id}`)!;
-    expect(run).toMatchObject({ assigneeAgentId: ADS_AGENT, status: "todo" });
-    expect(run.description).toContain("execute-ad-change");
+    // PAR-23185: the Operator holds the tool; the ads agent does not.
+    expect(run).toMatchObject({ assigneeAgentId: OPERATOR, status: "todo" });
+    expect(run.description).toMatch(/get-ad-proposal[^]*`executed`: do not call `execute-ad-change`[^]*`failed`[^]*Do not retry[^]*`approved`: call `partnersinbiz.ads:execute-ad-change` once/);
+    expect(run.description).toContain("do not ask for a grant");
     expect(run.description).toContain(approval!.id);
     const detail = await proposalDetail(w.rt(), p.id);
     expect(detail.approvalId).toBe(approval!.id);
+  });
+
+  it("with changes off, the run task stays with the ads agent and is for a person", async () => {
+    await updateScope(w.ctx, COMPANY, "own", { allowWrites: false });
+    const p = await propose(w, CREATE(accountId));
+    await recordReview(w.rt(), { agentId: REVIEWER }, { proposalId: p.id, verdict: "pass" });
+    await closeIssueAs(w, p.approval_issue_id!, "done", person);
+    const run = (await w.issues()).find((i) => i.originId === `ads-run:${p.id}`)!;
+    expect(run).toMatchObject({ assigneeAgentId: ADS_AGENT, status: "todo" });
+    expect(run.description).toContain("Mark done");
+    expect(run.description).not.toContain("execute-ad-change");
   });
 
   it("an AGENT closing the approval issue (even the Reviewer) approves nothing: it is reopened for a person", async () => {
