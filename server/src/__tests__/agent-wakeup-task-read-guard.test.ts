@@ -145,7 +145,12 @@ if (process.env.CI && !support.supported) throw new Error("embedded Postgres req
   const expectRunOn = async (send: () => Promise<request.Response>, taskId: string) => {
     const res = await send();
     expect(res.status, JSON.stringify(res.body)).toBe(202);
-    expect(res.body.status, JSON.stringify(res.body)).not.toBe("skipped");
+    // The answer can be generic; the stored refusals name the cause when this fails on CI.
+    const refusals = res.body.status === "skipped"
+      ? await db.select({ reason: agentWakeupRequests.reason, error: agentWakeupRequests.error }).from(agentWakeupRequests)
+        .where(and(eq(agentWakeupRequests.agentId, X), eq(agentWakeupRequests.status, "skipped")))
+      : [];
+    expect(res.body.status, JSON.stringify({ body: res.body, refusals })).not.toBe("skipped");
     expect(res.body.issueId ?? res.body.contextSnapshot?.taskKey, JSON.stringify(res.body)).toBe(taskId);
   };
 
@@ -209,7 +214,8 @@ if (process.env.CI && !support.supported) throw new Error("embedded Postgres req
   // X's runs on P (O's personal project, PAR-14639) can finish and leave P in_progress, which queues an
   // issue_disposition_repair retry that holds P's execution lock; clear it so the next wake on P is not deferred.
   afterEach(async () => {
-    await Promise.race([heartbeatService(db).drainActiveRunExecutions(), new Promise(resolve => setTimeout(resolve, 2_000))]);
+    // Wait long enough for a loaded runner: a run that settles after this cleanup can hold its task for the next case.
+    await Promise.race([heartbeatService(db).drainActiveRunExecutions(), new Promise(resolve => setTimeout(resolve, 20_000))]);
     await db.update(heartbeatRuns).set({ status: "cancelled", finishedAt: new Date() })
       .where(and(eq(heartbeatRuns.agentId, X), inArray(heartbeatRuns.status, ["queued", "running", "scheduled_retry"])));
     await db.update(agentWakeupRequests).set({ status: "cancelled", finishedAt: new Date() })
@@ -222,7 +228,7 @@ if (process.env.CI && !support.supported) throw new Error("embedded Postgres req
     failRead.userId = null;
     vi.unstubAllEnvs();
     vi.restoreAllMocks();
-  });
+  }, 30_000);
 
   afterAll(async () => {
     await flush();
