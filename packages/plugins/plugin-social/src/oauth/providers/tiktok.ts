@@ -41,6 +41,14 @@ function unwrap<T>(res: TikTokEnvelope<T>, label: string): T {
   return (res.data ?? {}) as T;
 }
 
+async function userInfo(accessToken: string) {
+  return unwrap(await getJson<TikTokEnvelope<{ user?: { open_id?: string; display_name?: string; avatar_url?: string } }>>(
+    `${API}/user/info/?fields=${TIKTOK_USER_INFO_FIELDS.join(",")}`,
+    { Authorization: `Bearer ${accessToken}` },
+    "TikTok profile",
+  ), "TikTok profile");
+}
+
 interface PublishStatus {
   status?: string;
   fail_reason?: string;
@@ -296,11 +304,7 @@ export const tiktokProvider: SocialProvider = {
       redirect_uri: env.redirectUri,
     }, {}, "TikTok code exchange");
     if (!data.access_token) throw new Error(data.error_description ?? data.error ?? "TikTok did not return an access token");
-    const info = unwrap(await getJson<TikTokEnvelope<{ user?: { open_id?: string; display_name?: string; avatar_url?: string } }>>(
-      `${API}/user/info/?fields=${TIKTOK_USER_INFO_FIELDS.join(",")}`,
-      { Authorization: `Bearer ${data.access_token}` },
-      "TikTok profile",
-    ), "TikTok profile");
+    const info = await userInfo(data.access_token);
     const openId = info.user?.open_id ?? data.open_id;
     if (!openId) throw new Error("TikTok did not return the account id");
     const scopes = data.scope ? data.scope.split(/[\s,]+/).filter(Boolean) : scopesFor(tiktokProvider, env);
@@ -342,6 +346,9 @@ export const tiktokProvider: SocialProvider = {
       },
       expiresAt,
     };
+  },
+  async avatar(_env, account) {
+    return (await userInfo(account.token.accessToken)).user?.avatar_url ?? null;
   },
   publish: (env, account, req) => guard(() => tiktokPublish(env, account, req)),
   async metrics(_env, account, externalId): Promise<MetricsSnapshot | null> {

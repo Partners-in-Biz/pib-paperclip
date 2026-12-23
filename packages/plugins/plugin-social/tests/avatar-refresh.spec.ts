@@ -1,4 +1,4 @@
-/** Signed Facebook and Instagram picture links are renewed before they run out (PAR-23255). */
+/** Signed picture links (Meta, TikTok) are renewed before they run out (PAR-23255, PAR-23311). */
 import { buildKeyring } from "@partnersinbiz/pib-plugin-kit";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { publicAccount, sealToken } from "../src/accounts.js";
@@ -13,6 +13,7 @@ const NOW = new Date("2026-12-23T05:00:00Z");
 const link = (when: string, host = "scontent.xx.fbcdn.net") => `https://${host}/p.jpg?oh=sig&oe=${(Date.parse(when) / 1000).toString(16)}`;
 const DEAD = link("2026-11-07T00:00:00Z");
 const FRESH = link("2027-02-01T00:00:00Z");
+const tiktok = (when: string, host = "p16-common-sign.tiktokcdn.com") => `https://${host}/avt.jpeg?x-expires=${Date.parse(when) / 1000}&x-signature=sig`;
 const SECRET = "a".repeat(32);
 const keyring = buildKeyring({ purpose: "social", companyId: "co", secret: SECRET });
 const config = { companyId: "co", keyring: async () => keyring, app: async () => ({ clientId: "id", clientSecret: "secret" }), redirectUri: () => "https://x.test/cb" } as unknown as SocialConfig;
@@ -26,6 +27,13 @@ describe("liveAvatarUrl", () => {
     expect(liveAvatarUrl(link("2026-10-30T00:00:00Z", "scontent.cdninstagram.com"), NOW.getTime())).toBeNull();
     expect(liveAvatarUrl(FRESH, NOW.getTime())).toBe(FRESH);
     expect(liveAvatarUrl("https://cdn.example/a.jpg?oe=1", NOW.getTime())).toBe("https://cdn.example/a.jpg?oe=1");
+  });
+
+  it("reads TikTok's x-expires (Unix seconds), on regional hosts too", () => {
+    for (const host of ["p16-common-sign.tiktokcdn.com", "p16-common-sign.tiktokcdn-eu.com", "p19-common-sign.tiktokcdn-us.com"]) {
+      expect(liveAvatarUrl(tiktok("2026-12-22T00:00:00Z", host), NOW.getTime())).toBeNull();
+      expect(liveAvatarUrl(tiktok("2026-12-25T00:00:00Z", host), NOW.getTime())).toBe(tiktok("2026-12-25T00:00:00Z", host));
+    }
   });
 
   it("is what the page gets", () => {
@@ -58,6 +66,14 @@ describe("refreshCompanyAvatars", () => {
     expect(calls).toHaveLength(4);
   });
 
+  it("asks TikTok for a new link with the account's token", async () => {
+    const next = tiktok("2026-12-25T05:00:00Z");
+    const { calls } = mockFetch([[/open\.tiktokapis\.com\/v2\/user\/info\/\?fields=open_id,display_name,avatar_url$/, () => json({ data: { user: { avatar_url: next } }, error: { code: "ok" } })]]);
+    const { writes } = await run([account("tt", { platform: "tiktok", avatar_url: tiktok("2026-12-22T00:00:00Z"), token_enc })]);
+    expect(writes).toEqual([["tt", next]]);
+    expect(calls).toHaveLength(1);
+  });
+
   it("leaves links that still have days left, and links that do not expire", async () => {
     const { calls } = mockFetch([]);
     const { renewed } = await run([
@@ -79,9 +95,12 @@ describe("refreshCompanyAvatars", () => {
 });
 
 describe("refresh-tokens job", () => {
-  it("renews a dead picture link for a company with saved settings", async () => {
-    mockFetch([[/\/page-1\?fields=picture/, () => json({ picture: { data: { url: FRESH } } })]]);
-    const row = account("fb", { platform: "facebook", external_id: "page-1", avatar_url: link("2000-01-01T00:00:00Z"), token_enc });
+  it.each([
+    ["facebook", link("2000-01-01T00:00:00Z"), FRESH, /\/page-1\?fields=picture/, { picture: { data: { url: FRESH } } }],
+    ["tiktok", tiktok("2000-01-01T00:00:00Z"), tiktok("2100-01-01T00:00:00Z"), /\/user\/info\//, { data: { user: { avatar_url: tiktok("2100-01-01T00:00:00Z") } } }],
+  ])("renews a dead %s picture link for a company with saved settings", async (platform, dead, next, route, body) => {
+    mockFetch([[route, () => json(body)]]);
+    const row = account("a1", { platform, external_id: "page-1", avatar_url: dead, token_enc });
     const ctx = fakeCtx(
       {
         companies: { list: async () => [{ id: "co" }] },
@@ -89,7 +108,7 @@ describe("refresh-tokens job", () => {
           get: async () => ({
             publicBaseUrl: "https://paperclip.partnersinbiz.online",
             encryptionKey: { type: "secret_ref", secretId: "enc" },
-            platforms: { facebook: { clientId: "id", clientSecret: { type: "secret_ref", secretId: "fb" } } },
+            platforms: { [platform]: { clientId: "id", clientSecret: { type: "secret_ref", secretId: "app" } } },
           }),
         },
         secrets: { resolve: async () => SECRET },
@@ -97,6 +116,6 @@ describe("refresh-tokens job", () => {
       { queryResult: (sql) => (sql.includes("SELECT DISTINCT company_id") ? [{ company_id: "co" }] : sql.includes("avatar_url IS NOT NULL") ? [row] : []) },
     );
     await refreshTokensJob(ctx, async () => undefined);
-    expect(ctx.fakeDb.executes.filter((e) => e.sql.includes("SET avatar_url")).map((e) => e.params)).toEqual([["fb", FRESH]]);
+    expect(ctx.fakeDb.executes.filter((e) => e.sql.includes("SET avatar_url")).map((e) => e.params)).toEqual([["a1", next]]);
   });
 });
