@@ -1,5 +1,9 @@
 # Social changelog
 
+## 0.40.6
+
+- Pinterest API sandbox: when **Use the Pinterest API sandbox** is enabled and `GET /v5/boards` returns no boards, automatically create `"Sandbox Test Board"` via `POST /v5/boards` so connecting works without manual API setup.
+
 ## 0.40.5
 
 - Add a **Use the Pinterest API sandbox** checkbox in Social plugin settings (`platforms.pinterest.useSandbox`, off by default) that routes Pinterest v5 API calls (token exchange/refresh, profile, boards, pins, analytics) to `https://api-sandbox.pinterest.com/v5` so Trial apps can test and record review videos before Standard access is approved.

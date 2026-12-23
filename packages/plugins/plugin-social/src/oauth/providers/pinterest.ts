@@ -85,6 +85,17 @@ export const pinterestProvider: SocialProvider = {
       if (!page.bookmark) break;
       bookmark = page.bookmark;
     }
+    if (boards.length === 0 && env.app.useSandbox) {
+      const created = await postJson<{ id?: string; name?: string; privacy?: string }>(
+        `${pinterestApiBase(env)}/boards`,
+        { name: "Sandbox Test Board", description: "Board created automatically for Pinterest API Sandbox testing.", privacy: "PUBLIC" },
+        bearer,
+        "Pinterest sandbox board",
+      );
+      if (created.id) {
+        boards.push({ id: created.id, name: created.name ?? "Sandbox Test Board", privacy: created.privacy ?? "PUBLIC" });
+      }
+    }
     if (boards.length === 0) throw new Error("This Pinterest account has no boards. Create a board, then connect again.");
     const scopes = data.scope ? data.scope.split(/[\s,]+/).filter(Boolean) : scopesFor(pinterestProvider, env);
     const expiresAt = expiresAtFrom(data.expires_in);
