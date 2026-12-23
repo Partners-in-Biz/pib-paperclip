@@ -27,6 +27,7 @@ import {
   takeOverTaskPeople,
 } from "../services/issue-access-people.js";
 import { issueService } from "../services/issues.js";
+import { buildHostServices } from "../services/plugin-host-services.js";
 import { routineService } from "../services/routines.js";
 import { initializeRunIdentity } from "../services/run-identity.js";
 import { getEmbeddedPostgresTestSupport, startEmbeddedPostgresTestDatabase } from "./helpers/embedded-postgres.js";
@@ -40,6 +41,10 @@ import { getEmbeddedPostgresTestSupport, startEmbeddedPostgresTestDatabase } fro
  */
 
 const support = await getEmbeddedPostgresTestSupport();
+
+const eventBusStub = {
+  forPlugin() { return { emit: async () => {}, subscribe: () => {}, clear: () => {} }; },
+} as unknown as Parameters<typeof buildHostServices>[3];
 
 describe("people passes_on database support", () => {
   it.runIf(Boolean(process.env.CI))("runs its database tests under CI", () => {
@@ -356,6 +361,19 @@ describe("people passes_on database support", () => {
     await issueSvc.update(subtask, { parentId: copied, actorUserId: OWNER });
     expect(await mark(subtask)).toBe(true);
     expect(await mark(await subtaskOf(passing))).toBe(true);
+  });
+
+  it("a plugin cannot stop the parent's people from passing on", async () => {
+    const parentId = await memberTask();
+    const host = buildHostServices(db, randomUUID(), "paperclip.passes-on-test", eventBusStub);
+    try {
+      // The field is not in the plugin contract, but the host spreads what the plugin sends.
+      const input = { companyId, title: "Plugin subtask", parentId, parentPeoplePassOnOnlyFor: [] };
+      const child = await host.issues.create(input as Parameters<typeof host.issues.create>[0]);
+      expect(await mark(child.id)).toBe(true);
+    } finally {
+      host.dispose();
+    }
   });
 
   describe("10. raising a mark", () => {
