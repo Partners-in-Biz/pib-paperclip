@@ -49,6 +49,7 @@ import { ORIGIN, PLUGIN_KEY } from "./constants.js";
 import { parseDecisionRights } from "./decision-rights-model.js";
 import { message, type Env } from "./env.js";
 import { recordRepair } from "./repairs.js";
+import { readRunBoundPrivate } from "./run-bound-private.js";
 import { redactSecrets } from "./watch-model.js";
 
 export const ACCESS_TOOL_SET = new Set<string>(Object.values(ACCESS_TOOL_NAMES));
@@ -501,11 +502,6 @@ function wanted(world: World, seat: Seat, kind: string, name: string, envTyped: 
   return { ok: true, kind: "secret", secret, envName, found, label: `secret "${secret.name}"` };
 }
 
-/** True when the host lets this call read the task only as the run bound to it (a private task). */
-async function isRunBoundOnly(ctx: Env["ctx"], issueId: string, companyId: string): Promise<boolean> {
-  return ctx.issues.relations.get(issueId, companyId).then(() => false, () => true);
-}
-
 export async function accessRequest(env: Env, run: Pick<ToolRunContext, "agentId" | "runId" | "companyId">, raw: unknown): Promise<ToolResult> {
   const p = params(raw);
   const { ctx } = env;
@@ -515,11 +511,12 @@ export async function accessRequest(env: Env, run: Pick<ToolRunContext, "agentId
   const errorText = redactSecrets(str(p.error, 800));
   const why = redactSecrets(str(p.why, 400));
   if (!str(p.issueId, 80) || !name || !errorText) return toolFail("Pass issueId (the task that needs the access), kind, name (the exact tool or secret name) and error (the text of the error you got).") as ToolResult;
-  const issue = (await ctx.issues.get(str(p.issueId, 80), companyId).catch(() => null)) as IssueLike | null;
+  const open = (await ctx.issues.get(str(p.issueId, 80), companyId).catch(() => null)) as IssueLike | null;
+  // PAR-23228: else the private task this run is bound to. Nothing from it may go
+  // on the request, which other people can read.
+  const issue = open ?? ((await readRunBoundPrivate(ctx, str(p.issueId, 80), companyId).catch(() => null)) as IssueLike | null);
+  const restricted = !open;
   if (!issue) return toolFail(`Issue ${str(p.issueId, 80)} was not found in this company. Pass the task that needs the access (id or identifier).`) as ToolResult;
-  // PAR-23228: a private task the host shows only to the run bound to it. Nothing
-  // from it may go on the request, which other people can read.
-  const restricted = await isRunBoundOnly(ctx, issue.id, companyId);
   if (CLOSED.has(String(issue.status))) return toolFail(`Issue ${issue.identifier ?? issue.id} is closed. Ask on the open task that needs the access.`) as ToolResult;
   const world = await loadWorld(env, run);
   const found = findSeat(world.seats, str(p.seat, 120), run.agentId);

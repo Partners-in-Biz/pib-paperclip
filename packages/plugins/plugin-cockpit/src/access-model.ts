@@ -330,11 +330,11 @@ function selectorVerdict(selectors: Record<string, unknown> | null, toolName: st
 }
 
 /**
- * The first policy that decides, in the host's order (priority, then age).
- * Null: no policy decides, so grants and profiles do. "unclear": a policy that
- * depends on the run could answer differently.
+ * The first policy that decides, in the host's order (priority, then age); when
+ * none does, `rest` (the grants and profiles). "unclear" only when a policy that
+ * depends on the run would give another answer than the one without it.
  */
-function policyAnswer(policies: readonly InvPolicy[], toolName: string, agentId: string, permittedByProfile: boolean): ToolAnswer | null {
+function policyAnswer(policies: readonly InvPolicy[], toolName: string, agentId: string, permittedByProfile: boolean, rest: ToolAnswer): ToolAnswer {
   const answer = (verdict: ToolAnswer["verdict"], policy: InvPolicy): ToolAnswer => ({ verdict, via: "policy", policy: policy.name, profile: null, unclearProfiles: [] });
   const ordered = [...policies].sort((a, b) => a.priority - b.priority || a.createdAt.localeCompare(b.createdAt));
   const matched = ordered.map((policy) => ({ policy, match: selectorVerdict(policy.selectors, toolName, agentId) })).filter((m) => m.match !== "no");
@@ -356,18 +356,15 @@ function policyAnswer(policies: readonly InvPolicy[], toolName: string, agentId:
     const other = maybes.find((m) => m.verdict !== verdict);
     return answer(other ? "unclear" : verdict, other ? other.policy : policy);
   }
-  return maybes.length > 0 ? answer("unclear", maybes[0]!.policy) : null;
+  const other = maybes.find((m) => m.verdict !== rest.verdict);
+  return other ? { ...answer("unclear", other.policy), unclearProfiles: rest.unclearProfiles } : rest;
 }
 
 /** May this seat call this plugin tool: the tool policies first, then its grants, then its profiles. */
 export function toolAnswer(input: { toolName: string; agentId: string; companyId: string; grants: readonly GrantRow[]; profiles: readonly InvProfile[]; policies?: readonly InvPolicy[] | null }): ToolAnswer {
   const { toolName, agentId, companyId } = input;
   const permitted = seatProfiles(input.profiles, agentId, companyId).some((p) => profileVerdict(p, toolName) === "allow");
-  const byPolicy = policyAnswer(input.policies ?? [], toolName, agentId, permitted);
-  // An unclear policy does not hide a grant or profile that says the same "allow".
-  if (byPolicy && byPolicy.verdict !== "unclear") return byPolicy;
-  const rest = grantAnswer(input);
-  return byPolicy ? { ...byPolicy, unclearProfiles: rest.unclearProfiles } : rest;
+  return policyAnswer(input.policies ?? [], toolName, agentId, permitted, grantAnswer(input));
 }
 
 function grantAnswer(input: { toolName: string; agentId: string; companyId: string; grants: readonly GrantRow[]; profiles: readonly InvProfile[] }): ToolAnswer {

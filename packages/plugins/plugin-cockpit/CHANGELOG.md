@@ -2,7 +2,7 @@
 
 ## 0.50.0
 
-- `access-check` reads the enabled tool policies before grants and profiles, as the gateway does, and names the deciding policy (PAR-23228). A policy that depends on the run answers "Unclear". Needs the access inventory script to send `policies`; until it does, answers are as before and a "No" says policies were not sent.
+- `access-check` reads the enabled tool policies before grants and profiles, as the gateway does, and names the deciding policy (PAR-23228). A policy that depends on the run (project, issue, conditions) answers "Unclear" only when it would change the answer. Needs the access inventory script to send `policies`; until it does, answers are as before and a "No" says policies were not sent.
 - `access-request` works from the private task the calling run is bound to. The request has no parent or project and copies no title, reason or error from that task. Every other tool still answers "not found" for it.
 - New capability `issues.read.run-bound-private` (approve it on upgrade). No migration.
 
