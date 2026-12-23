@@ -70,6 +70,24 @@ const icpAndRun = async (co: string, runId: string, adapter: string, status = "q
 };
 const runStatus = async (id: string) => ((await pg.client.query(`SELECT status, error FROM ${NAMESPACE}.source_runs WHERE id = $1`, [id])).rows[0] as { status: string; error: string | null });
 
+/** Logs each slot grant's time as the database stored it. A worker's own clock reads it late by however long the reply took. */
+const logSlotGrants = async () => {
+  await pg.client.query("CREATE TABLE public.slot_grants (at timestamptz NOT NULL)");
+  await pg.client.query("CREATE FUNCTION public.log_slot_grant() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN INSERT INTO public.slot_grants VALUES (NEW.updated_at); RETURN NEW; END $$");
+  await pg.client.query(`CREATE TRIGGER log_slot_grant AFTER UPDATE OF next_allowed_at ON ${NAMESPACE}.fetch_hosts FOR EACH ROW EXECUTE FUNCTION public.log_slot_grant()`);
+  return {
+    /** Milliseconds between consecutive grants. */
+    gaps: async () => {
+      const { rows } = await pg.client.query("SELECT EXTRACT(EPOCH FROM (at - lag(at) OVER (ORDER BY at))) * 1000 AS ms FROM public.slot_grants ORDER BY at");
+      return (rows as Array<{ ms: string | null }>).slice(1).map((r) => Number(r.ms));
+    },
+    drop: async () => {
+      await pg.client.query("DROP FUNCTION public.log_slot_grant() CASCADE");
+      await pg.client.query("DROP TABLE public.slot_grants");
+    },
+  };
+};
+
 describe.skipIf(!available)("per-host rate: the conditional next_allowed_at UPDATE", () => {
   it("two workers racing get exactly one slot; a restart (a new connection, nothing in memory) cannot take it early", async () => {
     const a = await pg.openWorker();
@@ -98,21 +116,17 @@ describe.skipIf(!available)("per-host rate: the conditional next_allowed_at UPDA
   it("two waiting workers are spaced by the interval: no two grants closer than it", async () => {
     const a = await pg.openWorker();
     const b = await pg.openWorker();
-    // Each grant's time as the database stored it. A worker's own clock reads it late by however long the reply took.
-    await pg.client.query("CREATE TABLE public.slot_grants (at timestamptz NOT NULL)");
-    await pg.client.query("CREATE FUNCTION public.log_slot_grant() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN INSERT INTO public.slot_grants VALUES (NEW.updated_at); RETURN NEW; END $$");
-    await pg.client.query(`CREATE TRIGGER log_slot_grant AFTER UPDATE OF next_allowed_at ON ${NAMESPACE}.fetch_hosts FOR EACH ROW EXECUTE FUNCTION public.log_slot_grant()`);
+    const grants = await logSlotGrants();
     try {
       const take = async (ctx: PluginContext) => {
         for (let i = 0; i < 3; i += 1) await acquireHostSlot(ctx, "spaced.test", 250, { maxWaitMs: 5000 });
       };
       await Promise.all([take(a.ctx), take(b.ctx)]);
-      const gaps = (await pg.client.query("SELECT EXTRACT(EPOCH FROM (at - lag(at) OVER (ORDER BY at))) * 1000 AS ms FROM public.slot_grants ORDER BY at")).rows as Array<{ ms: string | null }>;
-      expect(gaps).toHaveLength(6);
-      expect(Math.min(...gaps.slice(1).map((g) => Number(g.ms)))).toBeGreaterThanOrEqual(250);
+      const gaps = await grants.gaps();
+      expect(gaps).toHaveLength(5);
+      expect(Math.min(...gaps)).toBeGreaterThanOrEqual(250);
     } finally {
-      await pg.client.query("DROP FUNCTION public.log_slot_grant() CASCADE");
-      await pg.client.query("DROP TABLE public.slot_grants");
+      await grants.drop();
       await a.close();
       await b.close();
     }
@@ -120,19 +134,18 @@ describe.skipIf(!available)("per-host rate: the conditional next_allowed_at UPDA
 
   it("two workers fetching the same host through fetchPage: the second page waits for the 1 s floor", async () => {
     await cachedRobots(["same.test"]);
-    const hits: number[] = [];
     const net = network({});
-    const fetch = vi.fn(async (url: string) => {
-      hits.push(Date.now());
-      return net.fetch(url);
-    });
+    const grants = await logSlotGrants();
     const a = await pg.openWorker();
     const b = await pg.openWorker();
     try {
-      await Promise.all([fetchPage(withHttp(a.ctx, fetch), live("https://same.test/a")), fetchPage(withHttp(b.ctx, fetch), live("https://same.test/b"))]);
-      expect(hits).toHaveLength(2);
-      expect(Math.abs(hits[1]! - hits[0]!)).toBeGreaterThanOrEqual(950);
+      await Promise.all([fetchPage(withHttp(a.ctx, net.fetch), live("https://same.test/a")), fetchPage(withHttp(b.ctx, net.fetch), live("https://same.test/b"))]);
+      expect([...net.calls].sort()).toEqual(["https://same.test/a", "https://same.test/b"]);
+      const gaps = await grants.gaps();
+      expect(gaps).toHaveLength(1);
+      expect(gaps[0]).toBeGreaterThanOrEqual(1000);
     } finally {
+      await grants.drop();
       await a.close();
       await b.close();
     }
