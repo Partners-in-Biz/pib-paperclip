@@ -7,6 +7,7 @@ import {
   runAccessTasks,
   runIdentityContexts,
   type Db,
+  type IssueAccessPeopleKind,
   type IssueAccessPeopleSource,
 } from "@paperclipai/db";
 import { isUuidLike } from "@paperclipai/shared";
@@ -19,7 +20,7 @@ import { wakeCauseOfRun } from "./run-plugin-caller.js";
  *
  * `addTaskPeople` is the only live writer of `issue_access_people` (the
  * one-off backfill, `issue-access-people-backfill.ts`, is the other). It only ever
- * adds: a live row is never replaced, and it removes none; the owner
+ * adds: a live row is never replaced (its `passes_on` mark can turn true), and it removes none; the owner
  * take-over (`takeOverTaskPeople`, stage 2) is the only remover. Callers run
  * it inside the transaction of the action that caused it, so a failed people
  * write fails the action (fail closed).
@@ -30,13 +31,21 @@ import { wakeCauseOfRun } from "./run-plugin-caller.js";
  * label or priority change adds nobody (D3).
  */
 
-type PeopleTx = Pick<Db, "select" | "selectDistinct" | "insert">;
+type PeopleTx = Pick<Db, "select" | "selectDistinct" | "insert" | "update" | "transaction">;
 type LinkTx = PeopleTx & Pick<Db, "execute">;
 
 function distinctIds(values: ReadonlyArray<string | null | undefined> | undefined): string[] {
   return [...new Set((values ?? []).map((value) => value?.trim() ?? "").filter((value) => value.length > 0))];
 }
 
+type PeopleRow = { userId: string | null; kind: IssueAccessPeopleKind; passesOn: boolean };
+
+/**
+ * `passes_on` (PAR-23102 plan rev 5) says whether a run woken for the task
+ * takes the row over to the tasks it writes on. The mark of `userIds` and the
+ * mark of the copied rows are separate inputs: on an ordinary run write the
+ * first is true and the second false.
+ */
 export async function addTaskPeople(
   tx: PeopleTx,
   input: {
@@ -45,30 +54,102 @@ export async function addTaskPeople(
     source: IssueAccessPeopleSource;
     /** People who acted on the task. */
     userIds?: ReadonlyArray<string | null | undefined>;
+    /** The mark of `userIds`; they pass on unless the caller says otherwise. */
+    peoplePassOn?: boolean;
     /** Tasks whose live rows (people and unproven writes) the task takes over. */
     fromIssueIds?: ReadonlyArray<string | null | undefined>;
+    /**
+     * Which rows of `fromIssueIds` are copied, and with which mark.
+     * `keep` (default, a parent): every row with its own mark; with
+     * `passOnOnlyFor` only those people keep a true mark, and an unproven row
+     * does not. `passing` (a run's wake tasks): only rows that pass on,
+     * written with `copiedPassOn`.
+     */
+    copy?:
+      | { rows: "keep"; passOnOnlyFor?: ReadonlyArray<string | null | undefined> }
+      | { rows: "passing"; copiedPassOn: boolean };
   },
 ): Promise<void> {
-  const userIds = distinctIds(input.userIds);
-  if (userIds.length > 0) {
-    await tx.insert(issueAccessPeople).values(userIds.map((userId) => ({
-      companyId: input.companyId, issueId: input.issueId, userId, kind: "person" as const, source: input.source,
-    }))).onConflictDoNothing();
-  }
+  const task = { companyId: input.companyId, issueId: input.issueId, source: input.source };
+  await writePeopleRows(tx, task, distinctIds(input.userIds).map((userId) => ({
+    userId, kind: "person" as const, passesOn: input.peoplePassOn ?? true,
+  })));
   const fromIssueIds = distinctIds(input.fromIssueIds).filter((id) => id !== input.issueId);
   if (fromIssueIds.length === 0) return;
+  const copy = input.copy ?? { rows: "keep" };
   // Company-scoped: a task of another company passes nobody on.
-  const inherited = await tx.selectDistinct({ userId: issueAccessPeople.userId, kind: issueAccessPeople.kind })
+  const inherited = await tx.selectDistinct({
+    userId: issueAccessPeople.userId, kind: issueAccessPeople.kind, passesOn: issueAccessPeople.passesOn,
+  })
     .from(issueAccessPeople)
     .where(and(
       eq(issueAccessPeople.companyId, input.companyId),
       inArray(issueAccessPeople.issueId, fromIssueIds),
       isNull(issueAccessPeople.removedAt),
+      copy.rows === "passing" ? eq(issueAccessPeople.passesOn, true) : undefined,
     ));
-  if (inherited.length === 0) return;
-  await tx.insert(issueAccessPeople).values(inherited.map((row) => ({
-    companyId: input.companyId, issueId: input.issueId, userId: row.userId, kind: row.kind, source: input.source,
-  }))).onConflictDoNothing();
+  const onlyFor = copy.rows === "keep" && copy.passOnOnlyFor ? new Set(distinctIds(copy.passOnOnlyFor)) : null;
+  // One row per person over all source tasks, with the marks ORed.
+  const rows = new Map<string, PeopleRow>();
+  for (const { userId, kind, passesOn } of inherited) {
+    const mark = copy.rows === "passing"
+      ? copy.copiedPassOn
+      : passesOn && (!onlyFor || (userId !== null && onlyFor.has(userId)));
+    const key = `${kind}:${userId ?? ""}`;
+    rows.set(key, { userId, kind, passesOn: mark || rows.get(key)?.passesOn === true });
+  }
+  await writePeopleRows(tx, task, [...rows.values()]);
+}
+
+/**
+ * The one insert of people rows. A live row is never replaced; its mark only
+ * goes from false to true (PAR-23102 plan rev 5, "Raising a mark").
+ *
+ * The normal case, where every passing row is live and true after the insert,
+ * takes no lock. A raise locks the task row before the people rows, the order
+ * of `takeOverTaskPeople`, and inserts again under that lock: a take-over can
+ * remove the false row after the first insert, and the person would be left
+ * with no row although he just acted. Not `ON CONFLICT DO UPDATE`: it locks the
+ * conflicting row even when its `WHERE` is false, so people before the task.
+ *
+ * `tx.transaction` is a savepoint inside a caller's transaction; a caller that
+ * passes the plain database gets a transaction that holds the lock.
+ */
+async function writePeopleRows(
+  tx: PeopleTx,
+  task: { companyId: string; issueId: string; source: IssueAccessPeopleSource },
+  people: PeopleRow[],
+): Promise<void> {
+  if (people.length === 0) return;
+  // A stable order, so two writers of the same people wait for each other instead of deadlocking.
+  const byUser = (a: PeopleRow, b: PeopleRow) => ((a.userId ?? "") < (b.userId ?? "") ? -1 : 1);
+  const rows = [...people].sort(byUser).map((row) => ({ ...task, ...row }));
+  await tx.insert(issueAccessPeople).values(rows).onConflictDoNothing();
+
+  const passing = rows.filter((row) => row.passesOn);
+  if (passing.length === 0) return;
+  const userIds = passing.flatMap((row) => (row.kind === "person" && row.userId ? [row.userId] : []));
+  const liveRowsOfPassing = and(
+    eq(issueAccessPeople.companyId, task.companyId),
+    eq(issueAccessPeople.issueId, task.issueId),
+    isNull(issueAccessPeople.removedAt),
+    or(
+      userIds.length > 0 ? and(eq(issueAccessPeople.kind, "person"), inArray(issueAccessPeople.userId, userIds)) : undefined,
+      userIds.length < passing.length ? eq(issueAccessPeople.kind, "unproven_write") : undefined,
+    ),
+  );
+  const live = await tx.select({ id: issueAccessPeople.id }).from(issueAccessPeople)
+    .where(and(liveRowsOfPassing, eq(issueAccessPeople.passesOn, true)));
+  if (live.length >= passing.length) return;
+
+  await tx.transaction(async (locked) => {
+    await locked.select({ id: issues.id }).from(issues)
+      .where(and(eq(issues.id, task.issueId), eq(issues.companyId, task.companyId)))
+      .for("no key update");
+    await locked.insert(issueAccessPeople).values(passing).onConflictDoNothing();
+    await locked.update(issueAccessPeople).set({ passesOn: true })
+      .where(and(liveRowsOfPassing, eq(issueAccessPeople.passesOn, false)));
+  });
 }
 
 /**
@@ -79,7 +160,8 @@ export async function addTaskPeople(
 export async function resolveTaskInteraction<T extends {
   companyId: string; issueId: string; status: string; resolvedByUserId: string | null; resolvedByAgentId: string | null;
 }>(tx: LinkTx, rows: T[], agentWrite: AgentTaskWrite | null = null): Promise<T[]> {
-  for (const row of rows) {
+  // In task order: putting people on a task can lock it.
+  for (const row of [...rows].sort((a, b) => (a.issueId < b.issueId ? -1 : a.issueId > b.issueId ? 1 : 0))) {
     if (row.status === "pending") continue;
     // Stage 1b: an agent's answer links its proven run, else marks the task unproven.
     if (row.resolvedByAgentId) {
@@ -160,24 +242,27 @@ export function agentTaskWriteFromActor(
  * Call in the write's transaction. A proven run is linked to the task and puts
  * its people on it; any other agent write leaves an unproven write row, which
  * makes the task unclassed until an owner takes it over. Null: not an agent
- * write, nothing to record.
+ * write, nothing to record. `created`: the write made the task, so the people
+ * copied from the run's wake tasks pass on from it (the create path only).
  */
 export async function recordAgentTaskWrite(
   tx: LinkTx,
-  input: { companyId: string; issueId: string; write: AgentTaskWrite | null | undefined },
+  input: { companyId: string; issueId: string; write: AgentTaskWrite | null | undefined; created?: true },
 ): Promise<void> {
   if (!input.write) return;
   if (input.write.proven && input.write.runId) {
-    await linkRunToTask(tx, { companyId: input.companyId, runId: input.write.runId, issueId: input.issueId, passesOn: false });
+    await linkRunToTask(tx, {
+      companyId: input.companyId, runId: input.write.runId, issueId: input.issueId, passesOn: false,
+      reach: input.created ? "created" : "wrote",
+    });
     return;
   }
   await addUnprovenWrite(tx, input);
 }
 
 async function addUnprovenWrite(tx: PeopleTx, input: { companyId: string; issueId: string }): Promise<void> {
-  await tx.insert(issueAccessPeople).values({
-    companyId: input.companyId, issueId: input.issueId, userId: null, kind: "unproven_write", source: "from_run",
-  }).onConflictDoNothing();
+  await writePeopleRows(tx, { companyId: input.companyId, issueId: input.issueId, source: "from_run" },
+    [{ userId: null, kind: "unproven_write", passesOn: true }]);
 }
 
 /**
@@ -186,7 +271,7 @@ async function addUnprovenWrite(tx: PeopleTx, input: { companyId: string; issueI
  * Company-scoped: a run of another company carries nobody.
  */
 export async function runPeople(
-  tx: LinkTx,
+  tx: Pick<Db, "select" | "selectDistinct" | "execute">,
   input: { companyId: string; runId: string },
 ): Promise<{ userIds: string[]; taskIds: string[] }> {
   const [run] = await tx.select({
@@ -355,12 +440,18 @@ export async function runWorksFor(
  * time), but they do not spread: before, one write to a client task put that
  * client's restricted member on every task the run wrote afterwards.
  *
- * `passesOn` (PAR-22315): true for the run's own wake task, false for a task
- * it writes on. See `linkRunAtClassing`.
+ * `passesOn` (PAR-22315) is the mark of the run link: true for the run's own
+ * wake task, false for a task it writes on. See `linkRunAtClassing`.
+ *
+ * `reach` (PAR-23102 plan rev 5) sets the marks of the people rows. From the
+ * wake tasks only rows that pass on are copied, and a copy passes on only to
+ * a task the run created: a task it wrote on takes a person no further. The
+ * people the run itself works for are always added, and pass on from every
+ * task it created or wrote on, not from one it was only classed for.
  */
 export async function linkRunToTask(
   tx: LinkTx,
-  input: { companyId: string; runId: string; issueId: string; passesOn: boolean },
+  input: { companyId: string; runId: string; issueId: string; passesOn: boolean; reach: "created" | "wrote" | "classed" },
 ): Promise<void> {
   const [run] = await tx.select({ id: heartbeatRuns.id }).from(heartbeatRuns)
     .where(and(eq(heartbeatRuns.id, input.runId), eq(heartbeatRuns.companyId, input.companyId)));
@@ -368,10 +459,13 @@ export async function linkRunToTask(
     await addUnprovenWrite(tx, input);
     return;
   }
-  await insertRunLinks(tx, [input]);
+  const { companyId, runId, issueId, passesOn } = input;
+  await insertRunLinks(tx, [{ companyId, runId, issueId, passesOn }]);
   const worksFor = await runWorksFor(tx, input);
   await addTaskPeople(tx, {
-    companyId: input.companyId, issueId: input.issueId, source: "from_run", userIds: worksFor.userIds, fromIssueIds: worksFor.wakeTaskIds,
+    companyId: input.companyId, issueId: input.issueId, source: "from_run",
+    userIds: worksFor.userIds, peoplePassOn: input.reach !== "classed",
+    fromIssueIds: worksFor.wakeTaskIds, copy: { rows: "passing", copiedPassOn: input.reach === "created" },
   });
 }
 
@@ -470,7 +564,7 @@ export async function linkRunAtClassing(
   }));
   if (links.length > 0) await insertRunLinks(tx, links);
   const bound = await loadRunBoundIssue(tx as Db, run);
-  if (bound) await linkRunToTask(tx, { companyId: input.companyId, runId: run.id, issueId: bound.id, passesOn: true });
+  if (bound) await linkRunToTask(tx, { companyId: input.companyId, runId: run.id, issueId: bound.id, passesOn: true, reach: "classed" });
 }
 
 /** The live people of a task, for tests and the stage 1c reader. */

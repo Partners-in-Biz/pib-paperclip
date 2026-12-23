@@ -3333,6 +3333,13 @@
       "when": 1797939932622,
       "tag": "0477_run_access_tasks_passes_on",
       "breakpoints": true
+    },
+    {
+      "idx": 478,
+      "version": "7",
+      "when": 1797998062679,
+      "tag": "0478_issue_access_people_passes_on",
+      "breakpoints": true
     }
   ]
 }

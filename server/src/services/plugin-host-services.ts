@@ -2539,6 +2539,8 @@ export function buildHostServices(
           trustExplicitResponsibleUserId: true,
           // F1 (PAR-16697 stage 1b): only the host's proven tool run is linked; a plugin-named run is unproven.
           agentWrite: pluginAgentWrite(companyId, { agentId: actorAgentId, runId: actorRunId ?? params.originRunId }, context),
+          // Routine dispatch only (PAR-23102): a plugin cannot stop the parent's people from passing on.
+          parentPeoplePassOnOnlyFor: undefined,
         })) as Issue;
         await logPluginActivity({
           companyId,
