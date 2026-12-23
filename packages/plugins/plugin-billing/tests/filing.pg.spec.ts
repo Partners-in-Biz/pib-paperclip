@@ -2,6 +2,8 @@
  * A paid invoice is filed to Drive through a filing issue for the Account Manager (PAR-4111): one issue per
  * invoice, the printable invoice as the `invoice` document, nothing for drafts, unpaid or canary clients.
  */
+import { readFileSync } from "node:fs";
+import { rememberClientProjects } from "@partnersinbiz/pib-plugin-kit";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import plugin from "../src/worker.js";
 import { getInvoice } from "../src/db.js";
@@ -11,6 +13,8 @@ import { COMPANY, embeddedAvailable, seedClient, SETTINGS, startHarness, invoice
 
 const available = await embeddedAvailable();
 const ORIGIN = "billing:drive-file:invoice:";
+/** The CRM's own rule for a saved file name, read from its source so the two cannot drift. */
+const NAME_PATTERN = new RegExp(/NAME_PATTERN = \/(.+)\/;/.exec(readFileSync(new URL("../../plugin-crm/src/drive/save.ts", import.meta.url), "utf8"))![1]!);
 
 describe.skipIf(!available)("paid invoice filing issue (postgres)", () => {
   let h: Harness;
@@ -26,6 +30,7 @@ describe.skipIf(!available)("paid invoice filing issue (postgres)", () => {
 
   beforeEach(async () => {
     await h.reset();
+    h.state.clear();
     h.config.set(COMPANY, { ...SETTINGS });
     await seedClient(h, { id: "ct-lumen", name: "Lumen Digital", email: "ap@lumen.test" });
     await seedClient(h, { id: "canary-ct", name: "Canary Client", email: "x@canary.invalid" });
@@ -33,16 +38,24 @@ describe.skipIf(!available)("paid invoice filing issue (postgres)", () => {
 
   const filingIssues = () => [...h.issues.values()].filter((issue) => issue.originId?.startsWith(ORIGIN));
 
-  async function draft(customerRef = "ct-lumen") {
+  async function draft(customerRef = "ct-lumen", description = "SEO sprint") {
     const invoice = await h.call<{ id: string; number: string }>("billing.create-invoice", { currency: "ZAR", customerKind: "contact", customerRef });
-    await h.call("billing.add-line", { invoiceId: invoice.id, description: "SEO sprint", quantity: 1, unitAmountMinor: 100_000 });
+    await h.call("billing.add-line", { invoiceId: invoice.id, description, quantity: 1, unitAmountMinor: 100_000 });
     return invoice;
   }
-  async function sent(customerRef = "ct-lumen") {
-    const invoice = await draft(customerRef);
+  async function sent(customerRef = "ct-lumen", description = "SEO sprint") {
+    const invoice = await draft(customerRef, description);
     await h.call("billing.mark-sent", { invoiceId: invoice.id });
     invoice.number = (await invoiceNumber(h, invoice.id))!;
     return invoice;
+  }
+  /** The file name in the filing issue of a paid invoice whose first line is `description`. */
+  async function filedName(description: string) {
+    const invoice = await sent("ct-lumen", description);
+    await pay(invoice.id, invoice.id);
+    const name = /\*\*File name:\*\* `([^`]+)`/.exec(filingIssues().find((i) => i.originId === `${ORIGIN}${invoice.id}`)!.description!)![1]!;
+    expect(name).toMatch(NAME_PATTERN);
+    return { name, start: `Lumen Digital invoice ${invoice.number} ` };
   }
   const pay = (invoiceId: string, key = "all") => h.call("billing.record-payment", { invoiceId, amountMinor: 115_000, paymentKey: key });
 
@@ -55,21 +68,52 @@ describe.skipIf(!available)("paid invoice filing issue (postgres)", () => {
     expect(issue!.title).toBe(`File paid invoice ${invoice.number} (Lumen Digital)`);
     const body = issue!.description!;
     expect(body).toContain("Lumen Digital");
-    expect(body).toContain("`02 Partners in Biz/Clients/<Company> (<Contact>)/Contracts & Quotes/`");
-    expect(body).toContain("0ADMOMlq1HzGgUk9PVA");
-    expect(body).toContain("1FDrIxsipXHGSOCJzRls0kXAQqeCPFtnU");
     expect(body).toMatch(new RegExp(`\\d{4}-\\d{2}-\\d{2} Lumen Digital invoice ${invoice.number} SEO sprint \\(paid\\) v01\\.pdf`));
-    expect(body).toContain("pib-drive-saving");
-    expect(body).toContain("Google Drive (filing)");
     expect(body).toContain(`drive-file.sh invoice-pdf ${invoice.id} <outFile>`);
-    expect(body).toContain("agent_authorization_required");
-    expect(body).toContain("Never create a client folder, never file under another name.");
+    expect(body).toContain("$PAPERCLIP_TMPDIR");
+    expect(body).toContain("client folder missing");
+    expect(body).toContain("Head of Engineering");
     expect(body).not.toMatch(/https?:\/\//);
     const doc = h.documents.get(`${issue!.id}:invoice`)!;
     expect(doc.format).toBe("markdown");
     expect(doc.body).toContain(invoice.number);
     expect(doc.body).toContain("1,150.00");
     expect(doc.body).toContain("<html");
+  });
+
+  it("sends the assignee to the CRM Drive tools with the client's project id", async () => {
+    await rememberClientProjects(h.ctx, COMPANY, { clientKind: "contact", clientRef: "ct-lumen", projectIds: ["project-lumen"], updatedAt: new Date().toISOString() });
+    const invoice = await sent();
+    await pay(invoice.id);
+    const [issue] = filingIssues();
+    const body = issue!.description!;
+    expect(body).toContain("**Client project id:** `project-lumen`");
+    for (const tool of ["drive_folder_resolve", "drive_files_list", "drive_file_save", "drive_transfer_status"]) expect(body).toContain(`partnersinbiz.crm:${tool}`);
+    expect(body).toContain("Contracts & Quotes");
+    for (const removed of ["Google Drive (filing)", "upload", "search-files", "Peet", "agent_authorization_required", "0ADMOMlq1HzGgUk9PVA", "1FDrIxsipXHGSOCJzRls0kXAQqeCPFtnU"]) {
+      expect(body).not.toContain(removed);
+    }
+    expect(issue!.projectId).toBeNull();
+  });
+
+  it("still opens the issue for a client without a project, saying how to find it", async () => {
+    const invoice = await sent();
+    await pay(invoice.id);
+    expect(filingIssues()[0]!.description).toContain("Find the project with `partnersinbiz.crm:list-client-projects`");
+  });
+
+  it("keeps the whole first line in the file name, without characters a file name cannot hold", async () => {
+    const plain = await filedName("SA Exclusive Auctions platform: final payment on sign-off\nSecond line");
+    expect(plain.name.slice(11)).toBe(`${plain.start}SA Exclusive Auctions platform final payment on sign-off (paid) v01.pdf`);
+    const odd = await filedName('A*B? "C" <D>|E `F` G/H');
+    expect(odd.name.slice(11)).toBe(`${odd.start}A B C D E F G H (paid) v01.pdf`);
+  });
+
+  it("cuts a first line over 100 characters after a whole word", async () => {
+    const { name, start } = await filedName(`${"abcdefghi ".repeat(9)}abcdefghij overflowing words`);
+    expect(name.slice(11)).toBe(`${start}${"abcdefghi ".repeat(9)}abcdefghij (paid) v01.pdf`);
+    const cut = await filedName(`${"abcdefghi ".repeat(9)}abcdefghijk more`);
+    expect(cut.name.slice(11)).toBe(`${cut.start}${"abcdefghi ".repeat(9).trim()} (paid) v01.pdf`);
   });
 
   it("does not open a second issue when the paid hand-off is replayed, and re-upserts the document once", async () => {

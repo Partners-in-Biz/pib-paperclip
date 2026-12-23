@@ -1,5 +1,9 @@
 # Billing changelog
 
+## 0.28.3
+
+- The paid-invoice filing issue now sends its assignee to the CRM Drive tools (`drive_folder_resolve`, `drive_files_list`, `drive_file_save`, `drive_transfer_status`) with the client's project id, not to the Google connector tools. The file name keeps the whole first invoice line up to 100 characters (PAR-23408). No migration or capability change. Issues already open keep their old text. Rollback: deploy 0.28.2.
+
 ## 0.28.2
 
 - A call limited to a person's own companies now names that person when the run is someone else's, with the way out (take the task over, or change access in Setup under People). Who is allowed or refused is unchanged (PAR-22316, kit 0.58.1).
