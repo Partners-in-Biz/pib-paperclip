@@ -1,5 +1,9 @@
 # Mailbox changelog
 
+## 0.25.0
+
+- Lane connection, schema only (PAR-22543): migration `018_lane_connection.sql` adds `lane_credentials` (server, username, sealed password and a login stop with time and reason) and `lane_cursors` (`UIDVALIDITY` and last UID per account and folder), plus `send_requests.handed_over_at` and `messages.provider_message_key`, unique per account. No code reads or writes them yet, so nothing changes in behaviour and live cold email stays refused. **Stop-first** release (new migration). The database refuses any port but 587 and 993, a row that points to another company's account, and a provider key beside a Gmail id. Removing an account removes its credentials and cursors, also in 0.24.0. Rollback: reinstall 0.24.0; the tables and columns stay unused.
+
 ## 0.24.0
 
 - Cold lane state (PAR-22271, kit 0.59.0): new event `mail.cold-lane.state` says whether the lane can take an email now, what sends it, and the health of each lane domain. Sent when a lane mailbox is added, paused, resumed or removed, when dry run is switched, after a stored domain check (the daily job, `check-sender-domain` or the Check button) and every hour; only for a company with a lane mailbox. A lane that cannot be read is announced closed. The domain of a lane mailbox is now checked daily even when the mailbox has no account yet. No migration, no new capability. A live cold send is still refused: nothing registers a live transport. Rollback: reinstall 0.23.1; Campaigns closes the lane by itself 24 hours after the last event.

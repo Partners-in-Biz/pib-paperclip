@@ -11,8 +11,8 @@ const migrationsDir = new URL("../migrations/", import.meta.url);
 const files = readdirSync(migrationsDir).filter((f) => f.endsWith(".sql")).sort();
 
 describe("migrations", () => {
-  it("keeps 001–016 untouched and adds 017", () => {
-    expect(files).toEqual(["001_mailbox.sql", "002_mailbox.sql", "003_gmail.sql", "004_crm_projection.sql", "005_decisions_inbox.sql", "006_bounces.sql", "007_suppressions_outbox.sql", "008_wave3_delegations_senders_domains.sql", "009_esp_send_only_accounts.sql", "010_client_messages_holds_tracking.sql", "011_ses.sql", "012_client_mail_count_only.sql", "013_crm_company_billing.sql", "014_mailbox_visibility.sql", "015_oauth_client.sql", "016_cold_lane.sql", "017_cold_campaign_start.sql"]);
+  it("keeps 001–017 untouched and adds 018", () => {
+    expect(files).toEqual(["001_mailbox.sql", "002_mailbox.sql", "003_gmail.sql", "004_crm_projection.sql", "005_decisions_inbox.sql", "006_bounces.sql", "007_suppressions_outbox.sql", "008_wave3_delegations_senders_domains.sql", "009_esp_send_only_accounts.sql", "010_client_messages_holds_tracking.sql", "011_ses.sql", "012_client_mail_count_only.sql", "013_crm_company_billing.sql", "014_mailbox_visibility.sql", "015_oauth_client.sql", "016_cold_lane.sql", "017_cold_campaign_start.sql", "018_lane_connection.sql"]);
   });
 
   it("011 adds one partial unique index for SES accounts and nothing else", () => {
@@ -40,8 +40,24 @@ describe("migrations", () => {
       "014_mailbox_visibility.sql": "3d1cb4e2f405f2fdd65cffb9178dbd60e853a7d40715c7a3c5840fef55de1e5c",
       "015_oauth_client.sql": "3a8ae7015e3171738085b49575e2cb12c4e4752c525f43fd8686452ea656b0aa",
       "016_cold_lane.sql": "f0390607921a124d04ecfbd2de2c567b0d1e0081d489026f1bbefa90b1a2e416",
+      "017_cold_campaign_start.sql": "ceed0acb87373f22389c91f04c80faf295dbae5069608f64866cc53c24f4c328",
     };
     for (const [file, hash] of Object.entries(applied)) expect(createHash("sha256").update(readFileSync(new URL(file, migrationsDir))).digest("hex"), `${file} was edited after it was applied: add a new migration instead`).toBe(hash);
+  });
+
+  it("018 only adds: two lane tables with company_id, one column each on send_requests and messages, and no comment the host could misread", () => {
+    const sql = readFileSync(new URL("018_lane_connection.sql", migrationsDir), "utf8");
+    const statements = splitSqlStatements(sql).map((s) => s.replace(/\s+/g, " ").trim());
+    expect(statements.map((s) => s.split(" (")[0])).toEqual([
+      `ALTER TABLE ${NAMESPACE}.accounts ADD CONSTRAINT accounts_company_id UNIQUE`,
+      `CREATE TABLE ${NAMESPACE}.lane_credentials`,
+      `CREATE TABLE ${NAMESPACE}.lane_cursors`,
+      `ALTER TABLE ${NAMESPACE}.send_requests ADD COLUMN handed_over_at timestamptz`,
+      `ALTER TABLE ${NAMESPACE}.messages ADD COLUMN provider_message_key text, ADD CONSTRAINT messages_provider_key CHECK`,
+      `CREATE UNIQUE INDEX messages_account_provider_key ON ${NAMESPACE}.messages`,
+    ]);
+    for (const table of statements.filter((s) => s.startsWith("CREATE TABLE"))) expect(table).toContain("company_id text NOT NULL");
+    expect(sql).not.toMatch(/--|\b(drop|truncate|update|insert)\b|\bdelete from\b|token_sealed/i);
   });
 
   it("017 only adds the campaign's start number, its check and its unique index to cold_sends", () => {
