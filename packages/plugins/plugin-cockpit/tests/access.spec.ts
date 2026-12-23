@@ -4,7 +4,8 @@
  * access-grant (the deciding seat carries the decision out), plus the
  * inventory route. A fake host, no Postgres.
  */
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import { registerDriveReplies } from "@partnersinbiz/pib-plugin-kit";
 import { ensureLookupTools, readAccessSettings, runAccessTool, settleAccessRequests } from "../src/access.js";
 import { parseBindLine } from "../src/access-model.js";
 import { ORIGIN } from "../src/constants.js";
@@ -50,7 +51,9 @@ const INVENTORY = {
 
 type Result = { content: string; data: Record<string, any>; error?: string };
 
-async function setup(options: { config?: Record<string, unknown>; inventory?: boolean } = {}) {
+type Issues = ReturnType<typeof fakeCtx>["ctx"]["issues"];
+
+async function setup(options: { config?: Record<string, unknown>; inventory?: boolean; host?: (issues: Issues) => void } = {}) {
   const fake = fakeCtx({
     savedConfigs: { [A]: options.config ?? { decisionRights: { seats: { access: PIB } }, access: { boardQueueIssue: "PAR-9356", neverGrant: ["owner mailbox"] } } },
     prefixes: { [A]: "PAR" },
@@ -73,6 +76,7 @@ async function setup(options: { config?: Record<string, unknown>; inventory?: bo
   fake.grants.set(PIB, [{ permissionKey: "tools:use", scope: { toolNames: [MEMORY, CHECK, REQUEST, GRANT] } }]);
   const clock = fixedClock("2026-11-11T18:00:00.000Z");
   const env = createEnv(fake.ctx, clock.now);
+  options.host?.(fake.ctx.issues);
   registerCockpit(fake.ctx, env);
   fake.issues.set("task-1", { id: "task-1", companyId: A, identifier: "PAR-100", title: "Deploy the SAGA site", description: "", status: "in_progress", assigneeAgentId: DEV, priority: "high", projectId: "proj-1" });
   fake.issues.set("queue", { id: "queue", companyId: A, identifier: "PAR-9356", title: "Board queue", description: "", status: "in_progress" });
@@ -449,5 +453,123 @@ describe("the inventory route", () => {
     const pushed = await s.push();
     expect((pushed.body as { lookupToolsAddedTo: string[] }).lookupToolsAddedTo).toEqual([]);
     expect(s.grants.get(DEV)![1]).toEqual({ permissionKey: "tools:use", scope: { toolNames: [MEMORY] } });
+  });
+});
+
+describe("tool policies decide before grants and profiles", () => {
+  const policy = (name: string, policyType: string, selectors: Record<string, unknown>, more: Record<string, unknown> = {}) => ({
+    id: `33333333-0000-4000-8000-${String(name.length).padStart(12, "0")}`, name, policyType, priority: 100, createdAt: "2026-11-01T00:00:00.000Z", enabled: true, selectors, ...more,
+  });
+  const withPolicies = async (...policies: unknown[]) => {
+    const s = await setup({ inventory: false });
+    expect((await s.push({ ...INVENTORY, policies })).status).toBe(200);
+    return s;
+  };
+
+  it("says yes for a tool an allow policy names, and names the policy", async () => {
+    const s = await withPolicies(policy("Dev studio", "allow", { agentIds: [DEV], toolNames: [STUDIO] }));
+    const answer = await s.tool("access-check", { tool: STUDIO });
+    expect(answer.content).toContain('Yes. You (Dev) may use partnersinbiz.studio:studio-usage: the tool policy "Dev studio" allows it.');
+    expect(answer.data.toolAnswer).toMatchObject({ allowed: true, via: "policy", policy: "Dev studio" });
+    const again = await s.tool("access-request", { issueId: "PAR-100", kind: "tool", name: STUDIO, error: "denied" });
+    expect(again.error).toContain("Not needed");
+  });
+  it("still says no when the policy is for another agent or another tool", async () => {
+    const s = await withPolicies(policy("Ren only", "allow", { agentIds: [REN], toolNames: [STUDIO] }), policy("Dev crm", "allow", { agentId: DEV, toolName: CRM }));
+    const answer = await s.tool("access-check", { tool: STUDIO });
+    expect(answer.data.toolAnswer).toMatchObject({ allowed: false, verdict: "deny" });
+  });
+  it("says no when a block or approval policy wins over a grant", async () => {
+    const block = await withPolicies(policy("No memory", "block", { toolName: MEMORY }, { priority: 1 }), policy("All", "allow", {}));
+    const blocked = await block.tool("access-check", { tool: MEMORY });
+    expect(blocked.content).toMatch(/^No\. You \(Dev\) cannot use .* the tool policy "No memory" blocks it\./);
+    const held = await withPolicies(policy("Ask", "require_approval", { toolName: MEMORY }));
+    expect((await held.tool("access-check", { tool: MEMORY })).data.toolAnswer).toMatchObject({ allowed: false, verdict: "approval" });
+  });
+  it("does not say yes for a policy that depends on the run", async () => {
+    const s = await withPolicies(policy("One issue", "allow", { toolName: STUDIO, issueId: "task-9" }));
+    expect((await s.tool("access-check", { tool: STUDIO })).content).toMatch(/^Unclear\./);
+  });
+});
+
+describe("access-request from a private task (PAR-23228)", () => {
+  const ask = { issueId: "PAR-100", kind: "tool", name: STUDIO, error: "secret error text", why: "secret reason" };
+  const shot = { issueId: "PAR-100", step: "home", pngBase64: "iVBORw0KGgo=" };
+  /** The host: a private task's relations are "not found"; only the run bound to it may read it by id. */
+  function privateHost(boundTo: string, relationsError = "Issue not found") {
+    return setup({
+      host: (issues) => {
+        const get = issues.get.bind(issues);
+        const relations = issues.relations.get.bind(issues.relations);
+        const list = issues.list.bind(issues);
+        issues.get = async (id, companyId) => {
+          const found = await get(id, companyId);
+          return found?.id === "task-1" && boundTo !== "task-1" ? null : found;
+        };
+        issues.listAttachments = async (id) => (id === "task-1" && boundTo === "task-1" ? [{ id: "att-1" } as never] : []);
+        issues.accessPeople = async (id) => (id === "task-1" && boundTo !== "task-1" ? null : { issueId: id, userIds: ["user-1"], unprovenWrite: false });
+        issues.relations.get = async (id, companyId) => {
+          if (id === "task-1") throw new Error(relationsError);
+          return relations(id, companyId);
+        };
+        issues.list = async (input) => (await list(input)).filter((i) => i.id !== "task-1");
+      },
+    });
+  }
+  /** Through the handler the host calls, not the function behind it. */
+  const call = (s: Awaited<ReturnType<typeof setup>>, name: string, params: Record<string, unknown>, agentId = DEV) =>
+    s.tools.get(name)!(params, { companyId: A, agentId, runId: "run-1", projectId: "" }) as Promise<Result>;
+
+  it("opens a request for the run's own private task, with nothing private on it", async () => {
+    const s = await privateHost("task-1");
+    const result = await call(s, "access-request", ask);
+    expect(result.error).toBeUndefined();
+    const [request] = s.requests();
+    expect(request!.parentId ?? null).toBeNull();
+    expect(request!.projectId ?? null).toBeNull();
+    expect(request!.description).not.toMatch(/Deploy the SAGA site|secret error|secret reason/);
+    expect(result.data).toMatchObject({ created: true, blocked: false });
+    const decided = await s.tool("access-grant", { requestIssueId: request!.id, decision: "yes", reason: "Needed." }, PIB);
+    expect(decided.error).toBeUndefined();
+  });
+  it("says not found for another private task", async () => {
+    const s = await privateHost("task-other");
+    const result = await call(s, "access-request", ask);
+    expect(result.error).toMatch(/not found|No issue/i);
+    expect(s.requests()).toHaveLength(0);
+  });
+  it("keeps the run-bound private task hidden from the other registered tools", async () => {
+    const s = await privateHost("task-1");
+    expect((await call(s, "evidence-save", shot)).data).toMatchObject({ saved: false, reason: "issue_not_found" });
+    const grant = await call(s, "access-grant", { issueId: "PAR-100", seat: "Dev", kind: "tool", name: STUDIO, decision: "yes", reason: "Needed." }, PIB);
+    expect(grant.error).toMatch(/PAR-100 was not found/);
+  });
+  it("hides every reader that follows the opt-in, and leaves open tasks alone", async () => {
+    const { ctx } = await privateHost("task-1");
+    expect(await ctx.issues.get("PAR-100", A)).toBeNull();
+    expect(await ctx.issues.accessPeople("task-1", A)).toBeNull();
+    expect(await ctx.issues.listAttachments("task-1", A)).toEqual([]);
+    expect((await ctx.issues.get("queue", A))?.id).toBe("queue");
+    expect((await ctx.issues.accessPeople("queue", A))?.userIds).toEqual(["user-1"]);
+  });
+  it("does not call a task missing when the host fails for another reason", async () => {
+    const { ctx } = await privateHost("task-1", "connection reset");
+    await expect(ctx.issues.get("task-1", A)).rejects.toThrow("connection reset");
+  });
+  it("runs tools on the registered ctx: a Drive save adds no event subscription", async () => {
+    const s = await setup();
+    // As the worker does at start (worker.ts).
+    registerDriveReplies(s.ctx);
+    const subscriptions = () => [...s.handlers.values()].flat().length;
+    const before = subscriptions();
+    vi.useFakeTimers();
+    try {
+      const saving = call(s, "evidence-save", shot);
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect((await saving).data).toMatchObject({ saved: false, reason: "no ack from Drive" });
+    } finally {
+      vi.useRealTimers();
+    }
+    expect(subscriptions()).toBe(before);
   });
 });

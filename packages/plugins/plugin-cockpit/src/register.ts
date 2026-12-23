@@ -38,6 +38,7 @@ import { ACCEPTANCE_TOOL_SET, runAcceptanceTool } from "./acceptance-tools.js";
 import { EVAL_TOOL_SET, runEvalTool } from "./eval-tools.js";
 import { buildSkillPolicy, isReflectionCoach } from "./skill-policy.js";
 import { ACCESS_TOOL_SET, accessOperatorFor, handleAccessInventory, runAccessTool } from "./access.js";
+import { hideRunBoundPrivate } from "./run-bound-private.js";
 import { AGENT_TOOL_NAMES, runAgentTool } from "./agent-tools.js";
 import { REVIEW_FINDING_TOOL_SET, runReviewFindingTool } from "./review-findings.js";
 import { HARNESS_TOOL_SET, runHarnessTool } from "./harness-audit.js";
@@ -223,6 +224,8 @@ const GUARDS = new WeakMap<PluginContext, AccessGuard>();
 
 /** Registers everything; exported for tests. */
 export function registerCockpit(ctx: PluginContext, env: Env = createEnv(ctx)): Env {
+  // First: everything registered below reads tasks through `ctx.issues`.
+  hideRunBoundPrivate(ctx);
   // Every action, tool and API route goes through the access guard (PAR-12700). With the switch off it passes every call on.
   const guard = createAccessGuard(ctx, {
     pluginKey: PLUGIN_KEY,

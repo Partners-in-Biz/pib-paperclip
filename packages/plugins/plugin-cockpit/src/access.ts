@@ -49,6 +49,7 @@ import { ORIGIN, PLUGIN_KEY } from "./constants.js";
 import { parseDecisionRights } from "./decision-rights-model.js";
 import { message, type Env } from "./env.js";
 import { recordRepair } from "./repairs.js";
+import { readRunBoundPrivate } from "./run-bound-private.js";
 import { redactSecrets } from "./watch-model.js";
 
 export const ACCESS_TOOL_SET = new Set<string>(Object.values(ACCESS_TOOL_NAMES));
@@ -219,7 +220,7 @@ function howToAsk(world: World, seat: Seat, kind: "tool" | "secret", name: strin
 interface ToolCheck {
   content: string;
   data: Record<string, unknown>;
-  verdict: ToolAnswer["verdict"] | "not-found" | "never";
+  verdict: ToolAnswer["verdict"] | "not-found" | "never" | "policy";
   toolName: string | null;
 }
 
@@ -230,12 +231,25 @@ function checkTool(world: World, seat: Seat, typed: string): ToolCheck {
     return { content: `${found.reason}${hint}`, data: { tool: typed, found: false, suggestions: found.suggestions }, verdict: "not-found", toolName: null };
   }
   const tool = found.name;
-  const answer = toolAnswer({ toolName: tool, agentId: seat.id, companyId: world.companyId, grants: world.grants, profiles: world.inventory?.profiles ?? [] });
+  const answer = toolAnswer({ toolName: tool, agentId: seat.id, companyId: world.companyId, grants: world.grants, profiles: world.inventory?.profiles ?? [], policies: world.inventory?.policies });
   const data: Record<string, unknown> = { tool, seat: { id: seat.id, name: seat.name }, allowed: answer.verdict === "allow", verdict: answer.verdict, via: answer.via, profile: answer.profile };
   const subject = who(seat, world.callerId);
+  if (answer.policy) data.policy = answer.policy;
+  if (answer.via === "policy" && answer.verdict !== "allow") {
+    const named = `the tool policy "${answer.policy}"`;
+    const content =
+      answer.verdict === "deny"
+        ? `No. ${subject} cannot use ${tool}: ${named} blocks it. A grant does not override a block; changing the policy is for a person who manages tool access.${inventoryNote(world, "tool policies")}`
+        : answer.verdict === "approval"
+          ? `No. ${subject} cannot use ${tool} freely: ${named} holds each call for a person's approval. A grant does not change that.${inventoryNote(world, "tool policies")}`
+          : `Unclear. ${named[0]!.toUpperCase()}${named.slice(1)} may apply to ${tool} and depends on the run. Try the tool once by its full name and quote the exact answer if it is refused.${inventoryNote(world, "tool policies")}`;
+    return { content, data, verdict: answer.verdict === "unclear" ? "unclear" : "policy", toolName: tool };
+  }
   if (answer.verdict === "allow") {
     const how =
-      answer.via === "profile"
+      answer.via === "policy"
+        ? `the tool policy "${answer.policy}" allows it`
+        : answer.via === "profile"
         ? `the tool profile "${answer.profile}" allows it`
         : answer.via === "grant-named"
           ? "its tools grant names this tool"
@@ -243,14 +257,14 @@ function checkTool(world: World, seat: Seat, typed: string): ToolCheck {
             ? "its tools grant covers every plugin tool"
             : "its tools grant has no limit";
     return {
-      content: `Yes. ${subject} may use ${tool}: ${how}. Call it by this full name. If a call still fails, the cause is not access: quote the exact error on the issue.${answer.via === "profile" ? inventoryNote(world, "tool profiles") : ""}`,
+      content: `Yes. ${subject} may use ${tool}: ${how}. Call it by this full name. If a call still fails, the cause is not access: quote the exact error on the issue.${answer.via === "profile" ? inventoryNote(world, "tool profiles") : answer.via === "policy" ? inventoryNote(world, "tool policies") : ""}`,
       data,
       verdict: "allow",
       toolName: tool,
     };
   }
   const never = neverGrant([tool], world.settings.neverGrant);
-  const holders = world.seats.filter((s) => s.id !== seat.id && toolAnswer({ toolName: tool, agentId: s.id, companyId: world.companyId, grants: world.grants, profiles: world.inventory?.profiles ?? [] }).verdict === "allow");
+  const holders = world.seats.filter((s) => s.id !== seat.id && toolAnswer({ toolName: tool, agentId: s.id, companyId: world.companyId, grants: world.grants, profiles: world.inventory?.profiles ?? [], policies: world.inventory?.policies }).verdict === "allow");
   const profiles = profilesWithTool(world.inventory?.profiles ?? [], tool);
   data.seatsWithIt = holders.map((s) => ({ id: s.id, name: s.name }));
   data.profilesWithIt = profiles.map((p) => p.name);
@@ -272,7 +286,7 @@ function checkTool(world: World, seat: Seat, typed: string): ToolCheck {
     };
   }
   return {
-    content: `No. ${subject} ${has(seat, world.callerId)} no grant and no tool profile for ${tool}.${have}${inProfiles} ${howToAsk(world, seat, "tool", tool)}${inventoryNote(world, "tool profiles")}`,
+    content: `No. ${subject} ${has(seat, world.callerId)} no grant and no tool profile for ${tool}.${have}${inProfiles} ${howToAsk(world, seat, "tool", tool)}${world.inventory && !world.inventory.policies ? " Tool policies were not sent, so a policy that allows it would not show here." : ""}${inventoryNote(world, "tool profiles")}`,
     data,
     verdict: "deny",
     toolName: tool,
@@ -464,7 +478,7 @@ function wanted(world: World, seat: Seat, kind: string, name: string, envTyped: 
     const check = checkTool(world, seat, name);
     if (check.verdict === "not-found") return { ok: false, reason: check.content };
     if (check.verdict === "allow") return { ok: false, reason: `Not needed: the access already exists. ${check.content}` };
-    if (check.verdict === "never") return { ok: false, reason: check.content };
+    if (check.verdict === "never" || check.verdict === "policy") return { ok: false, reason: check.content };
     return { ok: true, kind: "tool", toolName: check.toolName!, found: check.content, label: `tool ${check.toolName}` };
   }
   if (kind !== "secret") return { ok: false, reason: 'kind must be "tool" or "secret".' };
@@ -497,7 +511,11 @@ export async function accessRequest(env: Env, run: Pick<ToolRunContext, "agentId
   const errorText = redactSecrets(str(p.error, 800));
   const why = redactSecrets(str(p.why, 400));
   if (!str(p.issueId, 80) || !name || !errorText) return toolFail("Pass issueId (the task that needs the access), kind, name (the exact tool or secret name) and error (the text of the error you got).") as ToolResult;
-  const issue = (await ctx.issues.get(str(p.issueId, 80), companyId).catch(() => null)) as IssueLike | null;
+  const open = (await ctx.issues.get(str(p.issueId, 80), companyId).catch(() => null)) as IssueLike | null;
+  // PAR-23228: else the private task this run is bound to. Nothing from it may go
+  // on the request, which other people can read.
+  const issue = open ?? ((await readRunBoundPrivate(ctx, str(p.issueId, 80), companyId).catch(() => null)) as IssueLike | null);
+  const restricted = !open;
   if (!issue) return toolFail(`Issue ${str(p.issueId, 80)} was not found in this company. Pass the task that needs the access (id or identifier).`) as ToolResult;
   if (CLOSED.has(String(issue.status))) return toolFail(`Issue ${issue.identifier ?? issue.id} is closed. Ask on the open task that needs the access.`) as ToolResult;
   const world = await loadWorld(env, run);
@@ -517,7 +535,9 @@ export async function accessRequest(env: Env, run: Pick<ToolRunContext, "agentId
   const originId = want.kind === "tool" ? requestOriginId({ kind: "tool", seatAgentId: seat.id, toolName: want.toolName }) : requestOriginId({ kind: "secret", seatAgentId: seat.id, secretId: want.secret.id, envName: want.envName });
   const thing = want.kind === "tool" ? `Tool: \`${want.toolName}\`` : `Stored secret: "${want.secret.name}" (key \`${want.secret.key}\`, id \`${want.secret.id}\`), to be attached as \`${want.envName}\``;
   const title = `Access request: ${seat.name} needs ${want.kind === "tool" ? `the tool ${want.toolName}` : `the stored secret "${want.secret.name}"`}`.slice(0, 180);
-  const need = [`- Task that needs it: [${ref}](${base}${ref})${issue.title ? `: ${issue.title}` : ""}`, ...(why ? [`- Why: ${why}`] : []), "- The error they got:", quoted(errorText)].join("\n");
+  const need = restricted
+    ? `- Task that needs it: [${ref}](${base}${ref}) (private: its title, the reason and the error are not copied here)`
+    : [`- Task that needs it: [${ref}](${base}${ref})${issue.title ? `: ${issue.title}` : ""}`, ...(why ? [`- Why: ${why}`] : []), "- The error they got:", quoted(errorText)].join("\n");
   const description = [
     `**${askerName} asks for access for ${seat.id === run.agentId ? "its own seat" : seat.name}.** You decide this class (${DECISION_LABEL}); it does not go to the owner.`,
     "",
@@ -540,7 +560,8 @@ export async function accessRequest(env: Env, run: Pick<ToolRunContext, "agentId
     if (open) {
       requestId = open.id;
       requestIdentifier = open.identifier ?? null;
-      if (open.parentId !== issue.id) {
+      const joinedTask = (await ctx.state.get(requestTaskScope(open.id)).catch(() => null)) as { taskId?: unknown } | null;
+      if (open.parentId !== issue.id && joinedTask?.taskId !== issue.id) {
         await ctx.issues.createComment(open.id, `**Another task needs the same access.**\n\n${need}`, companyId, { authorAgentId: run.agentId });
         await ctx.issues.requestWakeup(open.id, companyId, { reason: `${askerName} needs the same access for ${ref}.`, idempotencyKey: `access:${open.id}:${issue.id}`, actorRunId: run.runId, actorAgentId: run.agentId }).catch(() => undefined);
       }
@@ -550,8 +571,8 @@ export async function accessRequest(env: Env, run: Pick<ToolRunContext, "agentId
         title,
         description,
         assigneeAgentId: decider.id,
-        parentId: issue.id,
-        ...(issue.projectId ? { projectId: issue.projectId } : {}),
+        // The host refuses a private parent, and a private project must not collect a public task.
+        ...(restricted ? {} : { parentId: issue.id, ...(issue.projectId ? { projectId: issue.projectId } : {}) }),
         priority: (issue.priority ?? "medium") as "critical" | "high" | "medium" | "low",
         wakeActor: { actorRunId: run.runId, actorAgentId: run.agentId },
         originKind: ORIGIN.access as Origin,
@@ -571,7 +592,8 @@ export async function accessRequest(env: Env, run: Pick<ToolRunContext, "agentId
   }
 
   let blocked = false;
-  try {
+  // The host takes no relation or status write on a private task, so the asker sets the block itself.
+  if (!restricted) try {
     const relations = await ctx.issues.relations.get(issue.id, companyId);
     const blockedBy = new Set((relations.blockedBy ?? []).map((b) => b.id));
     blockedBy.add(requestId);
@@ -658,6 +680,8 @@ export async function accessGrant(env: Env, run: Pick<ToolRunContext, "agentId" 
   let request: IssueLike | null = null;
   let parsed: ParsedRequest | null = null;
   let task: IssueLike | null = null;
+  // The request's task when it cannot be read from this run (private).
+  let unreadTaskId: string | null = null;
   if (str(p.requestIssueId, 80)) {
     request = (await ctx.issues.get(str(p.requestIssueId, 80), companyId).catch(() => null)) as IssueLike | null;
     if (!request || request.originKind !== ORIGIN.access) return toolFail(`${str(p.requestIssueId, 80)} is not an access request. Pass the request issue (its title starts with "Access request"), or pass seat, kind, name and issueId to give access with no request.`) as ToolResult;
@@ -667,6 +691,7 @@ export async function accessGrant(env: Env, run: Pick<ToolRunContext, "agentId" 
     const stored = (await ctx.state.get(requestTaskScope(request.id)).catch(() => null)) as { taskId?: unknown } | null;
     const taskId = typeof stored?.taskId === "string" && stored.taskId ? stored.taskId : request.parentId;
     task = taskId ? ((await ctx.issues.get(taskId, companyId).catch(() => null)) as IssueLike | null) : null;
+    unreadTaskId = !task && taskId ? taskId : null;
     if (operatorUserId) {
       const stop = await nobodyLimitedBehind(env, companyId, request, task);
       if (stop) return toolFail(`${stop} Nothing was changed. Pass ${request.identifier ?? request.id} to an owner: assign it to one with a one-line comment; do not apply it.`) as ToolResult;
@@ -694,6 +719,11 @@ export async function accessGrant(env: Env, run: Pick<ToolRunContext, "agentId" 
     if (!request) return;
     await say(request.id, note);
     await ctx.issues.update(request.id, { status: "done" }, companyId).catch((error) => ctx.logger.info("Access: the request was not closed", { issueId: request!.id, error: message(error) }));
+    // A private task cannot be marked blocked by the request, so it is told and woken here.
+    if (unreadTaskId) {
+      await say(unreadTaskId, note);
+      await ctx.issues.requestWakeup(unreadTaskId, companyId, { reason: "Access decided.", idempotencyKey: `access-decided:${request.id}`, actorRunId: run.runId, actorAgentId: run.agentId }).catch(() => undefined);
+    }
   };
   const log = async (action: string, outcome: string, detail: string) =>
     recordRepair(ctx, companyId, { kind: "access_grant", targetKind: "agent", targetId: seat.id, action, outcome, detail, actor: `agent:${run.agentId}` }).catch(() => undefined);
@@ -804,7 +834,7 @@ export async function settleAccessRequests(env: Env, companyId: string): Promise
       const ref = seatEnv(seat).refs.find((r) => r.secretId === parsed.secretId);
       const secretName = inventory?.secrets.find((s) => s.id === parsed.secretId)?.name ?? "the stored secret";
       if (ref) note = `**Attached.** ${seat.name} now has "${secretName}" as the environment variable \`${ref.env}\`. It is there from the seat's next run; read it from the environment and never print it.`;
-    } else if (toolAnswer({ toolName: parsed.toolName, agentId: seat.id, companyId, grants, profiles: inventory?.profiles ?? [] }).verdict === "allow") {
+    } else if (toolAnswer({ toolName: parsed.toolName, agentId: seat.id, companyId, grants, profiles: inventory?.profiles ?? [], policies: inventory?.policies }).verdict === "allow") {
       note = `**In place.** ${seat.name} can now use \`${parsed.toolName}\`.`;
     }
     if (!note) continue;

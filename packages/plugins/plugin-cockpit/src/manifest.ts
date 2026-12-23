@@ -345,6 +345,9 @@ const manifest: PaperclipPluginManifestV1 = {
     // PAR-16646: the monthly verification report maps each project to its workspace repo URL (ctx.projects.listWorkspaces). The shared
     // coreReadTables list has no project_workspaces, so this is the plugin-only way. A new capability, so the release is stop-first.
     "project.workspaces.read",
+    // PAR-23228: access-request on the private issue the calling run is bound to
+    // (every other tool hides it again, register.ts). New capability: stop-first.
+    "issues.read.run-bound-private",
   ],
   entrypoints: { worker: "./dist/worker.js", ui: "./dist/ui" },
   // finance_events and cost_events (0.46.0, PAR-21483 T2a): the project cost report. The host lists finance_events for

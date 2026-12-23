@@ -19,6 +19,7 @@ import {
   scopeVerdict,
   seatEnv,
   toolAnswer,
+  type InvPolicy,
   type InvProfile,
 } from "../src/access-model.js";
 
@@ -232,5 +233,35 @@ describe("inventory and settings", () => {
   it("reads the settings and drops what is malformed", () => {
     expect(parseAccessSettings({ access: { boardQueueIssue: " par-9356 ", neverGrant: ["peet", "", 4, "peet"], grantLookupTools: false } }, DEV)).toEqual({ seatAgentId: DEV, boardQueueIssue: "PAR-9356", neverGrant: ["peet"], grantLookupTools: false, operatorUserId: null });
     expect(parseAccessSettings({ access: { boardQueueIssue: "the board issue" } }, null)).toEqual({ seatAgentId: null, boardQueueIssue: null, neverGrant: [], grantLookupTools: true, operatorUserId: null });
+  });
+});
+
+describe("toolAnswer: a policy that depends on the run, against the answer without it", () => {
+  const policy = (policyType: string, more: Partial<InvPolicy> = {}): InvPolicy => ({ id: S1, name: policyType, policyType, priority: 100, createdAt: "2026-11-01T00:00:00.000Z", selectors: { projectIds: ["x"] }, conditional: false, source: null, ...more });
+  const grant = [{ principalId: DEV, permissionKey: "tools:use", scope: { toolNames: [TOOL] } }];
+  const verdict = (policies: InvPolicy[], granted: boolean) => toolAnswer({ toolName: TOOL, agentId: DEV, companyId: CO, grants: granted ? grant : [], profiles: [], policies });
+
+  it.each([
+    ["allow", true, "allow"],
+    ["allow", false, "unclear"],
+    ["block", true, "unclear"],
+    ["block", false, "deny"],
+    ["require_approval", true, "unclear"],
+    ["require_approval", false, "unclear"],
+  ])("%s, granted %s: %s", (type, granted, expected) => {
+    expect(verdict([policy(type)], granted).verdict).toBe(expected);
+    // Run-time conditions count the same as a project selector.
+    expect(verdict([policy(type, { selectors: null, conditional: true })], granted).verdict).toBe(expected);
+  });
+  it("names the grant when the policy says the same, and the policy that differs when it is unclear", () => {
+    expect(verdict([policy("allow")], true)).toMatchObject({ via: "grant-named" });
+    expect(verdict([policy("allow"), policy("block")], true)).toMatchObject({ verdict: "unclear", via: "policy", policy: "block" });
+  });
+  it("compares with a policy that always applies before the grants", () => {
+    const always = (type: string) => policy(type, { selectors: null, priority: 200 });
+    expect(verdict([policy("block"), always("block")], true).verdict).toBe("deny");
+    expect(verdict([policy("allow"), always("block")], true).verdict).toBe("unclear");
+    // A later run-dependent policy never gets its turn.
+    expect(verdict([policy("block", { priority: 300 }), always("allow")], false).verdict).toBe("allow");
   });
 });

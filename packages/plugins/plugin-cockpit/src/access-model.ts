@@ -42,6 +42,20 @@ export interface InvProfile {
   entries: InvProfileEntry[];
 }
 
+/** One enabled tool policy. Policies are read before grants and profiles, as the gateway does. */
+export interface InvPolicy {
+  id: string;
+  name: string;
+  policyType: string;
+  priority: number;
+  createdAt: string;
+  selectors: Record<string, unknown> | null;
+  /** The policy carries run-time conditions this code cannot judge. */
+  conditional: boolean;
+  /** `config.source`: the connection's own Ask first control has its own rule. */
+  source: string | null;
+}
+
 export interface AccessInventory {
   /** When the server script read the lists (ISO). */
   generatedAt: string;
@@ -51,6 +65,8 @@ export interface AccessInventory {
   /** Full tool names, `<plugin key>:<tool>`. */
   tools: string[];
   profiles: InvProfile[];
+  /** Enabled tool policies; null when the server script does not send them. */
+  policies: InvPolicy[] | null;
 }
 
 export interface GrantRow {
@@ -60,7 +76,7 @@ export interface GrantRow {
 }
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-const LIMITS = { secrets: 3000, tools: 6000, profiles: 400, entries: 600, bindings: 400 } as const;
+const LIMITS = { secrets: 3000, tools: 6000, profiles: 400, entries: 600, bindings: 400, policies: 3000 } as const;
 
 export function isUuid(value: unknown): boolean {
   return typeof value === "string" && UUID.test(value.trim());
@@ -128,7 +144,23 @@ export function parseInventory(raw: unknown, receivedAt: string): AccessInventor
       entries,
     });
   }
-  return { generatedAt: generated, receivedAt, secrets, tools, profiles };
+  const policies: InvPolicy[] | null = Array.isArray(root.policies) ? [] : null;
+  for (const item of policies ? (root.policies as unknown[]).slice(0, LIMITS.policies) : []) {
+    const row = record(item);
+    if (!row || !isUuid(row.id) || row.enabled === false) continue;
+    const conditions = record(row.conditions);
+    policies!.push({
+      id: String(row.id).trim().toLowerCase(),
+      name: text(row.name, 160) || "Unnamed policy",
+      policyType: text(row.policyType, 40),
+      priority: typeof row.priority === "number" ? row.priority : 100,
+      createdAt: text(row.createdAt, 40),
+      selectors: record(row.selectors),
+      conditional: row.conditional === true || Boolean(conditions && Object.keys(conditions).length > 0),
+      source: text(record(row.config)?.source ?? row.source, 80) || null,
+    });
+  }
+  return { generatedAt: generated, receivedAt, secrets, tools, profiles, policies };
 }
 
 /** Hours since the inventory was read on the server, rounded down; null when there is none. */
@@ -224,9 +256,12 @@ export function scopeVerdict(scope: Record<string, unknown> | null | undefined, 
 }
 
 export interface ToolAnswer {
-  verdict: Verdict;
-  /** How it is allowed. */
-  via: "grant-all" | "grant-plugin-tools" | "grant-named" | "profile" | null;
+  /** "approval": the gateway would hold each call for a person's approval. */
+  verdict: Verdict | "approval";
+  /** How it is allowed, or "policy" when a tool policy decides either way. */
+  via: "policy" | "grant-all" | "grant-plugin-tools" | "grant-named" | "profile" | null;
+  /** The policy that decides, when `via` is "policy". */
+  policy?: string;
   /** The profile that allows it, when `via` is "profile". */
   profile: string | null;
   /** Profiles that may apply but could not be judged (conditions, a project or issue binding). */
@@ -255,8 +290,84 @@ function profileVerdict(profile: InvProfile, toolName: string): Verdict {
   return hazy ? "unclear" : "deny";
 }
 
-/** May this seat call this plugin tool: its grants first, then its profiles. */
-export function toolAnswer(input: { toolName: string; agentId: string; companyId: string; grants: readonly GrantRow[]; profiles: readonly InvProfile[] }): ToolAnswer {
+// The host's `inferToolRisk` (tool-gateway.ts), which gives a plugin tool its risk level.
+function toolRisk(toolName: string): string {
+  const has = (words: string) => new RegExp(`\\b(${words})\\b|(^|[:._-])(${words})([:._-]|$)`).test(toolName.toLowerCase());
+  if (has("delete|destroy|remove|drop|truncate|wipe|purge")) return "destructive";
+  return has("create|update|write|edit|patch|post|send|publish|merge|commit|apply") ? "write" : "read";
+}
+
+/** Whether a policy's selectors pick this agent's call to a plugin tool, as the host's `selectorMatches` does. */
+function selectorVerdict(selectors: Record<string, unknown> | null, toolName: string, agentId: string): "yes" | "no" | "maybe" {
+  const actual: Record<string, string | null> = {
+    actorType: "agent",
+    agentId,
+    providerType: "paperclip_plugin",
+    toolName,
+    riskLevel: toolRisk(toolName),
+    // A plugin tool has no connection or catalog entry.
+    applicationId: null,
+    connectionId: null,
+    catalogEntryId: null,
+    applicationKey: null,
+  };
+  const runTime = ["projectId", "routineId", "issueId", "gatewayId"];
+  let maybe = false;
+  for (const key of [...Object.keys(actual), ...runTime]) {
+    const one = selectors?.[key];
+    const many = selectors?.[`${key}s`];
+    const wantsOne = typeof one === "string" && one !== "";
+    const list = Array.isArray(many) ? many.filter((v): v is string => typeof v === "string" && v !== "") : [];
+    if (!wantsOne && list.length === 0) continue;
+    if (runTime.includes(key)) {
+      maybe = true;
+      continue;
+    }
+    const value = actual[key] ?? null;
+    if ((wantsOne && value !== one) || (list.length > 0 && !(value && list.includes(value)))) return "no";
+  }
+  return maybe ? "maybe" : "yes";
+}
+
+/**
+ * The first policy that decides, in the host's order (priority, then age); when
+ * none does, `rest` (the grants and profiles). "unclear" only when a policy that
+ * depends on the run would give another answer than the one without it.
+ */
+function policyAnswer(policies: readonly InvPolicy[], toolName: string, agentId: string, permittedByProfile: boolean, rest: ToolAnswer): ToolAnswer {
+  const answer = (verdict: ToolAnswer["verdict"], policy: InvPolicy): ToolAnswer => ({ verdict, via: "policy", policy: policy.name, profile: null, unclearProfiles: [] });
+  const ordered = [...policies].sort((a, b) => a.priority - b.priority || a.createdAt.localeCompare(b.createdAt));
+  const matched = ordered.map((policy) => ({ policy, match: selectorVerdict(policy.selectors, toolName, agentId) })).filter((m) => m.match !== "no");
+  const blocked = matched.some((m) => m.policy.policyType === "block" && m.match === "yes" && !m.policy.conditional);
+  const maybes: Array<{ verdict: ToolAnswer["verdict"]; policy: InvPolicy }> = [];
+  for (const { policy, match } of matched) {
+    const kind = policy.policyType;
+    // redact and validate are not supported at run time: the host denies.
+    const verdict = kind === "allow" ? "allow" : kind === "require_approval" ? "approval" : kind === "block" || kind === "redact" || kind === "validate" ? "deny" : null;
+    if (!verdict) continue;
+    if (kind === "require_approval" && (policy.source === "app_gallery_finish" || policy.source === "connection_intent")) {
+      if (!permittedByProfile) continue;
+      if (policy.source === "connection_intent" && blocked) return answer("deny", policy);
+    }
+    if (match === "maybe" || policy.conditional) {
+      maybes.push({ verdict, policy });
+      continue;
+    }
+    const other = maybes.find((m) => m.verdict !== verdict);
+    return answer(other ? "unclear" : verdict, other ? other.policy : policy);
+  }
+  const other = maybes.find((m) => m.verdict !== rest.verdict);
+  return other ? { ...answer("unclear", other.policy), unclearProfiles: rest.unclearProfiles } : rest;
+}
+
+/** May this seat call this plugin tool: the tool policies first, then its grants, then its profiles. */
+export function toolAnswer(input: { toolName: string; agentId: string; companyId: string; grants: readonly GrantRow[]; profiles: readonly InvProfile[]; policies?: readonly InvPolicy[] | null }): ToolAnswer {
+  const { toolName, agentId, companyId } = input;
+  const permitted = seatProfiles(input.profiles, agentId, companyId).some((p) => profileVerdict(p, toolName) === "allow");
+  return policyAnswer(input.policies ?? [], toolName, agentId, permitted, grantAnswer(input));
+}
+
+function grantAnswer(input: { toolName: string; agentId: string; companyId: string; grants: readonly GrantRow[]; profiles: readonly InvProfile[] }): ToolAnswer {
   const { toolName, agentId, companyId } = input;
   const mine = input.grants.filter((g) => g.principalId === agentId && g.permissionKey === "tools:use");
   let unclearGrant = false;
