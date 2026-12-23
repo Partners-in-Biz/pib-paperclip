@@ -1,5 +1,10 @@
 # Social changelog
 
+## 0.40.1
+
+- A copy that expired on its own says "Skipped automatically on ...", not "Skipped by a team member" (PAR-23097).
+- No migration, no new capability. Rollback: deploy 0.40.0.
+
 ## 0.40.0
 
 - One "Post by hand" card per scope per day (`hand-day:<own|company:<id>|contact:<id>|me:<userId>>:<day>`), in place of one per post (PAR-22483). It lists the waiting copies and what happened to the settled ones, closes when nothing on it waits, and reopens for a late copy. A personal copy is never on a company or client card.

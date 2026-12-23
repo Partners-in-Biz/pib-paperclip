@@ -72,9 +72,9 @@ export function SkippedCopy({ post, destination: d, run, snapshot }: { post: Pos
   const [busy, setBusy] = useState(false);
   const label = platformLabel(d.platform);
   const by = d.skipped?.by;
-  const who = by?.kind === "agent"
-    ? by.id && by.id === snapshot.agent.agentId ? snapshot.agent.name ?? "the Social agent" : "an agent"
-    : by?.id && by.id === snapshot.viewer.userId ? "you" : "a team member";
+  const who = by?.kind === "auto" ? "automatically"
+    : by?.kind === "agent" ? `by ${by.id && by.id === snapshot.agent.agentId ? snapshot.agent.name ?? "the Social agent" : "an agent"}`
+    : by?.id && by.id === snapshot.viewer.userId ? "by you" : "by a team member";
   // The same posts the worker takes a mark on; a published post only for its skipped copies.
   const canMark = Boolean(snapshot.viewer.userId) && ["approved", "scheduled", "publishing", "partially_published", "failed", "published"].includes(post.status);
   const mark = () => {
@@ -86,7 +86,7 @@ export function SkippedCopy({ post, destination: d, run, snapshot }: { post: Pos
   return (
     <div style={{ display: "grid", gap: 8, minWidth: 0 }}>
       <Muted style={breakAnywhere}>
-        Skipped by {who}{d.skipped?.at ? ` on ${fmtDate(d.skipped.at, snapshot.config.timezone)}` : ""}: {d.skipped?.reason ?? "no reason recorded"}
+        Skipped {who}{d.skipped?.at ? ` on ${fmtDate(d.skipped.at, snapshot.config.timezone)}` : ""}: {d.skipped?.reason ?? "no reason recorded"}
       </Muted>
       {canMark ? (
         <Row style={{ alignItems: "flex-end" }}>
