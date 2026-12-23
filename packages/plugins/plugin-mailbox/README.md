@@ -683,3 +683,14 @@ Deploy: **stop-first** (additive migration `018_lane_connection.sql`). No code u
 - `messages.provider_message_key`: the message id of a provider other than Gmail, unique per account. `gmail_message_id` must be empty on such a row. An `ON CONFLICT (account_id, provider_message_key)` must repeat `WHERE provider_message_key IS NOT NULL`.
 - Both tables are removed with their account by a cascade, so the account removal of 0.24.0 also deletes the password.
 - Rollback: reinstall 0.24.0; the tables and columns stay unused.
+
+## 0.26.0: lane mailbox connection
+
+Deploy: no migration; needs 0.25.0's tables. The Mailbox settings must hold the token encryption key.
+
+- `src/lane-connection.ts` holds connect, edit, disconnect and delete; `src/lane-net.ts` the address check and one sign-in to SMTP (587, STARTTLS required) and IMAP (993). The host name is resolved once and TLS verifies the name on the checked address.
+- Actions `mailbox.lane-connections`, `mailbox.lane-connect` and `mailbox.lane-edit`, and `mailbox.disconnect` and `mailbox.delete-account` on such a mailbox, are for a company owner or admin signed in to Paperclip (`requireLaneAdmin`).
+- The password travels under `params.credentials`, which the host's log redactor covers. It is sealed with key purpose `mailbox-lane` together with the account id, both hosts and the username, all checked on opening (`openLanePassword`).
+- An account with provider `imap` is always a lane mailbox: never the default, never an ordinary sender.
+- The worker build has a `createRequire` banner, which `imapflow` needs. Check a build with `node dist/worker.js`. Keep `logger: false` on `imapflow`: its log goes to stdout, the worker's channel to Paperclip.
+- Rollback: disconnect the lane mailboxes, then reinstall 0.25.0.

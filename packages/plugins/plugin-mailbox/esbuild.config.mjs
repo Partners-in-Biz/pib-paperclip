@@ -5,7 +5,11 @@ import { buildOauthBridge } from "@partnersinbiz/pib-plugin-kit/build";
 const presets = createPluginBundlerPresets({ uiEntry: "src/ui/index.tsx" });
 const watch = process.argv.includes("--watch");
 
-const workerCtx = await esbuild.context(presets.esbuild.worker);
+const workerCtx = await esbuild.context({
+  ...presets.esbuild.worker,
+  // imapflow brings CommonJS that calls require("node:os"). An ES module has no `require`, so without this the worker stops at startup.
+  banner: { js: 'import { createRequire as __createRequire } from "node:module"; const require = __createRequire(import.meta.url);' },
+});
 const manifestCtx = await esbuild.context(presets.esbuild.manifest);
 const uiCtx = await esbuild.context(presets.esbuild.ui);
 

@@ -61,7 +61,8 @@ describe.skipIf(!available)("migration 016: cold lane tables (real Postgres)", (
     await mailbox("mb-acc", { account: "acc-lane" });
     await assign("enr-1", "mb-acc");
     await send("k1", 1, { mailbox: "mb-acc" });
-    const store = new SqlStore(pg.db);
+    // 0.19.1 did not know the password table of migration 018 yet.
+    const store = new SqlStore({ ...pg.db, execute: async (text: string, params?: unknown[]) => (text.includes("lane_credentials") ? { rowCount: 0 } : pg.db.execute(text, params)) } as unknown as typeof pg.db);
     await store.deleteAccount(CO, "acc-lane");
     expect(await store.getAccount(CO, "acc-lane")).toBeNull();
     expect(await sql(`SELECT account_id FROM ${NAMESPACE}.cold_mailboxes WHERE id = 'mb-acc'`)).toEqual([{ account_id: null }]);

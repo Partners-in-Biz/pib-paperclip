@@ -100,6 +100,8 @@ import { assertMayDraft, assertMayRead, assertMaySend, createEmailTemplate, defa
 import { runRetention } from "./retention.js";
 import { createEnv, errorMessage, type Env } from "./gmail/env.js";
 import { toMailAddress } from "./gmail/headers.js";
+import { connectLaneMailbox, deleteLaneMailbox, disconnectLaneMailbox, editLaneMailbox, laneConnections, requireLaneAdmin } from "./lane-connection.js";
+import { isLaneProvider } from "./lane-provider.js";
 import { connectStart, disconnect, oauthComplete, removeAccount } from "./gmail/oauth.js";
 import { correctTriage, markReadInGmail, readMessageBody, searchMail, type TriageCorrection } from "./gmail/read.js";
 import { handleDraftRequested } from "./gmail/draft.js";
@@ -173,8 +175,8 @@ const plugin = definePlugin({
 
     const user = (
       key: string,
-      fn: (companyId: string, userId: string, params: Record<string, unknown>, check: AccessCheck) => Promise<unknown>,
-    ) => g.action(key, (params, context, check) => fn(requiredCompany(context), requiredUser(context), params, check));
+      fn: (companyId: string, userId: string, params: Record<string, unknown>, check: AccessCheck, context: PluginPerformActionContext) => Promise<unknown>,
+    ) => g.action(key, (params, context, check) => fn(requiredCompany(context), requiredUser(context), params, check, context));
 
     g.action("mailbox.load", async (params, context, check) => {
       const companyId = requiredCompany(context);
@@ -228,16 +230,18 @@ const plugin = definePlugin({
     );
 
     user("mailbox.connect-start", (companyId, userId, params) => connectStart(requireEnv(), companyId, userId, params));
-    user("mailbox.disconnect", async (companyId, userId, params, check) => {
+    user("mailbox.disconnect", async (companyId, userId, params, check, context) => {
       const accountId = requiredString(params, "accountId");
       const viewer = await resolveViewer(ctx, companyId, userId, check);
-      await assertAccountManageable(companyId, accountId, viewer);
+      const account = await assertAccountManageable(companyId, accountId, viewer);
+      if (isLaneProvider(account.provider)) return disconnectLaneMailbox(requireEnv(), companyId, await requireLaneAdmin(ctx, context), accountId);
       return disconnect(requireEnv(), companyId, accountId);
     });
-    user("mailbox.delete-account", async (companyId, userId, params, check) => {
+    user("mailbox.delete-account", async (companyId, userId, params, check, context) => {
       const accountId = requiredString(params, "accountId");
       const viewer = await resolveViewer(ctx, companyId, userId, check);
-      await assertAccountManageable(companyId, accountId, viewer);
+      const account = await assertAccountManageable(companyId, accountId, viewer);
+      if (isLaneProvider(account.provider)) return deleteLaneMailbox(requireEnv(), companyId, await requireLaneAdmin(ctx, context), accountId);
       return removeAccount(requireEnv(), companyId, accountId);
     });
     user("mailbox.set-account-sharing", async (companyId, userId, params, check) =>
@@ -262,6 +266,15 @@ const plugin = definePlugin({
     user("mailbox.cold-lane-resume", (companyId, userId, params) => resumeColdMailbox(requireEnv(), companyId, userId, requiredString(params, "id")));
     user("mailbox.cold-lane-remove", (companyId, userId, params) => removeColdMailbox(requireEnv(), companyId, userId, requiredString(params, "id")));
     user("mailbox.cold-lane-ceiling", (companyId, userId, params) => setColdCeiling(requireEnv(), companyId, userId, requiredString(params, "id"), params.ceiling));
+    // Its mail server connection (PAR-22544): a company owner or admin only. The password comes under `credentials` and is never returned.
+    g.action("mailbox.lane-connections", async (_params, context) => {
+      await requireLaneAdmin(ctx, context);
+      return laneConnections(requireEnv(), requiredCompany(context));
+    });
+    g.action("mailbox.lane-connect", async (params, context) => connectLaneMailbox(requireEnv(), requiredCompany(context), await requireLaneAdmin(ctx, context), params));
+    g.action("mailbox.lane-edit", async (params, context) =>
+      editLaneMailbox(requireEnv(), requiredCompany(context), await requireLaneAdmin(ctx, context), requiredString(params, "accountId"), params),
+    );
     // A person takes an agent's access away. The defaults never give it back; only a new grant does.
     user("mailbox.remove-delegation", async (companyId, userId, params, check) => {
       const accountId = requiredString(params, "accountId");
@@ -729,7 +742,7 @@ function accountView(account: AccountRow, viewer?: MailboxViewer) {
     from_name: account.from_name,
     reply_to: account.reply_to,
     /** `gmail`, or `email-provider` for a send-only account (no inbox, no sync, no sign-in). */
-    kind: isEspProvider(account.provider) ? "email-provider" : "gmail",
+    kind: isEspProvider(account.provider) ? "email-provider" : isLaneProvider(account.provider) ? "lane" : "gmail",
   };
 }
 
@@ -1061,7 +1074,7 @@ async function syncNow(companyId: string, accountId: string | undefined, viewer:
   const accounts = accountId
     ? [await assertAccountVisible(companyId, accountId, viewer)]
     : (await s.listAccounts(companyId)).filter((a) => a.status === "connected" && a.token_sealed && canSeeAccount(viewer, a));
-  if (accounts.length === 0) throw new MailboxError("No connected Gmail account to sync");
+  if (accounts.length === 0 || accounts.some((a) => isLaneProvider(a.provider))) throw new MailboxError("No connected Gmail account to sync");
   const loaded = await loadMailboxConfig(e.ctx, companyId);
   // Kept small so the action returns quickly; the 2-minute job does the rest.
   const run = await triageRunFor(e, loaded, { maxNew: 50, triageLimit: 30 });
@@ -1081,6 +1094,7 @@ async function syncNow(companyId: string, accountId: string | undefined, viewer:
 async function createAccount(companyId: string, ownerUserId: string | null, params: Record<string, unknown>) {
   // A send-only account is made by registering its domain (it needs a verified domain behind it), never by hand.
   if (isEspProvider(optionalString(params, "provider")?.toLowerCase())) throw new MailboxError("An email provider account is created by adding its sending domain (add-sending-domain, or Add a sending domain on the Mailboxes tab).");
+  if (isLaneProvider(optionalString(params, "provider")?.toLowerCase())) throw new MailboxError("Connect a lane mailbox under Cold sending lane on the Mailboxes tab.");
   const id = randomUUID();
   await requireStore().insertLegacyAccount({
     id,

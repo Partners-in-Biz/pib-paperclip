@@ -5,6 +5,7 @@
  * requests that arrive together cannot pass a limit together. The rows live in migrations 016 and 017.
  */
 import { MailboxError } from "./domain.js";
+import { LANE_PROVIDER } from "./lane-provider.js";
 import { NAMESPACE } from "./namespace.js";
 
 /** Said wherever ordinary mail, or an ordinary setting, meets a lane mailbox. */
@@ -82,9 +83,10 @@ export function sendingDayNumber(today: string, earlier: readonly string[]): num
  * is linked is already isolated. A removed mailbox that never sent cold mail is an ordinary account again; one that did stays out.
  */
 export function coldLaneCondition(account: string): string {
-  return `EXISTS (SELECT 1 FROM ${NAMESPACE}.cold_mailboxes cm WHERE cm.company_id = ${account}.company_id
+  // An SMTP/IMAP account exists only for the lane, so it stays one when its address leaves the lane.
+  return `(${account}.provider = '${LANE_PROVIDER}' OR EXISTS (SELECT 1 FROM ${NAMESPACE}.cold_mailboxes cm WHERE cm.company_id = ${account}.company_id
     AND (cm.account_id = ${account}.id OR cm.address = lower(btrim(${account}.address)))
-    AND (cm.status <> 'removed' OR EXISTS (SELECT 1 FROM ${NAMESPACE}.cold_sends cs WHERE cs.mailbox_id = cm.id)))`;
+    AND (cm.status <> 'removed' OR EXISTS (SELECT 1 FROM ${NAMESPACE}.cold_sends cs WHERE cs.mailbox_id = cm.id))))`;
 }
 
 const COLUMNS = "id, company_id, address, account_id, status, ceiling, pause_reason, created_at, updated_at";

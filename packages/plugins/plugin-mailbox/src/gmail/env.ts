@@ -3,6 +3,7 @@ import type { GmailStore } from "../db.js";
 import type { DnsResolver } from "../dns.js";
 import type { HttpFetch } from "../esp/resend.js";
 import type { EmailProvider, EspCredentials, EspProviderKey } from "../esp/types.js";
+import type { LaneNet } from "../lane-net.js";
 import type { FetchLike } from "./api.js";
 
 /** The email provider's seams: tests pass a mock provider (and a fake fetch); production builds Resend over the host's guarded fetch. */
@@ -28,6 +29,8 @@ export interface Env {
   dns?: DnsResolver;
   /** The email provider's seams (see `EspEnv`). */
   esp?: EspEnv;
+  /** Reaching a lane mailbox's mail server; the real network when absent. */
+  lane?: LaneNet;
 }
 
 export function createEnv(ctx: PluginContext, store: GmailStore, overrides: Partial<Omit<Env, "ctx" | "store">> = {}): Env {
@@ -40,6 +43,7 @@ export function createEnv(ctx: PluginContext, store: GmailStore, overrides: Part
     tokenCache: overrides.tokenCache ?? new Map(),
     dns: overrides.dns,
     esp: overrides.esp,
+    lane: overrides.lane,
   };
 }
 

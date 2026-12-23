@@ -182,6 +182,8 @@ export interface GmailStore {
   setDefaultAccount(companyId: string, id: string): Promise<void>;
   /** Ties the lane mailbox with this account's address to the account, once it is connected. Does nothing for other addresses. */
   linkColdMailbox(companyId: string, accountId: string): Promise<void>;
+  /** Forgets the mail server password of a lane mailbox. Does nothing for other accounts. */
+  clearLaneSecret(companyId: string, accountId: string): Promise<void>;
   /**
    * Removes a mailbox for good: its stored mail and drafts (and their sorting decisions), agent access, Reply-needed thread links and its place on
    * CRM contacts. Unsent sends from it end as failed; sent records stay for history and duplicate checks. Gmail itself is never touched.
@@ -640,6 +642,8 @@ export class SqlStore implements GmailStore {
 
   async deleteAccount(companyId: string, id: string): Promise<{ messages: number }> {
     const params = [companyId, id];
+    // The password first, so it is gone even when a later step fails.
+    await this.db.execute(`DELETE FROM ${this.t("lane_credentials")} WHERE company_id = $1 AND account_id = $2`, params);
     await this.db.execute(
       `DELETE FROM ${this.t("decisions")} WHERE company_id = $1 AND subject_kind = 'message'
          AND subject_id IN (SELECT id FROM ${this.t("messages")} WHERE company_id = $1 AND account_id = $2)`,
@@ -689,6 +693,10 @@ export class SqlStore implements GmailStore {
       [companyId, id],
     );
     if (res.rowCount === 0) throw new MailboxError(COLD_LANE_REFUSED);
+  }
+
+  async clearLaneSecret(companyId: string, accountId: string): Promise<void> {
+    await this.db.execute(`UPDATE ${this.t("lane_credentials")} SET secret_sealed = NULL, updated_at = now() WHERE company_id = $1 AND account_id = $2`, [companyId, accountId]);
   }
 
   async linkColdMailbox(companyId: string, accountId: string): Promise<void> {
