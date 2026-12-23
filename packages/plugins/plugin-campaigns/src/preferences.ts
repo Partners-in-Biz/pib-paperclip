@@ -130,8 +130,10 @@ export async function readLeadsTab(ctx: PluginContext, companyId: string): Promi
   }
 }
 
-export async function preferencesLoad(ctx: PluginContext, companyId: string) {
-  return { fields: describePreferences(campaignsPreferences), values: await readCampaignPreferences(ctx, companyId) };
+export async function preferencesLoad(ctx: PluginContext, context: PreferencesActionContext, companyId: string) {
+  const locked: readonly string[] = (await ownerOnlyRefusal(ctx, { ...context, companyId })) ? OWNER_ONLY_FIELDS : [];
+  const fields = describePreferences(campaignsPreferences).map((field) => (locked.includes(field.id) ? { ...field, disabled: true } : field));
+  return { fields, values: await readCampaignPreferences(ctx, companyId) };
 }
 
 /** Preferences only the company owner changes (an admin may change the rest). */

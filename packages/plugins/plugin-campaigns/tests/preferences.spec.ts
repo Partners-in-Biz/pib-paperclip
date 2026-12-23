@@ -35,7 +35,7 @@ describe("campaigns preferences", () => {
     const values = await readCampaignPreferences(ctx, CLIENT);
     expect(values).toEqual({ timezone: "Africa/Johannesburg", defaultFromName: "Acme Plumbing", ownBrands: "", postalAddress: "", ...AUTO_PAUSE, ...GATE });
     expect(JSON.stringify(values)).not.toMatch(/PiB|Partners in Biz/);
-    expect((await preferencesLoad(ctx, CLIENT)).fields.map((f) => JSON.stringify(f)).join()).not.toMatch(/PiB|Partners in Biz/);
+    expect((await preferencesLoad(ctx, { companyId: CLIENT }, CLIENT)).fields.map((f) => JSON.stringify(f)).join()).not.toMatch(/PiB|Partners in Biz/);
   });
 
   it("falls back to an explicitly saved host setting, and a saved preference wins over it", async () => {
@@ -96,6 +96,15 @@ describe("campaigns preferences", () => {
     expect((await preferencesSave(ctx, as("u-owner"), { emailBasisGate: "warn" })).ok).toBe(true);
     expect(await readEmailBasisGate(ctx, CLIENT, { strict: true })).toBe("warn");
     expect((await preferencesSave(ctx, as("u-owner"), { emailBasisGate: "loose" })).ok).toBe(false);
+  });
+
+  it("marks the email gate disabled on load for everyone but the company owner", async () => {
+    const ctx = boot();
+    const locked = async (userId: string) =>
+      (await preferencesLoad(ctx, { companyId: CLIENT, actor: { type: "user", userId } }, CLIENT)).fields.filter((f) => f.disabled).map((f) => f.id);
+    expect(await locked("u-owner")).toEqual([]);
+    expect(await locked("u-admin")).toEqual(["emailBasisGate"]);
+    expect(await locked("u-viewer")).toEqual(["emailBasisGate"]);
   });
 
   it("a strict read throws when the saved row cannot be read; a plain read falls back to off", async () => {

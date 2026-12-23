@@ -40,6 +40,7 @@ export type PreferencesViewProps = {
 };
 
 const note: CSSProperties = { margin: 0, fontSize: 12, color: tokens.muted, lineHeight: 1.45, overflowWrap: "anywhere" };
+const locked: CSSProperties = { opacity: 0.55, cursor: "not-allowed" };
 const show = (value: PreferenceValue | undefined) => (value === undefined || value === "" ? "(empty)" : String(value));
 
 export function PreferencesView(props: PreferencesViewProps) {
@@ -63,10 +64,10 @@ export function PreferencesView(props: PreferencesViewProps) {
           {fields.map((field) => {
             const error = errors[field.id];
             const value = draft[field.id];
-            const common = { id: `pref-${field.id}`, "aria-invalid": error ? true : undefined, disabled: busy || confirming.length > 0 } as const;
+            const common = { id: `pref-${field.id}`, "aria-invalid": error ? true : undefined, disabled: busy || confirming.length > 0 || field.disabled, style: field.disabled ? locked : undefined } as const;
             const control =
               field.type === "bool" ? (
-                <input type="checkbox" {...common} checked={value === true} onChange={(e) => props.onChange?.(field.id, e.target.checked)} style={{ width: 18, height: 18 }} />
+                <input type="checkbox" {...common} checked={value === true} onChange={(e) => props.onChange?.(field.id, e.target.checked)} style={{ width: 18, height: 18, ...common.style }} />
               ) : field.type === "text" ? (
                 <TextArea {...common} value={String(value ?? "")} maxLength={field.max} onChange={(e) => props.onChange?.(field.id, e.target.value)} />
               ) : field.type === "enum" ? (
