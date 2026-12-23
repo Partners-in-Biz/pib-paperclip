@@ -1,5 +1,5 @@
 import { sql } from "drizzle-orm";
-import { check, foreignKey, index, pgTable, text, timestamp, uniqueIndex, uuid } from "drizzle-orm/pg-core";
+import { boolean, check, foreignKey, index, pgTable, text, timestamp, uniqueIndex, uuid } from "drizzle-orm/pg-core";
 import { companies } from "./companies.js";
 import { issues } from "./issues.js";
 
@@ -17,6 +17,11 @@ export type IssueAccessPeopleSource = (typeof ISSUE_ACCESS_PEOPLE_SOURCES)[numbe
  * `addTaskPeople` and the one-off backfill (`issue-access-people-backfill.ts`,
  * source `backfill`) write rows; nothing an agent does removes one (stage 2's
  * owner take-over is the only remover).
+ *
+ * `passes_on` (PAR-23134; migration 0478): whether a run woken for the task
+ * takes the row over to the other tasks it writes on. False for a row a run
+ * only copied here. A mark goes from false to true, never back; an insert that
+ * names none passes on, the safe side.
  */
 export const issueAccessPeople = pgTable(
   "issue_access_people",
@@ -27,6 +32,7 @@ export const issueAccessPeople = pgTable(
     userId: text("user_id"),
     kind: text("kind").$type<IssueAccessPeopleKind>().notNull(),
     source: text("source").$type<IssueAccessPeopleSource>().notNull(),
+    passesOn: boolean("passes_on").notNull().default(true),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
     removedAt: timestamp("removed_at", { withTimezone: true }),
     removedByUserId: text("removed_by_user_id"),

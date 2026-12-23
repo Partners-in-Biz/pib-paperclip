@@ -973,6 +973,25 @@ export function routineService(
     };
   }
 
+  /**
+   * Whose work a routine's run is (PAR-23102 plan rev 5): its last updater,
+   * everyone who saved one of its revisions (a later edit can leave an earlier
+   * person's text in place) and the run's responsible user. Anyone else on the
+   * parent task counts on the run's task but does not pass on from it. Read
+   * under the dispatch lock on the routine, so a concurrent edit is seen.
+   */
+  async function routinePeople(executor: Db, routine: RoutineRow, responsibleUserId: string | null) {
+    const [current] = await executor.select({ userId: routines.updatedByUserId }).from(routines)
+      .where(and(eq(routines.companyId, routine.companyId), eq(routines.id, routine.id)));
+    const savers = await executor.selectDistinct({ userId: routineRevisions.createdByUserId }).from(routineRevisions)
+      .where(and(
+        eq(routineRevisions.companyId, routine.companyId),
+        eq(routineRevisions.routineId, routine.id),
+        isNotNull(routineRevisions.createdByUserId),
+      ));
+    return [current?.userId ?? null, ...savers.map((row) => row.userId), responsibleUserId];
+  }
+
   async function appendRoutineRevision(
     executor: Db,
     routine: RoutineRow,
@@ -1917,6 +1936,7 @@ export function routineService(
           return updated ?? createdRun;
         }
 
+        const passOnOnlyFor = await routinePeople(txDb, input.routine, responsibleUserId);
         try {
           createdIssue = await issueSvc.create(input.routine.companyId, {
             projectId,
@@ -1934,6 +1954,7 @@ export function routineService(
             createdByAgentId: input.source === "manual" ? input.actor?.agentId ?? null : null,
             agentWrite: input.source === "manual" ? input.actor?.agentWrite ?? null : null,
             createdByUserId: manualRunnerUserId,
+            parentPeoplePassOnOnlyFor: passOnOnlyFor,
             responsibleUserId,
             trustExplicitResponsibleUserId: true,
             originKind: issueOriginKind,

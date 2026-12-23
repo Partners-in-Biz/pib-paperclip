@@ -2110,6 +2110,11 @@ type IssueCreateInput = Omit<typeof issues.$inferInsert, "companyId" | "title" |
    * stay audit data and never name a list.
    */
   agentWrite?: AgentTaskWrite | null;
+  /**
+   * Internal, set by routine dispatch only (PAR-23102 plan rev 5): of the
+   * people copied from the parent, only these keep a mark that passes on.
+   */
+  parentPeoplePassOnOnlyFor?: ReadonlyArray<string | null>;
   actorResponsibleUserId?: string | null;
   trustExplicitResponsibleUserId?: boolean;
   idempotencyKey?: string | null;
@@ -10296,6 +10301,7 @@ export function issueService(db: Db) {
         watchdogActorRunId,
         actorRunId,
         agentWrite,
+        parentPeoplePassOnOnlyFor,
         actorResponsibleUserId,
         trustExplicitResponsibleUserId,
         idempotencyKey: rawIdempotencyKey,
@@ -10911,8 +10917,9 @@ export function issueService(db: Db) {
         // F1: the creating person, the parent's list (also the one it was placed
         // beside) and the creating agent write (stage 1b), in this transaction.
         await addTaskPersonForAction(tx, { companyId, issueId: issue.id, userId: issueData.createdByUserId });
-        await addTaskPeople(tx, { companyId, issueId: issue.id, source: "from_parent", fromIssueIds: [issue.parentId, requestedParentId] });
-        await recordAgentTaskWrite(tx, { companyId, issueId: issue.id, write: agentWrite });
+        await addTaskPeople(tx, { companyId, issueId: issue.id, source: "from_parent", fromIssueIds: [issue.parentId, requestedParentId],
+          copy: { rows: "keep", passOnOnlyFor: parentPeoplePassOnOnlyFor } });
+        await recordAgentTaskWrite(tx, { companyId, issueId: issue.id, write: agentWrite, created: true });
         await attachOwnedDraftImages(tx, issue, issue.description, { userId: issueData.createdByUserId, agentId: issueData.createdByAgentId });
         // A chat takes no grants (plan Q4): its two people read it through the chat rule.
         if (issue.visibility === "private" && !inheritedPrivateSubtree && issueData.createdByAgentId && !isChat) {
@@ -12645,7 +12652,8 @@ export function issueService(db: Db) {
         return linkCheckoutRun(tx, row);
       };
       // F3 (stage 1b): every checkout that returns the task links the checking-out run.
-      const linkCheckoutRun = async <T extends { id: string; companyId: string }>(tx: Pick<Db, "select" | "selectDistinct" | "insert" | "execute">,
+      const linkCheckoutRun = async <T extends { id: string; companyId: string }>(
+        tx: Pick<Db, "select" | "selectDistinct" | "insert" | "update" | "execute" | "transaction">,
         row: T | null): Promise<T | null> => {
         if (row) await recordAgentTaskWrite(tx, { companyId: row.companyId, issueId: row.id, write: agentWrite });
         return row;

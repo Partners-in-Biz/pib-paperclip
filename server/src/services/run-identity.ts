@@ -81,7 +81,7 @@ export async function explicitOperatorRunIdentity(
 }
 
 export type RunIdentityContext = typeof runIdentityContexts.$inferSelect;
-type Executor = Pick<Db, "select" | "selectDistinct" | "insert" | "update" | "execute">;
+type Executor = Pick<Db, "select" | "selectDistinct" | "insert" | "update" | "execute" | "transaction">;
 
 /**
  * Lock the task before the run, matching task mutation ordering. Identity

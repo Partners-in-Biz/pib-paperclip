@@ -23,6 +23,7 @@ import {
   UpdateDocumentAnnotationThread,
 } from "@paperclipai/shared";
 import { conflict, notFound, unprocessable } from "../errors.js";
+import { addTaskPersonForAction } from "./issue-access-people.js";
 
 type ActorInput = {
   actorType: "agent" | "user";
@@ -414,6 +415,13 @@ export function documentAnnotationService(db: Db) {
       input: CreateDocumentAnnotationThread,
       actor: ActorInput,
     ) => db.transaction(async (tx) => {
+      // A person's comment on a task document puts him on the task (PAR-23102 plan rev 5).
+      // Before the document lock: adding him can lock the task, and a document write locks the task first.
+      if (actor.actorType === "user") {
+        const target = await getIssueDocument(issueId, key, tx);
+        if (!target) throw notFound("Document not found");
+        await addTaskPersonForAction(tx, { companyId: target.companyId, issueId, userId: actor.userId });
+      }
       await tx.execute(sql`
         select ${documents.id}
         from ${issueDocuments}
@@ -682,6 +690,8 @@ export function documentAnnotationService(db: Db) {
     ) => db.transaction(async (tx) => {
       const thread = await getThreadForIssue(issueId, key, threadId, tx);
       if (!thread) throw notFound("Annotation thread not found");
+      // A person's comment on a task document puts him on the task (PAR-23102 plan rev 5).
+      if (actor.actorType === "user") await addTaskPersonForAction(tx, { companyId: thread.companyId, issueId, userId: actor.userId });
       const now = new Date();
       const linkedIssueComment = await assertLinkedIssueComment(issueId, input.issueCommentId, tx);
       const [comment] = await tx

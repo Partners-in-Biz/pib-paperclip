@@ -1107,26 +1107,52 @@ lists the tasks a run works on; stage 1b writes it.
 
 Only `addTaskPeople` (`server/src/services/issue-access-people.ts`) writes
 people, inside the transaction of the action that caused it, so a failed people
-write fails the action. It only adds. The person actions that call it are task
+write fails the action. It only adds rows and raises marks (`passes_on`, below). The person actions that call it are task
 create (the creator, the parent's list and the list of the caller's run, proven
 by its own run token only; `originRunId` stays audit data), an update that
 assigns, edits the title or description, reopens or re-parents (the new
 parent's list too), a person's checkout to another agent, a comment, comment
-edit or removal, a document write, restore or delete, an attachment added or
-removed, an interaction answer (through `resolveTaskInteraction`), a tree
+edit or removal, a document write, restore or delete, a comment on a task
+document, an attachment added or removed, an interaction answer (through `resolveTaskInteraction`), a tree
 restore, and a member archive's reassignment. A status, label or priority change
 adds nobody.
 
 An agent's proven run write links the run to the task (`linkRunToTask`) and puts
 on it only who the run works for (`runWorksFor`, PAR-20405): its class person,
-the person who caused its wake, the live rows of the task it was woken for, and
-the same of each run its classing took links over from (retried run, helper
+the person who caused its wake, the live rows that pass on of the task it was
+woken for, and the same of each run its classing took links over from (retried run, helper
 parent, causing agent run). The rows of the other tasks the run is linked to
 are not copied: they count at call time (below), but do not spread, so a run
 that touches one client task does not carry that client's member to every task
 it writes afterwards. `issue-access-people-structural.test.ts` fails when a write to a
 task's title, description, assignee or parent appears outside its listed
 functions. Company imports leave their people to the backfill.
+
+Migration 0478 (PAR-23102 stage 1) adds `issue_access_people.passes_on`: whether
+a run woken for the task takes the row over to the other tasks it writes on. A
+member stays on every task his work reaches directly, and on follow-ups and
+subtasks made for it; a task a run only wrote on takes him no further.
+
+| How the row is made | `passes_on` |
+|---|---|
+| The person acted on the task, or commented on one of its documents | true |
+| Unproven agent write on the task itself, also by a run core cannot read | true |
+| A run created the task | true |
+| A run wrote on an existing task: the people the run itself works for (its class person, the person who caused its wake, and those of the runs it took links over from) | true |
+| A run wrote on an existing task: people and unproven rows copied from its wake tasks | false |
+| A run was only classed for the task, no write | false |
+| Subtask or re-parent | the parent row's mark |
+| Task a routine creates, from its parent | the parent row's mark for the routine's last updater, everyone who saved one of its revisions and the run's responsible user; false for everyone else and for an unproven row |
+| Backfill, rows from before 0478, an insert that names no mark | true |
+
+From its wake tasks a run copies only rows with `passes_on` true. The reader at
+call time ignores the mark: a run on a task counts everyone on it. A mark only
+goes from false to true. To raise one, the writer locks the task row, inserts
+again (a take-over may have removed the false row in between), then updates; an
+insert that leaves every passing person with a live true row takes no lock. Do
+not use `ON CONFLICT DO UPDATE` here: it locks people rows before the task row,
+the reverse of the take-over. Rollback: revert the writers and the copy filter,
+keep the migration and the schema column; new rows get the default true.
 
 Migration 0477 (PAR-22315 stage 1) adds `run_access_tasks.passes_on`: whether a
 run woken by this run takes the link over. Classing (`linkRunAtClassing`) sets
