@@ -4,7 +4,7 @@
  */
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { COLD_SPACING_MS, laneDay, listColdMailboxes, reserveColdSlot, type ColdReservation } from "../src/cold-lane.js";
-import { addColdMailbox, coldLaneView, pauseColdMailbox, pauseForHardBounces, removeColdMailbox, resumeColdMailbox, setColdCeiling } from "../src/cold-lane-manage.js";
+import { addColdMailbox as addPaused, coldLaneView, pauseColdMailbox, pauseForHardBounces, removeColdMailbox, resumeColdMailbox, setColdCeiling } from "../src/cold-lane-manage.js";
 import { loadMailboxConfig } from "../src/config.js";
 import { SqlStore } from "../src/db.js";
 import { defaultMailboxes } from "../src/delegations.js";
@@ -17,6 +17,8 @@ import { fakeHost } from "./helpers/memory.js";
 import { embeddedAvailable, startPg, type PgDb, type PgHarness } from "./helpers/pg.js";
 import { sealedTokens } from "./helpers/setup.js";
 
+/** A lane mailbox a person has already resumed: a new one is always paused. */
+const addColdMailbox = async (...args: Parameters<typeof addPaused>) => resumeColdMailbox(args[0], args[1], args[2], (await addPaused(...args)).id);
 const available = await embeddedAvailable();
 const CO = "co-1";
 const OTHER = "co-2";
@@ -248,7 +250,7 @@ describe.skipIf(!available)("cold lane (real Postgres)", () => {
       await removeColdMailbox(env, CO, "u-1", box.id);
       await expect(setColdCeiling(env, CO, "u-1", box.id, 6)).rejects.toThrow(/removed/);
       await expect(pauseColdMailbox(env, OTHER, "u-2", box.id, null)).rejects.toThrow(/not found/);
-      expect(log.mock.calls.map(([entry]) => [entry.companyId, entry.entityId, entry.metadata.action, entry.metadata.by])).toEqual(["add", "pause", "resume", "ceiling", "remove"].map((action) => [CO, box.id, action, "u-1"]));
+      expect(log.mock.calls.map(([entry]) => [entry.companyId, entry.entityId, entry.metadata.action, entry.metadata.by])).toEqual(["add", "resume", "pause", "resume", "ceiling", "remove"].map((action) => [CO, box.id, action, "u-1"]));
     });
   });
 

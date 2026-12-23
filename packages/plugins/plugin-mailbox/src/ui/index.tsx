@@ -886,7 +886,8 @@ function MailboxPageBody({ context }: PluginPageProps) {
 
   const accounts = snapshot?.accounts ?? [];
   // A send-only account of the email provider has no inbox, no sync and no sign-in: it is shown with its domain, not with Gmail.
-  const gmailAccounts = accounts.filter((a) => a.kind !== "email-provider" && (a.status !== "manual" || a.has_credential));
+  // A lane mailbox on its own mail server is handled in the cold lane panel.
+  const gmailAccounts = accounts.filter((a) => a.kind !== "email-provider" && a.kind !== "lane" && (a.status !== "manual" || a.has_credential));
   // A lane mailbox takes no delegation (PAR-22269); rows that exist still find their address in `accounts`.
   const delegatableAccounts = accounts.filter((a) => a.kind !== "email-provider" && !a.cold_lane);
   const manageableDelegatableAccounts = delegatableAccounts.filter((a) => a.can_manage !== false);
@@ -1545,7 +1546,7 @@ function MailboxPageBody({ context }: PluginPageProps) {
       {tab === "mailboxes" ? (
         <div style={{ display: "grid", gap: 16, minWidth: 0 }}>
           {gmailSection}
-          <ColdLanePanel companyId={context.companyId} />
+          <ColdLanePanel companyId={context.companyId} isAdmin={isAdmin} />
           {isAdmin || manageableDelegatableAccounts.length > 0 || (snapshot?.delegations ?? []).length > 0 ? (
           <SectionCard
             title="Agents with access"

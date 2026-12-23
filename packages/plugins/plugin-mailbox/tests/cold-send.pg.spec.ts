@@ -5,7 +5,7 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { MAIL_EVENTS, type ColdSend, type MailSendRequested } from "@partnersinbiz/pib-plugin-kit";
 import { COLD_SPACING_MS, laneDay, reserveColdSlot } from "../src/cold-lane.js";
-import { addColdMailbox, pauseColdMailbox, removeColdMailbox, resumeColdMailbox } from "../src/cold-lane-manage.js";
+import { addColdMailbox as addPaused, pauseColdMailbox, removeColdMailbox, resumeColdMailbox } from "../src/cold-lane-manage.js";
 import { COLD_CLIENT_REFUSED, COLD_MAILBOX_REMOVED, COLD_NO_FIRST_STEP, COLD_NO_WINDOW, COLD_RETRY_REFUSED } from "../src/cold-send.js";
 import { SqlStore } from "../src/db.js";
 import { dryRunOutbox, forgetDryRunOutboxes } from "../src/dry-run.js";
@@ -19,6 +19,8 @@ import { addEspDomain, API_KEY, espSetup, marketing, sendEvent, SES_ON, sesSetup
 import { CO, fakeHost, type FakeHost } from "./helpers/memory.js";
 import { embeddedAvailable, startPg, type PgDb, type PgHarness } from "./helpers/pg.js";
 
+/** A lane mailbox a person has already resumed: a new one is always paused. */
+const addColdMailbox = async (...args: Parameters<typeof addPaused>) => resumeColdMailbox(args[0], args[1], args[2], (await addPaused(...args)).id);
 const available = await embeddedAvailable();
 /** Tuesday 09:00 in Johannesburg: the window has just opened. It closes at 16:30. */
 const NINE = Date.parse("2026-12-22T07:00:00.000Z");

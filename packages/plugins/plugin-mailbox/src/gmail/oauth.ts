@@ -11,6 +11,7 @@ import { ensureDefaultDelegations } from "../delegations.js";
 import { MailboxError } from "../domain.js";
 import { buildGoogleAuthorizeUrl, exchangeGoogleCode, getProfile, GMAIL_MODIFY_SCOPE, GmailApiError } from "./api.js";
 import { errorMessage, type Env } from "./env.js";
+import { isLaneProvider } from "../lane-provider.js";
 import { closeReconnectIssue, googleClient, keyringFor, sealTokens } from "./tokens.js";
 
 export const SESSION_TTL_SECONDS = 15 * 60;
@@ -122,6 +123,7 @@ export async function oauthComplete(env: Env, input: PluginApiRequestInput): Pro
     const { sealed, version } = sealTokens(tokens, keyring);
     const userId = input.actor.userId ?? input.actor.actorId;
     const existing = await env.store.findAccountByAddress(session.companyId, profile.emailAddress);
+    if (isLaneProvider(existing?.provider)) return apiError(400, `${profile.emailAddress} is a lane mailbox with its own mail server. Disconnect and delete it first.`);
     const accountId = existing?.id ?? randomUUID();
     if (!existing) {
       let isAdmin = userId === LOCAL_BOARD_USER_ID;
@@ -183,6 +185,7 @@ export async function oauthComplete(env: Env, input: PluginApiRequestInput): Pro
 export async function disconnect(env: Env, companyId: string, accountId: string) {
   const account = await env.store.getAccount(companyId, accountId);
   if (!account) throw new MailboxError("Mailbox not found");
+  await env.store.clearLaneSecret(companyId, accountId);
   await env.store.updateAccount(companyId, accountId, {
     status: "disconnected",
     token_sealed: null,

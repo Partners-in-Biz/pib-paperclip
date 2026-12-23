@@ -215,6 +215,7 @@ export class MemoryStore implements GmailStore {
     return true;
   }
   async linkColdMailbox() {}
+  async clearLaneSecret() {}
   async setDefaultAccount(companyId: string, id: string) {
     for (const row of this.accounts.values()) if (row.company_id === companyId) row.is_default = row.id === id;
   }

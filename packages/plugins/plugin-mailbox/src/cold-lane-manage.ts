@@ -32,16 +32,24 @@ async function required(env: Env, companyId: string, id: string): Promise<ColdMa
   return row;
 }
 
+export function laneAddress(value: unknown): string {
+  const address = typeof value === "string" ? value.trim().toLowerCase() : "";
+  if (!ADDRESS.test(address)) throw new MailboxError("Enter one full email address");
+  return address;
+}
+
 /** An ordinary account may only join the lane when nothing else sends from it. */
-function assertMayJoin(account: AccountRow): void {
+export function assertMayJoinLane(account: AccountRow): void {
   if (isEspProvider(account.provider)) throw new MailboxError("This is a send-only provider account. The cold lane sends from Gmail mailboxes only.");
   if (account.is_default) throw new MailboxError("This is the default mailbox. Make another mailbox the default first.");
   if (account.client_ref) throw new MailboxError("This mailbox belongs to a client, so it cannot send cold mail.");
 }
 
+const NEW_PAUSED = "New. Resume it when it is ready.";
+
+/** Puts an address in the lane, always paused: only a person resumes it. */
 export async function addColdMailbox(env: Env, companyId: string, userId: string, input: { address: string; accountId?: string | null; ceiling?: unknown }): Promise<ColdMailboxRow> {
-  const address = input.address.trim().toLowerCase();
-  if (!ADDRESS.test(address)) throw new MailboxError("Enter one full email address");
+  const address = laneAddress(input.address);
   const ceiling = input.ceiling === undefined || input.ceiling === null ? null : checkedCeiling(input.ceiling);
   // The foreign key does not know the company, so the account is always looked up inside it.
   let account: AccountRow | null;
@@ -52,19 +60,37 @@ export async function addColdMailbox(env: Env, companyId: string, userId: string
   } else {
     account = (await env.store.listAccounts(companyId)).find((row) => row.address.trim().toLowerCase() === address) ?? null;
   }
-  if (account) assertMayJoin(account);
+  if (account) assertMayJoinLane(account);
   // A removed address keeps its row, and with it its sending history: adding it again brings the row back.
   const saved = await laneDb(env).execute(
-    `INSERT INTO ${MAILBOXES} AS m (id, company_id, address, account_id, ceiling) VALUES ($1, $2, $3, $4, COALESCE($5::int, ${COLD_MAX_CEILING}))
-     ON CONFLICT (company_id, address) DO UPDATE SET status = 'active', pause_reason = NULL, account_id = EXCLUDED.account_id, ceiling = COALESCE($5::int, m.ceiling), updated_at = now()
+    `INSERT INTO ${MAILBOXES} AS m (id, company_id, address, account_id, ceiling, status, pause_reason) VALUES ($1, $2, $3, $4, COALESCE($5::int, ${COLD_MAX_CEILING}), 'paused', $6)
+     ON CONFLICT (company_id, address) DO UPDATE SET status = 'paused', pause_reason = EXCLUDED.pause_reason, account_id = EXCLUDED.account_id, ceiling = COALESCE($5::int, m.ceiling), updated_at = now()
      WHERE m.status = 'removed'`,
-    [randomUUID(), companyId, address, account?.id ?? null, ceiling],
+    [randomUUID(), companyId, address, account?.id ?? null, ceiling, NEW_PAUSED],
   );
   if (saved.rowCount === 0) throw new MailboxError("This address is already a lane mailbox");
   const row = (await listColdMailboxes(laneDb(env), companyId)).find((item) => item.address === address)!;
   await log(env, row, "add", `Lane mailbox ${address} added`, userId, { ceiling: row.ceiling });
   await announceColdLane(env, companyId);
   return row;
+}
+
+/**
+ * Pauses the lane mailbox of this address because its connection was made or taken away, whatever it was before. Connecting also adds
+ * the address to the lane when it is not there; `existingOnly` leaves a removed or unknown address alone.
+ */
+export async function pauseForConnection(env: Env, companyId: string, userId: string, address: string, reason: string, options: { existingOnly?: boolean } = {}): Promise<void> {
+  const changed = options.existingOnly
+    ? await laneDb(env).execute(`UPDATE ${MAILBOXES} SET status = 'paused', pause_reason = $3, updated_at = now() WHERE company_id = $1 AND address = $2 AND status = 'active'`, [companyId, address, reason])
+    : await laneDb(env).execute(
+        `INSERT INTO ${MAILBOXES} AS m (id, company_id, address, status, pause_reason) VALUES ($1, $2, $3, 'paused', $4)
+         ON CONFLICT (company_id, address) DO UPDATE SET status = 'paused', pause_reason = EXCLUDED.pause_reason, updated_at = now() WHERE m.status <> 'paused'`,
+        [randomUUID(), companyId, address, reason],
+      );
+  if (changed.rowCount === 0) return;
+  const row = (await listColdMailboxes(laneDb(env), companyId)).find((item) => item.address === address);
+  if (row) await log(env, row, "pause", `Lane mailbox ${address} paused: ${reason}`, userId, { reason });
+  await announceColdLane(env, companyId);
 }
 
 async function setStatus(env: Env, companyId: string, id: string, from: ColdMailboxRow["status"][], to: ColdMailboxRow["status"], reason: string | null): Promise<ColdMailboxRow | null> {

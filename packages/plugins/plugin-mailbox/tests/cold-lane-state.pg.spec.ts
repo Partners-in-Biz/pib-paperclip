@@ -2,13 +2,15 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { MAIL_EVENTS, coldLaneIsOpen, readColdLaneState } from "@partnersinbiz/pib-plugin-kit";
 import { announceColdLane, coldLaneState } from "../src/cold-lane-state.js";
-import { addColdMailbox, pauseColdMailbox, removeColdMailbox, resumeColdMailbox } from "../src/cold-lane-manage.js";
+import { addColdMailbox as addPaused, pauseColdMailbox, removeColdMailbox, resumeColdMailbox } from "../src/cold-lane-manage.js";
 import { SqlStore } from "../src/db.js";
 import { sendingDomains } from "../src/domain-health.js";
 import { createEnv, type Env } from "../src/gmail/env.js";
 import { CO, fakeHost, type FakeHost } from "./helpers/memory.js";
 import { embeddedAvailable, startPg, type PgDb, type PgHarness } from "./helpers/pg.js";
 
+/** A lane mailbox a person has already resumed: a new one is always paused. */
+const addColdMailbox = async (...args: Parameters<typeof addPaused>) => resumeColdMailbox(args[0], args[1], args[2], (await addPaused(...args)).id);
 const available = await embeddedAvailable();
 const NOW = Date.parse("2026-12-22T07:00:00.000Z");
 
@@ -49,12 +51,13 @@ describe.skipIf(!available)("cold lane state (real Postgres)", () => {
     expect(announced()).toEqual([]);
   });
 
-  it("every change of the lane is announced: open with an active mailbox, closed while paused and once removed", async () => {
+  it("every change of the lane is announced: closed while new or paused, open once resumed, closed once removed", async () => {
     const box = await addColdMailbox(env, CO, "u-1", { address: "a@cold.co" });
     await pauseColdMailbox(env, CO, "u-1", box.id, "test");
     await resumeColdMailbox(env, CO, "u-1", box.id);
     await removeColdMailbox(env, CO, "u-1", box.id);
     expect(announced().map((s) => [s.open, s.transport, coldLaneIsOpen(s, NOW), s.domains.map((d) => d.domain)])).toEqual([
+      [false, "mock", false, ["cold.co"]],
       [true, "mock", true, ["cold.co"]],
       [false, "mock", false, ["cold.co"]],
       [true, "mock", true, ["cold.co"]],
@@ -65,7 +68,7 @@ describe.skipIf(!available)("cold lane state (real Postgres)", () => {
   it("a live company has no transport, so its lane is never open", async () => {
     const live = await envOn(pg.db, false);
     await addColdMailbox(live.env, CO, "u-1", { address: "a@cold.co" });
-    expect(announced(live.host)).toMatchObject([{ open: false, transport: null }]);
+    expect(announced(live.host)).toMatchObject([{ open: false, transport: null }, { open: false, transport: null }]);
   });
 
   it("carries the health of each lane domain: unchecked, healthy, bad and stale", async () => {

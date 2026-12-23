@@ -1,5 +1,9 @@
 # Mailbox changelog
 
+## 0.26.0
+
+- Lane mailbox connection (PAR-22544): on the Mailboxes tab, under Cold sending lane, a company owner or admin connects, edits and disconnects a mailbox on its own SMTP and IMAP server. Agents, run tokens and other members are refused. Both servers are signed in to before anything is saved; only ports 587 and 993, never a private address, and the connection goes to the address that was checked. The password is asked again for every change, sealed in `lane_credentials` with its own key purpose, and removed on disconnect and on delete. New libraries: `nodemailer` and `imapflow`. **Every new lane mailbox now starts paused** (also with `mailbox.cold-lane-add`); only a person resumes it. No migration, no new capability. No mail is sent or read over these connections yet, and a live cold send is still refused. Rollback: disconnect the lane mailboxes first, then reinstall 0.25.0, which does not know the `imap` provider.
+
 ## 0.25.0
 
 - Lane connection, schema only (PAR-22543): migration `018_lane_connection.sql` adds `lane_credentials` (server, username, sealed password and a login stop with time and reason) and `lane_cursors` (`UIDVALIDITY` and last UID per account and folder), plus `send_requests.handed_over_at` and `messages.provider_message_key`, unique per account. No code reads or writes them yet, so nothing changes in behaviour and live cold email stays refused. **Stop-first** release (new migration). The database refuses any port but 587 and 993, a row that points to another company's account, and a provider key beside a Gmail id. Removing an account removes its credentials and cursors, also in 0.24.0. Rollback: reinstall 0.24.0; the tables and columns stay unused.
