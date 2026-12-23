@@ -64,7 +64,12 @@ function createFakeDb(args: {
     select: vi.fn(() => {
       selectCallCount += 1;
       const rows = selectCallCount === 1 ? [interactionRow] : (args.parentRows ?? []);
-      return createSelectChain(table => getTableName(table as never) === "issues" ? [{ status: "in_progress" }] : rows);
+      return createSelectChain((table) => {
+        const name = getTableName(table as never);
+        // The people writer reads back the rows it inserted (PAR-23134).
+        if (name === "issue_access_people") return inserts.filter((insert) => insert.table === name).map(() => ({ id: "person-row" }));
+        return name === "issues" ? [{ status: "in_progress" }] : rows;
+      });
     }),
     update: vi.fn((table: unknown) => ({
       set(values: Record<string, unknown>) {
