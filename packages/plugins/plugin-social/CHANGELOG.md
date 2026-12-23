@@ -1,5 +1,10 @@
 # Social changelog
 
+## 0.40.3
+
+- Facebook, Instagram and Threads account pictures: their signed links run out after some weeks and then answer 403. The hourly `refresh-tokens` job now asks for a new link 48 h before the old one runs out (and renews the ones already dead), and the page no longer requests a link that has run out; it shows the platform's logo (PAR-23255).
+- No migration, no new capability. Rollback: deploy 0.40.2.
+
 ## 0.40.1
 
 - A copy that expired on its own says "Skipped automatically on ...", not "Skipped by a team member" (PAR-23097).

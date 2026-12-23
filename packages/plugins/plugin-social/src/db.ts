@@ -218,6 +218,20 @@ export async function accountsExpiringBefore(ctx: PluginContext, companyId: stri
   );
 }
 
+/** Connected accounts that can still ask their platform for things, with a saved picture link. */
+export async function accountsWithAvatar(ctx: PluginContext, companyId: string): Promise<AccountRow[]> {
+  return ctx.db.query<AccountRow>(
+    `SELECT ${ACCOUNT_COLS} FROM ${table(ctx, "accounts")}
+      WHERE company_id = $1 AND token_enc IS NOT NULL AND status NOT IN ('disabled', 'needs_reconnect')
+        AND avatar_url IS NOT NULL`,
+    [companyId],
+  );
+}
+
+export async function setAccountAvatar(ctx: PluginContext, id: string, avatarUrl: string | null): Promise<void> {
+  await ctx.db.execute(`UPDATE ${table(ctx, "accounts")} SET avatar_url = $2, updated_at = now() WHERE id = $1`, [id, avatarUrl]);
+}
+
 export interface AccountWrite {
   company_id: string;
   platform: SocialPlatform;

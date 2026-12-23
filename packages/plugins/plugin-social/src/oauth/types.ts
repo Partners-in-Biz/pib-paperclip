@@ -173,6 +173,8 @@ export interface SocialProvider {
   authorize?(env: ProviderEnv, state: string, input: Record<string, string>): Promise<AuthorizeResult> | AuthorizeResult;
   exchange?(env: ProviderEnv, params: Record<string, string>, session: Record<string, unknown>): Promise<ExchangeResult>;
   refresh?(env: ProviderEnv, account: ProviderAccount): Promise<{ token: TokenBundle; expiresAt: string | null; meta?: Record<string, unknown> }>;
+  /** The account's picture link as the platform signs it now; only for platforms whose links expire. */
+  avatar?(env: ProviderEnv, account: ProviderAccount): Promise<string | null>;
   publish(env: ProviderEnv, account: ProviderAccount, request: PublishRequest): Promise<PublishOutcome>;
   videoPrivacy?(env: ProviderEnv, account: ProviderAccount, externalIds: string[]): Promise<Map<string, VideoPrivacy>>;
   setVideoPrivacy?(env: ProviderEnv, account: ProviderAccount, externalId: string, privacy: string): Promise<PrivacyChange>;
