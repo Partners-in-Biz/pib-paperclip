@@ -10,14 +10,18 @@ import {
   createDb,
   EMBEDDED_POSTGRES_TEST_TIMEOUT_MS,
   heartbeatRuns,
+  issueComments,
   issues,
 } from "@paperclipai/db";
 import type { Db } from "@paperclipai/db";
 import { resolveExternalTestDatabaseUrl } from "../../__tests__/helpers/external-test-database.js";
 import { startEmbeddedPostgresTestDatabase } from "../../__tests__/helpers/embedded-postgres.js";
 import { createHeartbeatQueue } from "./queue.js";
-import { WAKE_CAUSE_CONTEXT_KEY } from "./causing-actor.js";
+import { WAKE_CAUSE_CONTEXT_KEY, WAKE_OTHER_CAUSING_RUNS_CONTEXT_KEY } from "./causing-actor.js";
 import { createHeartbeatQueueTestDependencies as callbacks } from "../../__tests__/helpers/heartbeat-queue.js";
+import { withQueuedCommentIdsInWakePayload } from "../issue-queued-comment-queue.js";
+import { createHeartbeatRunControl } from "./run-control.js";
+import { callbacks as runControlCallbacks } from "./__tests__/run-control-fixtures.js";
 import { ORPHAN_DEFERRED_MIN_AGE_MS, ORPHAN_DEFERRED_STALE_CANCEL_AGE_MS } from "./orphan-deferred-wakeup.js";
 
 describe("reclaimOrphanedDeferredWakeups (PAR-15471)", () => {
@@ -385,5 +389,140 @@ describe("reclaimOrphanedDeferredWakeups (PAR-15471)", () => {
       agentId: f.agent.id,
       runId: causingRunId,
     });
+  });
+
+  // The stored context holds the merged causes, its requestedBy columns only the first wake's agent.
+  it("keeps every causing run of a deferred wake that others folded into when it is replayed (PAR-22389)", async () => {
+    const f = await seedFixture();
+    const [otherRunId, causingRunId] = [randomUUID(), randomUUID()];
+    const agedAt = new Date(Date.now() - ORPHAN_DEFERRED_MIN_AGE_MS - 60_000);
+    const [orphan] = await db.insert(agentWakeupRequests).values({
+      companyId: f.companyId,
+      agentId: f.agent.id,
+      source: "assignment",
+      triggerDetail: "system",
+      reason: "issue_execution_deferred",
+      status: "deferred_issue_execution",
+      requestedByActorType: "agent",
+      requestedByActorId: f.agent.id,
+      payload: {
+        issueId: f.issue.id,
+        executionWait: { reason: "agent.not_invokable", recoveryActionId: null },
+        _paperclipWakeContext: {
+          issueId: f.issue.id,
+          wakeReason: "issue_assigned",
+          [WAKE_CAUSE_CONTEXT_KEY]: { type: "agent", agentId: randomUUID(), runId: causingRunId },
+          [WAKE_OTHER_CAUSING_RUNS_CONTEXT_KEY]: [otherRunId],
+        },
+      },
+      createdAt: agedAt,
+      requestedAt: agedAt,
+      updatedAt: agedAt,
+    }).returning();
+
+    await f.queue.resumeDeferredExecutionReceipts({ companyId: f.companyId });
+
+    const [updated] = await db.select().from(agentWakeupRequests).where(eq(agentWakeupRequests.id, orphan.id));
+    const [replayedRun] = await db.select().from(heartbeatRuns).where(eq(heartbeatRuns.id, updated.runId!));
+    expect(replayedRun?.contextSnapshot?.[WAKE_OTHER_CAUSING_RUNS_CONTEXT_KEY]).toEqual([otherRunId, causingRunId]);
+  });
+
+  // PAR-22389, review of PR #1994: other folds and replays of a saved wake.
+  async function saveWake(
+    f: Awaited<ReturnType<typeof seedFixture>>,
+    input: { actor: { type: "user" | "agent"; id: string }; reason: string; causes: Record<string, unknown>; payload?: Record<string, unknown>; id?: string },
+  ) {
+    const [comment] = await db.insert(issueComments).values({
+      companyId: f.companyId, issueId: f.issue.id, body: "Saved input", authorType: "user", authorUserId: f.userId,
+    }).returning();
+    const [wake] = await db.insert(agentWakeupRequests).values({
+      ...(input.id ? { id: input.id } : {}),
+      companyId: f.companyId, agentId: f.agent.id, source: "automation", triggerDetail: "system",
+      reason: input.reason, status: "deferred_issue_execution",
+      requestedByActorType: input.actor.type, requestedByActorId: input.actor.id,
+      payload: withQueuedCommentIdsInWakePayload({
+        ...input.payload,
+        issueId: f.issue.id,
+        _paperclipWakeContext: { issueId: f.issue.id, wakeReason: input.reason, ...input.causes },
+      }, [comment!.id]),
+    }).returning();
+    return wake!;
+  }
+
+  function runControlOver(f: Awaited<ReturnType<typeof seedFixture>>) {
+    const enqueueWakeup = vi.fn<typeof f.queue.enqueueWakeup>((...args) => f.queue.enqueueWakeup(...args));
+    return { control: createHeartbeatRunControl(db, { ...runControlCallbacks(db), enqueueWakeup }), enqueueWakeup };
+  }
+
+  async function runThatTook(wakeId: string) {
+    const [wake] = await db.select().from(agentWakeupRequests).where(eq(agentWakeupRequests.id, wakeId));
+    expect(wake!.status).toBe("coalesced");
+    const [run] = await db.select().from(heartbeatRuns).where(eq(heartbeatRuns.id, wake!.runId!));
+    return run!;
+  }
+
+  it("keeps the causing runs of a deferred comment wake that a new wake adopts", async () => {
+    const f = await seedFixture();
+    const [causingRunId, otherRunId] = [randomUUID(), randomUUID()];
+    const saved = await saveWake(f, {
+      actor: { type: "agent", id: f.agent.id }, reason: "issue_commented",
+      causes: {
+        [WAKE_CAUSE_CONTEXT_KEY]: { type: "agent", agentId: f.agent.id, runId: causingRunId },
+        [WAKE_OTHER_CAUSING_RUNS_CONTEXT_KEY]: [otherRunId],
+      },
+    });
+    const [comment] = await db.insert(issueComments).values({
+      companyId: f.companyId, issueId: f.issue.id, body: "New input", authorType: "user", authorUserId: f.userId,
+    }).returning();
+    const run = await f.queue.enqueueWakeup(f.agent.id, {
+      source: "automation", triggerDetail: "system", reason: "issue_commented",
+      causingActor: { type: "user", userId: f.userId }, requestedByActorType: "user", requestedByActorId: f.userId,
+      payload: { issueId: f.issue.id, commentId: comment!.id },
+      contextSnapshot: { issueId: f.issue.id, wakeCommentId: comment!.id, wakeReason: "issue_commented" },
+    });
+
+    const took = await runThatTook(saved.id);
+    expect(took.id).toBe(run?.id);
+    expect(took.contextSnapshot?.[WAKE_CAUSE_CONTEXT_KEY]).toEqual({ type: "user", userId: f.userId });
+    expect(took.contextSnapshot?.[WAKE_OTHER_CAUSING_RUNS_CONTEXT_KEY]).toEqual([otherRunId, causingRunId]);
+  });
+
+  it("keeps the causing runs of a saved user queue that an agent wake folded into when it is delivered", async () => {
+    const f = await seedFixture();
+    const agentRunId = randomUUID();
+    const saved = await saveWake(f, {
+      actor: { type: "user", id: f.userId }, reason: "issue_commented",
+      causes: {
+        [WAKE_CAUSE_CONTEXT_KEY]: { type: "user", userId: f.userId },
+        [WAKE_OTHER_CAUSING_RUNS_CONTEXT_KEY]: [agentRunId],
+      },
+    });
+    const { control, enqueueWakeup } = runControlOver(f);
+    await control.resumeSavedLegacyComments(f.companyId, saved.id);
+
+    // The replay names them itself: it can be deferred again before a run adopts the saved wake.
+    expect(enqueueWakeup.mock.calls[0]![1]).toMatchObject({ replayedCausingRunIds: [agentRunId] });
+    expect((await runThatTook(saved.id)).contextSnapshot?.[WAKE_OTHER_CAUSING_RUNS_CONTEXT_KEY]).toEqual([agentRunId]);
+  });
+
+  it("names the causing runs of a saved task retry when it is dispatched", async () => {
+    const f = await seedFixture();
+    const [id, agentRunId] = [randomUUID(), randomUUID()];
+    const saved = await saveWake(f, {
+      id, actor: { type: "user", id: f.userId }, reason: "task_retry",
+      payload: { taskRetry: {
+        schema: "paperclip.task-retry.v1", generationId: id, sourceRunId: randomUUID(),
+        actorId: f.userId, actorSource: "session", strategy: "evaluate",
+      } },
+      causes: {
+        [WAKE_CAUSE_CONTEXT_KEY]: { type: "user", userId: f.userId },
+        [WAKE_OTHER_CAUSING_RUNS_CONTEXT_KEY]: [agentRunId],
+      },
+    });
+    const { control, enqueueWakeup } = runControlOver(f);
+    enqueueWakeup.mockResolvedValue(null);
+    await control.resumeTaskRetry(f.companyId, saved.id);
+
+    expect(enqueueWakeup.mock.calls[0]![1]).toMatchObject({ replayedCausingRunIds: [agentRunId] });
   });
 });

@@ -6,6 +6,10 @@ import type { heartbeatService } from "../heartbeat.js";
 import {
   AGENT_SERVICE_WAKE_ORIGINS,
   coalescedWakeCause,
+  causingRunIdsOfContext,
+  readOtherCausingRunIds,
+  stampWakeCausingActor,
+  WAKE_OTHER_CAUSING_RUNS_CONTEXT_KEY,
   EVERY_WAKE_ORIGIN_DECIDED,
   REFUSED_WAKE_ORIGINS,
   SYSTEM_WAKE_ORIGINS,
@@ -17,6 +21,7 @@ import {
   wakeCausingActorFromActorRef,
   wakeCausingActorFromStoredWake,
 } from "./causing-actor.js";
+import { mergeCoalescedContextSnapshot } from "./run-preparation.js";
 
 type Heartbeat = ReturnType<typeof heartbeatService>;
 
@@ -232,5 +237,83 @@ describe("coalesced wake cause", () => {
 
   it("is null when neither context has a cause", () => {
     expect(coalescedWakeCause({}, {})).toBeNull();
+  });
+
+  // PAR-22389: the causing run that is not kept stays in the context.
+  it("keeps every other causing run once, over several wakes", () => {
+    const from = (runId: string) => ctx({ type: "agent", agentId: "a-1", runId });
+    const others = (context: Record<string, unknown>) => context[WAKE_OTHER_CAUSING_RUNS_CONTEXT_KEY];
+    let context = mergeCoalescedContextSnapshot(from("r-1"), from("r-1"));
+    expect(context).not.toHaveProperty(WAKE_OTHER_CAUSING_RUNS_CONTEXT_KEY);
+    context = mergeCoalescedContextSnapshot(context, from("r-2"));
+    expect(others(context)).toEqual(["r-1"]);
+    context = mergeCoalescedContextSnapshot(context, ctx(user));
+    expect(others(context)).toEqual(["r-1", "r-2"]);
+    context = mergeCoalescedContextSnapshot(context, from("r-3"));
+    context = mergeCoalescedContextSnapshot(context, ctx(system));
+    expect(others(context)).toEqual(["r-1", "r-2", "r-3"]);
+    expect(causingRunIdsOfContext(context)).toEqual(["r-1", "r-2", "r-3"]);
+    // A run that becomes the wake cause again is no longer an other one.
+    expect(others(mergeCoalescedContextSnapshot(from("r-1"), { ...from("r-2"), [WAKE_OTHER_CAUSING_RUNS_CONTEXT_KEY]: ["r-1"] })))
+      .toEqual(["r-1"]);
+    expect(others(mergeCoalescedContextSnapshot({ ...from("r-1"), [WAKE_OTHER_CAUSING_RUNS_CONTEXT_KEY]: ["r-2"] }, from("r-2"))))
+      .toEqual(["r-1"]);
+  });
+
+  it("strips a caller's value from a new wake and ignores malformed ones", async () => {
+    const context: Record<string, unknown> = { [WAKE_OTHER_CAUSING_RUNS_CONTEXT_KEY]: ["forged"] };
+    await stampWakeCausingActor({} as never, "company-1", [context], { type: "system", origin: "routine_schedule" });
+    expect(context).not.toHaveProperty(WAKE_OTHER_CAUSING_RUNS_CONTEXT_KEY);
+    expect(readOtherCausingRunIds({ [WAKE_OTHER_CAUSING_RUNS_CONTEXT_KEY]: "r-1" })).toEqual([]);
+    expect(readOtherCausingRunIds({ [WAKE_OTHER_CAUSING_RUNS_CONTEXT_KEY]: [null, 1, " ", "r-1", "r-1"] })).toEqual(["r-1"]);
+  });
+});
+
+// PAR-22389: a replay that does not name the stored causing runs loses them.
+describe("replays of a stored wake", () => {
+  /** Every `enqueueWakeup(` / `wakeup(` call of a source text, with its top-level arguments. */
+  function wakeCalls(source: string) {
+    return [...source.matchAll(/(?<!function )\b(?:enqueueWakeup|wakeup)\(/g)].map((match) => {
+      const start = match.index! + match[0].length;
+      const args: string[] = [];
+      let depth = 1;
+      let from = start;
+      let index = start;
+      for (; index < source.length && depth > 0; index += 1) {
+        const char = source[index]!;
+        if ("([{".includes(char)) depth += 1;
+        else if (")]}".includes(char)) depth -= 1;
+        if ((char === "," && depth === 1) || depth === 0) {
+          args.push(source.slice(from, index).trim());
+          from = index + 1;
+        }
+      }
+      return { line: source.slice(0, start).split("\n").length, args: args.filter(Boolean) };
+    });
+  }
+
+  // A replay hands the stored wake's id over as the third argument, or reads the stored wake or its context.
+  function isReplay(call: { args: string[] }) {
+    return /\bcausingActor\b/.test(call.args[1] ?? "") &&
+      (call.args.length > 2 || /wakeCausingActorFromStoredWake\(|_paperclipWakeContext|DEFERRED_WAKE_CONTEXT_KEY/.test(call.args[1]!));
+  }
+
+  it("tells a replay from a new wake", () => {
+    const [fresh, byId, byContext] = wakeCalls(`
+      await enqueueWakeup(a, { causingActor: actor, payload: { issueId } });
+      await enqueueWakeup(a, { causingActor: actor, payload: { issueId } }, wake.id);
+      await wakeup(a, { causingActor: actor, contextSnapshot: { ...parse(payload._paperclipWakeContext) } });
+    `);
+    expect([fresh, byId, byContext].map((call) => isReplay(call!))).toEqual([false, true, true]);
+  });
+
+  it("pass its causing runs on everywhere in the server", () => {
+    const root = fileURLToPath(new URL("../../", import.meta.url));
+    const replays = readdirSync(root, { recursive: true, encoding: "utf8" })
+      .filter((file) => file.endsWith(".ts") && !file.endsWith(".test.ts") && !file.includes("__tests__"))
+      .flatMap((file) => wakeCalls(readFileSync(path.join(root, file), "utf8")).filter(isReplay)
+        .map((call) => ({ at: `${file}:${call.line}`, options: call.args[1]! })));
+    expect(replays.length).toBeGreaterThanOrEqual(7);
+    expect(replays.filter(({ options }) => !/replayedCausingRunIds: causingRunIdsOfContext\(/.test(options)).map(({ at }) => at)).toEqual([]);
   });
 });

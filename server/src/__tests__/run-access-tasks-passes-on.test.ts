@@ -11,7 +11,8 @@ import {
   issues,
   runAccessTasks,
 } from "@paperclipai/db";
-import { WAKE_CAUSE_CONTEXT_KEY, type ClassedWakeCausingActor } from "../services/heartbeat/causing-actor.js";
+import { WAKE_CAUSE_CONTEXT_KEY, stampWakeCausingActor, type ClassedWakeCausingActor } from "../services/heartbeat/causing-actor.js";
+import { mergeCoalescedContextSnapshot } from "../services/heartbeat/run-preparation.js";
 import {
   addTaskPersonForAction,
   linkRunAtClassing,
@@ -132,6 +133,15 @@ describe("passes_on database support", () => {
   async function setContext(runId: string, patch: Record<string, unknown>) {
     const [run] = await db.select({ context: heartbeatRuns.contextSnapshot }).from(heartbeatRuns).where(eq(heartbeatRuns.id, runId));
     await db.update(heartbeatRuns).set({ contextSnapshot: { ...(run!.context as Record<string, unknown>), ...patch } })
+      .where(eq(heartbeatRuns.id, runId));
+  }
+
+  /** A later wake folds into the run, as wake admission does it: stamped by the server, then merged. */
+  async function foldWake(runId: string, cause: ClassedWakeCausingActor) {
+    const [run] = await db.select({ context: heartbeatRuns.contextSnapshot }).from(heartbeatRuns).where(eq(heartbeatRuns.id, runId));
+    const incoming: Record<string, unknown> = {};
+    await stampWakeCausingActor(db, companyId, [incoming], cause);
+    await db.update(heartbeatRuns).set({ contextSnapshot: mergeCoalescedContextSnapshot(run!.context, incoming) })
       .where(eq(heartbeatRuns.id, runId));
   }
 
@@ -337,5 +347,64 @@ describe("passes_on database support", () => {
       expect(await marks(second), source).toEqual({ [wakeTask]: true });
       expect(await countsMember(second), source).toBe(true);
     }
+  });
+
+  // PAR-22389: two wakes folded into one run that is not classed yet. The run
+  // that is not kept as the wake cause still counts as a causing run.
+  describe("17. a second wake folds into an unclassed run", () => {
+    /** The member sits on the wake task of the causing run, or is only its class person. */
+    const carriers = {
+      "on its wake task": async () => {
+        const issueId = await memberTask();
+        return { runId: await startRun({ user: OWNER, task: issueId }), links: { [issueId]: true } };
+      },
+      "as its class person": async () => ({ runId: await startRun({ user: MEMBER }), links: {} }),
+    };
+
+    async function expectCountedNotAttached(runId: string, ownTask: string, links: Record<string, boolean>) {
+      expect(await marks(runId)).toEqual({ ...links, [ownTask]: true });
+      expect(await countsMember(runId)).toBe(true);
+      // He limits the run, but the run does not work for him: no task gets him.
+      expect((await runWorksFor(db, { companyId, runId })).userIds).not.toContain(MEMBER);
+      expect(await people(ownTask)).not.toContain(MEMBER);
+      const touched = await task();
+      await touch(runId, touched);
+      expect(await people(touched)).not.toContain(MEMBER);
+    }
+
+    it.each(Object.entries(carriers))("keeps the replaced earlier causing run (member %s)", async (_name, carrier) => {
+      const [ownTask, otherTask] = [await task(), await task()];
+      const { runId: earlier, links } = await carrier();
+      const later = await startRun({ user: OWNER, task: otherTask });
+      const run = await wake({ wokenBy: earlier, task: ownTask });
+      await foldWake(run, agentCause(later));
+      await classRun(run);
+      await expectCountedNotAttached(run, ownTask, { ...links, [otherTask]: true });
+    });
+
+    it.each(Object.entries(carriers))("keeps the dropped incoming causing run on a person's run (member %s)", async (_name, carrier) => {
+      const ownTask = await task();
+      const { runId: incoming, links } = await carrier();
+      const run = await wake({ user: OWNER, task: ownTask });
+      await setContext(run, { [WAKE_CAUSE_CONTEXT_KEY]: { type: "user", userId: OWNER } });
+      await foldWake(run, agentCause(incoming));
+      await classRun(run);
+      await expectCountedNotAttached(run, ownTask, links);
+    });
+
+    it("takes over only the links that pass on, and counts a causing run it cannot read", async () => {
+      const [ownTask, wakeTask] = [await task(), await task()];
+      const earlier = await startRun({ user: OWNER, task: wakeTask });
+      await touch(earlier, await memberTask());
+      const run = await wake({ wokenBy: earlier, task: ownTask });
+      await foldWake(run, { type: "user", userId: OWNER });
+      await classRun(run);
+      expect(await marks(run)).toEqual({ [wakeTask]: true, [ownTask]: true });
+      expect(await countsMember(run)).toBe(false);
+      expect((await runPeopleAtCall(db, { companyId, runId: run }))!.unreadableSourceRun).toBe(false);
+
+      await foldWake(run, agentCause(randomUUID()));
+      expect((await runPeopleAtCall(db, { companyId, runId: run }))!.unreadableSourceRun).toBe(true);
+    });
   });
 });

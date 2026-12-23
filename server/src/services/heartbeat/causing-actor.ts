@@ -194,6 +194,15 @@ export const WAKE_CAUSING_ACTOR_CONTEXT_KEY = "wakeCausingActor";
  */
 export const WAKE_CAUSE_CONTEXT_KEY = "wakeCause";
 
+/**
+ * Wake-context key of the other causing runs (PAR-22389): the agent runs whose
+ * wake folded into this one and that are not its wake cause. Written by the
+ * server only. Classing and the reader at call time treat them as causing
+ * runs; `runWorksFor` does not read them. A value from a caller's context is
+ * never kept.
+ */
+export const WAKE_OTHER_CAUSING_RUNS_CONTEXT_KEY = "wakeOtherCausingRunIds";
+
 function nonEmpty(value: unknown): value is string {
   return typeof value === "string" && value.trim().length > 0;
 }
@@ -218,6 +227,32 @@ export function readWakeCause(context: Record<string, unknown> | null | undefine
   const actor = value as Record<string, unknown>;
   if (actor.type === "system") return isSystemWakeOrigin(actor.origin) ? systemCausingActor(actor.origin) : null;
   return readStampedWakeCausingActor({ [WAKE_CAUSING_ACTOR_CONTEXT_KEY]: value });
+}
+
+/** The other causing runs of a context (PAR-22389); malformed entries are ignored. */
+export function readOtherCausingRunIds(context: Record<string, unknown> | null | undefined): string[] {
+  const value = context?.[WAKE_OTHER_CAUSING_RUNS_CONTEXT_KEY];
+  return Array.isArray(value) ? [...new Set(value.filter(nonEmpty))] : [];
+}
+
+/** Every causing run a server-written context names: its wake cause's run and the other ones. */
+export function causingRunIdsOfContext(context: Record<string, unknown> | null | undefined): string[] {
+  const cause = readWakeCause(context);
+  return [...new Set([
+    ...readOtherCausingRunIds(context),
+    ...(cause?.type === "agent" && cause.runId ? [cause.runId] : []),
+  ])];
+}
+
+/** Replace the other causing runs of a context: `runIds` without the run of the cause it keeps. */
+export function setOtherCausingRunIds(
+  context: Record<string, unknown>,
+  cause: WakeCausingActor | null,
+  runIds: readonly string[],
+): void {
+  const others = [...new Set(runIds)].filter((id) => !(cause?.type === "agent" && cause.runId === id));
+  if (others.length > 0) context[WAKE_OTHER_CAUSING_RUNS_CONTEXT_KEY] = others;
+  else delete context[WAKE_OTHER_CAUSING_RUNS_CONTEXT_KEY];
 }
 
 const WAKE_CAUSE_RANK = { system: 0, agent: 1, user: 2 } as const;
@@ -277,18 +312,21 @@ export async function causingPersonFor(
 /**
  * Replace any H1 stamp and wake cause in a new wake's context with the
  * server's own: the wake cause always (PAR-16697 stage 1), the H1 stamp only
- * when the causing person is bound by H.
+ * when the causing person is bound by H. `causingRunIds` are the causing runs of
+ * the stored wake this one replays (PAR-22389); a new wake has none.
  */
 export async function stampWakeCausingActor(
   db: Db,
   companyId: string,
   contexts: Array<Record<string, unknown>>,
   causingActor: WakeCausingActor | null | undefined,
+  causingRunIds: readonly string[] = [],
 ): Promise<void> {
   const actor = causingActor ?? null;
   for (const context of contexts) {
     delete context[WAKE_CAUSING_ACTOR_CONTEXT_KEY];
     delete context[WAKE_CAUSE_CONTEXT_KEY];
+    setOtherCausingRunIds(context, actor, causingRunIds);
   }
   if (!actor) return;
   for (const context of contexts) context[WAKE_CAUSE_CONTEXT_KEY] = { ...actor };

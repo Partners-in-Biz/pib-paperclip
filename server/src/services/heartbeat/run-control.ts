@@ -1,4 +1,4 @@
-import { wakeCausingActorFromActorRef } from "./causing-actor.js";
+import { causingRunIdsOfContext, wakeCausingActorFromActorRef } from "./causing-actor.js";
 import { instanceSettingsService } from "../instance-settings.js";
 import { writeDeferredExecutionWait } from "../deferred-execution-wait.js";
 import type { DeferredReceiptRecoveryOptions } from "../deferred-execution-notifications.js";
@@ -755,6 +755,7 @@ export function createHeartbeatRunControl(db: Db, dependencies: HeartbeatRunCont
       await enqueueWakeup(run.agentId, { source: wake.source as WakeupOptions["source"], triggerDetail: (wake.triggerDetail ?? undefined) as WakeupOptions["triggerDetail"],
         reason, payload, contextSnapshot: context,
         causingActor: wakeCausingActorFromActorRef({ actorType: "user", actorId: requestedByActorId }, "unattributed"),
+        replayedCausingRunIds: causingRunIdsOfContext(parseObject(parseObject(wake.payload)._paperclipWakeContext)),
         requestedByActorType: "user", requestedByActorId,
         queuedCommentRequestId: wake.id,
         idempotencyKey: `remote-stop-comment:${run.id}:${wake.id}` }, wake.id);
@@ -870,6 +871,7 @@ export function createHeartbeatRunControl(db: Db, dependencies: HeartbeatRunCont
     delete deliveryPayload.queuedCommentInterrupt;
     await enqueueWakeup(wake.agentId, {
       causingActor: { type: "user", userId: actorId },
+      replayedCausingRunIds: causingRunIdsOfContext(parseObject(payload._paperclipWakeContext)),
       source: "on_demand", triggerDetail: "manual", reason: "issue_commented",
       payload: deliveryPayload, contextSnapshot: response
         ? { ...parseObject(payload._paperclipWakeContext), issueId, triggeredBy: "board", actorId,
@@ -903,6 +905,7 @@ export function createHeartbeatRunControl(db: Db, dependencies: HeartbeatRunCont
     if (!issueId) return;
     await enqueueWakeup(wake.agentId, { source: "on_demand", triggerDetail: "manual", reason: "task_retry",
       causingActor: { type: "user", userId: intent.actorId },
+      replayedCausingRunIds: causingRunIdsOfContext(parseObject(wake.payload?._paperclipWakeContext)),
       requestedByActorType: "user", requestedByActorId: intent.actorId, taskRetryRequestId: wake.id,
       payload: { issueId }, contextSnapshot: { issueId, triggeredBy: "board", actorId: intent.actorId,
         responsibleUserId: intent.actorId },

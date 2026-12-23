@@ -10,6 +10,7 @@ import {
   type IssueAccessPeopleSource,
 } from "@paperclipai/db";
 import { isUuidLike } from "@paperclipai/shared";
+import { readOtherCausingRunIds } from "./heartbeat/causing-actor.js";
 import { loadRunBoundIssue } from "./issue-creation-source.js";
 import { wakeCauseOfRun } from "./run-plugin-caller.js";
 
@@ -222,7 +223,8 @@ export interface RunPeopleAtCall {
  * its wake's task), the person who caused its wake, and the people stored at
  * classing: the run's own class person and the class person and wake person of
  * each run it took links over from (retried run, helper parent, causing agent
- * run), so that runWorksFor is always a subset (PAR-20421).
+ * run), so that runWorksFor is always a subset (PAR-20421). The causing runs of
+ * other wakes that folded into this run count as causing runs (PAR-22389).
  * Company-scoped: a run of another company is null (no people). An agent wake
  * that names no causing run counts as an unreadable causing run.
  */
@@ -247,7 +249,7 @@ export async function runPeopleAtCall(
 
   let unreadableSourceRun = cause.type === "agent" && !cause.runId;
   const sourcePeople: Array<string | null> = [];
-  for (const sourceId of classingSourceRunIds(run, context, cause)) {
+  for (const sourceId of countedSourceRunIds(run, context, cause)) {
     const [source] = isUuidLike(sourceId)
       ? await tx.select({
           id: heartbeatRuns.id, companyId: heartbeatRuns.companyId, agentId: heartbeatRuns.agentId,
@@ -416,6 +418,21 @@ function classingSourceRunIds(
 }
 
 /**
+ * `classingSourceRunIds` plus the causing runs of the wakes that folded into
+ * this run and are not its wake cause (PAR-22389). For classing and the reader
+ * at call time only: they limit the run, but it does not work for their
+ * people, so `runWorksFor` must not read them.
+ */
+function countedSourceRunIds(
+  run: { id: string; retryOfRunId: string | null },
+  context: Record<string, unknown> | null,
+  cause: Awaited<ReturnType<typeof wakeCauseOfRun>>,
+): string[] {
+  return distinctIds([...classingSourceRunIds(run, context, cause), ...readOtherCausingRunIds(context)])
+    .filter((id) => id !== run.id);
+}
+
+/**
  * F21, run classing: in the classing transaction the run takes over the links
  * of the run it continues or retries and of the agent run that caused its
  * wake (a helper run inherits), then links its wake's task.
@@ -424,6 +441,9 @@ function classingSourceRunIds(
  * causing agent run hands over only the links that pass on, so a task that run
  * only wrote on does not limit the runs it wakes. The current wake task of
  * every source always passes on, also when that source was never classed.
+ *
+ * PAR-22389: the causing run of another wake that folded into this run hands
+ * over its links as the causing agent run does.
  */
 export async function linkRunAtClassing(
   tx: LinkTx,
@@ -434,7 +454,7 @@ export async function linkRunAtClassing(
   if (!run) return;
   const context = (run.contextSnapshot ?? null) as Record<string, unknown> | null;
   const cause = await wakeCauseOfRun(tx, { ...run, contextSnapshot: context });
-  const sources = classingSourceRunIds(run, context, cause).filter((id) => isUuidLike(id));
+  const sources = countedSourceRunIds(run, context, cause).filter((id) => isUuidLike(id));
   const continued = new Set(continuedRunIds(run, context));
   // One entry per task over all sources: an upsert cannot hit the same row twice.
   const inherited = new Map<string, boolean>();
