@@ -450,7 +450,7 @@ describe.skipIf(!available)("a whole campaign in one proposal", () => {
     for (const l of shown) expect(l).not.toContain("\n");
   });
 
-  it("an approval sends the ads agent to run it, like any other change", async () => {
+  it("an approval opens one task to run it, like any other change", async () => {
     const { p } = await approved();
     expect((await w.issues()).filter((i) => i.originId === `ads-run:${p.id}`)).toHaveLength(1);
     expect((await proposalDetail(w.rt(), p.id)).next).toContain("execute-ad-change");

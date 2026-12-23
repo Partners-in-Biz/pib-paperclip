@@ -4,7 +4,7 @@
  */
 
 export const PLUGIN_ID = "partnersinbiz.ads";
-export const PLUGIN_VERSION = "0.12.0";
+export const PLUGIN_VERSION = "0.13.0";
 /** Managed project that holds PiB's own ads work (a client's work goes in the client's own project). */
 export const ADS_PROJECT_KEY = "ads";
 export const ADS_ROLE_KEY = "ads-manager";
@@ -109,7 +109,7 @@ export const ADS_ORIGINS = {
   approval: "ads-approval:",
   /** The Account Manager asks the client to sign off (CRM client action): `ads-client-ask:<proposalId>`. */
   clientAsk: "ads-client-ask:",
-  /** Run an approved change (the ads agent calls `execute-ad-change`): `ads-run:<proposalId>`. */
+  /** Run an approved change (the Operator calls `execute-ad-change`): `ads-run:<proposalId>`. */
   run: "ads-run:",
   /** An anomaly for the ads agent: `ads-alert:<alertId>`. */
   alert: "ads-alert:",

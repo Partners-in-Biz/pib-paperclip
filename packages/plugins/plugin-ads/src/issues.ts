@@ -7,6 +7,7 @@ import { createWorkIssue, linkedAgentId, ownerUserFor, resolveClientProjectId, r
 import { scopeOfKey } from "./domain.js";
 import { ADS_HIRE_ROLE } from "./hire.js";
 import { ADS_ORIGINS, ADS_PROJECT_KEY, PLUGIN_ID, type ScopeKey } from "./platforms.js";
+import { oneLine } from "./proposal-text.js";
 
 export const ORIGIN_KIND = `plugin:${PLUGIN_ID}` as const;
 
@@ -41,6 +42,14 @@ export async function adsAssignee(ctx: PluginContext, companyId: string): Promis
   const agent = await adsAgent(ctx, companyId);
   if (agent.active && agent.agentId) return { assigneeAgentId: agent.agentId, via: "ads" };
   const route = await routeWork(ctx, companyId, []).catch(() => null);
+  if (route?.assigneeAgentId) return { assigneeAgentId: route.assigneeAgentId, via: route.via };
+  if (route?.assigneeUserId) return { assigneeUserId: route.assigneeUserId, via: "owner" };
+  return { via: "none" };
+}
+
+/** Running an approved change: the Operator, else the owner. Not the ads agent: it proposes, and has no right to `execute-ad-change`. */
+export async function runAssignee(ctx: PluginContext, companyId: string): Promise<AdsAssignee> {
+  const route = await routeWork(ctx, companyId, ["operator"]).catch(() => null);
   if (route?.assigneeAgentId) return { assigneeAgentId: route.assigneeAgentId, via: route.via };
   if (route?.assigneeUserId) return { assigneeUserId: route.assigneeUserId, via: "owner" };
   return { via: "none" };
@@ -104,7 +113,7 @@ export async function openIssueOnce(
   const create = (projectId: string | null | undefined) =>
     createWorkIssue(ctx, {
       companyId: input.companyId,
-      title: input.title.slice(0, 200),
+      title: oneLine(input.title).slice(0, 200),
       description: input.description,
       originKind: ORIGIN_KIND,
       originId: input.originId,

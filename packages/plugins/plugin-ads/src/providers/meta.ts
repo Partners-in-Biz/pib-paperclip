@@ -603,6 +603,18 @@ export const metaProvider: AdsProvider = {
     return { spendCapMinor, adSets };
   },
 
+  /**
+   * `minimum_budgets` gives one row per currency, in the same minor units as `daily_budget`, with a figure per way of being billed. We use
+   * `min_daily_budget_imp`: a whole campaign's ad set always bills by impressions, and any objective may, so it is the lowest figure that can be
+   * right. The click and video figures would refuse campaigns Meta accepts.
+   */
+  async minimumDailyBudget(env, token, account) {
+    const rows = await pages<Record<string, unknown>>(env, token, `/${actId(account.externalId)}/minimum_budgets`, { fields: "currency,min_daily_budget_imp" }, "Meta minimum budgets");
+    const minimum = int(rows.find((r) => str(r.currency).toUpperCase() === account.currency.toUpperCase())?.min_daily_budget_imp);
+    if (minimum <= 0) throw new ProviderError(`Meta gave no minimum daily budget for ${account.currency}.`);
+    return minimum;
+  },
+
   async campaignHealth(env, token, account, campaignExternalIds): Promise<CampaignHealth[]> {
     if (campaignExternalIds.length === 0) return [];
     const campaignRows = await get<Page<Record<string, unknown>>>(

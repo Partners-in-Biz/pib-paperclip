@@ -8,6 +8,7 @@ import { AdsError } from "../src/domain.js";
 import { executeProposal } from "../src/execute.js";
 import { ProviderError } from "../src/providers/http.js";
 import { recordReview, recordSignoff, sweepProposals } from "../src/proposals.js";
+import { proposalDetail } from "../src/records.js";
 import { runtimeFromRaw } from "../src/runtime.js";
 import { embeddedAvailable, startPg, type Pg } from "./helpers/pg.js";
 import { ADS_AGENT, COMPANY, NOW, OWNER, REVIEWER, UI_BASE, settings, world, type World } from "./helpers/world.js";
@@ -65,6 +66,8 @@ describe.skipIf(!available)("running an approved change", () => {
     expect((await w.issues()).find((i) => i.id === run.id)).toMatchObject({ status: "done" });
     // The new campaign shows up after the follow-up read, paused, and is not switched on by the same change.
     expect(w.mock.campaigns["ext-1"]!.find((c) => c.name === "Spring leads")).toMatchObject({ status: "paused" });
+    // Whoever reads the proposal now is told to verify, not to run it.
+    expect((await proposalDetail(w.rt(), id)).next).toMatch(/do not call execute-ad-change.*Check the campaign/);
     // The approval cannot run it again.
     expect(await refusal(executeProposal(w.rt(), agent, { proposalId: id, approvalId }))).toMatchObject({ code: "not_approved" });
     expect(w.mock.writes).toHaveLength(1);

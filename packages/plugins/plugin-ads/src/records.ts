@@ -327,11 +327,11 @@ function nextStep(p: ProposalRow, missing: string[]): string {
     case "in_review":
       return p.review_state === "pending" ? "Waiting for the Reviewer, then a person." : `Waiting for a person's yes${missing.length ? ` (still needed: ${missing.join(", ")})` : ""}.`;
     case "approved":
-      return "Approved. execute-ad-change with this proposalId and the approvalId, if changes are switched on for the scope; otherwise a person makes the change and marks it done.";
+      return "Approved. If changes are switched on for the scope, the Operator runs it from its run task (execute-ad-change, once, with this proposalId and the approvalId) or a person presses Run it now; otherwise a person makes the change and marks it done. The ads agent does not run it.";
     case "cleared":
       return "The copy is cleared. Use it in a create_campaign proposal.";
     case "executed":
-      return "Done. Check the campaign in the next sync and comment what changed.";
+      return "Done: it has run, so do not call execute-ad-change. Check the campaign in the next sync and comment what changed.";
     case "failed":
       if (p.kind === "create_campaign_set") return "It did not complete, the approval is used up and nothing is retried by itself. Read execution: created has what exists in Meta (all created paused), step is the call that may or may not have happened, mismatches is what differs from the approval. Tell the owner. The campaign cannot be resumed until the owner or an admin clears this change on the Ads page.";
       return "It did not complete and the approval is used up. Read error, tell the owner what happened, and propose again only if it is still wanted.";

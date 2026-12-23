@@ -231,7 +231,7 @@ export async function adsSetupStatus(ctx: PluginContext, companyId: string, now 
       "Google: also tick The connection may change ads and connect again (Google's one sign-in permission reads and changes; this switch is what keeps the connection read-only until you want otherwise).",
       "Open Ads -> Budgets and switch Allow changes on for each scope you trust the process for (a cap must be set first).",
     ],
-    agentNext: "After a person approves a change, the agent runs it with the approval id; the plugin re-checks everything and refuses with a reason when something is off.",
+    agentNext: "After a person approves a change, the Operator runs it with the approval id; the plugin re-checks everything and refuses with a reason when something is off.",
   });
 
   return { ...base, items };

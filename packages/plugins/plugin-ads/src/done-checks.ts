@@ -27,7 +27,7 @@ async function alertDone(ctx: PluginContext, issue: { companyId: string; originI
 async function runDone(ctx: PluginContext, issue: { companyId: string; originId: string | null }): Promise<DoneCheckResult> {
   const p = await getProposal(ctx, issue.companyId, idOf(issue.originId, ADS_ORIGINS.run));
   if (!p || p.status !== "approved") return { done: true };
-  return { done: false, missing: ["The approved change has not run. Call `execute-ad-change` with the proposalId and the approvalId from `get-ad-proposal`, or comment why it cannot run (the plugin's refusal says why) and ask the owner once."] };
+  return { done: false, missing: ["The approved change has not run. Read `get-ad-proposal`; if it still says approved, call `execute-ad-change` once with the proposalId and the approvalId it shows. If the plugin refuses or you are denied the tool, comment why once and leave this open for a person: do not ask for a grant."] };
 }
 
 async function clientAskDone(ctx: PluginContext, issue: { companyId: string; originId: string | null }): Promise<DoneCheckResult> {
