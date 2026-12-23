@@ -62,7 +62,7 @@ const PLATFORM_HINT: Partial<Record<SocialPlatform, string>> = {
   x: "User authentication settings: OAuth 2.0, type Web App (confidential client).",
   tiktok: "Products: Login Kit and Content Posting API. To let TikTok pull videos (PULL_FROM_URL), give the R2 bucket a custom domain, verify it under URL properties in the TikTok app, then add it to Verified media domains.",
   youtube: "Google Cloud OAuth client (Web application) with the YouTube Data API v3 enabled.",
-  pinterest: "Pinterest developer app with pins:write and boards:read.",
+  pinterest: "Pinterest developer app with pins:write, boards:read and boards:write.",
   reddit: "Create a 'web app' at reddit.com/prefs/apps.",
   dribbble: "Dribbble application. Upload scope needs Dribbble approval.",
 };

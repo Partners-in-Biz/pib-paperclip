@@ -15,7 +15,7 @@ import { count, guard, images, optionalCount, requireCode, videos } from "./comm
 
 const PROD_API = "https://api.pinterest.com/v5";
 const SANDBOX_API = "https://api-sandbox.pinterest.com/v5";
-export const PINTEREST_SCOPES = ["boards:read", "pins:read", "pins:write", "user_accounts:read"];
+export const PINTEREST_SCOPES = ["boards:read", "boards:write", "pins:read", "pins:write", "user_accounts:read"];
 
 export function pinterestApiBase(env: ProviderEnv): string {
   return env.app.useSandbox ? SANDBOX_API : PROD_API;

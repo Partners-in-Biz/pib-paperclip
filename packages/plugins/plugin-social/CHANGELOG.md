@@ -1,5 +1,10 @@
 # Social changelog
 
+## 0.40.7
+
+- Pinterest sign-in now asks for `boards:write`, which Pinterest requires to create a Pin (PAR-23324). An account connected earlier must be reconnected to get it. A saved `platforms.pinterest.scopes` setting still replaces the defaults, so it needs `boards:write` too.
+- No migration, no new capability. Rollback: deploy 0.40.6.
+
 ## 0.40.6
 
 - Pinterest API sandbox: when **Use the Pinterest API sandbox** is enabled and `GET /v5/boards` returns no boards, automatically create `"Sandbox Test Board"` via `POST /v5/boards` so connecting works without manual API setup.
