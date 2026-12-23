@@ -1851,7 +1851,7 @@ export async function loadSnapshot(ctx: PluginContext, viewer: Viewer, params: R
     linkedinPagesConfigured = false;
   }
   const mediaBase = (config.raw.r2 as { publicMediaBaseUrl?: unknown } | undefined)?.publicMediaBaseUrl;
-  const shown = <T extends { url: string }>(m: T): T => ({ ...m, url: displayMediaUrl(m.url, mediaBase) });
+  const shown = <T extends { url: string }>(m: T): T => ({ ...m, url: displayMediaUrl(m.url, mediaBase, viewer.companyId) });
   return {
     space,
     scope: scope ? formatClientParam(scope) : null,
