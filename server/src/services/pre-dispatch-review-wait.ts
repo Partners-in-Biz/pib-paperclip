@@ -26,13 +26,17 @@ const staleDispatchReconciliationExemptions = {
 } satisfies Record<QueuedRunStalenessErrorCode, boolean>;
 const staleDispatchErrorCodes = Object.entries(staleDispatchReconciliationExemptions)
   .filter(([, exempt]) => exempt).map(([errorCode]) => errorCode);
+// Written by the host's pib-hygiene-guard when it cancels a queued run. It is not
+// a queued-run gate code, so it stays outside the map above.
+const externalDispatchCancellationErrorCodes = ["hygiene_guard"];
+const neverStartedDispatchErrorCodes = [...staleDispatchErrorCodes, ...externalDispatchCancellationErrorCodes];
 
 /** A dispatch cancellation is not an interrupted provider attempt. Historical
  * rows need no new receipt, but every retained execution reference must agree. */
 export function neverStartedDispatchCancellationPredicate() {
   return and(
     eq(heartbeatRuns.runtimeMode, "legacy"), eq(heartbeatRuns.status, "cancelled"),
-    inArray(heartbeatRuns.errorCode, staleDispatchErrorCodes),
+    inArray(heartbeatRuns.errorCode, neverStartedDispatchErrorCodes),
     isNotNull(heartbeatRuns.finishedAt),
     noRetainedExecutionPredicate(),
   );
@@ -65,12 +69,19 @@ export function isPreDispatchReviewWait(
     (finalResponseWait || (run.controllerBootId === null && run.controllerLeaseExpiresAt === null && run.executionStage === null));
 }
 
+/** A host script's cancellation of a run that never started. The code only
+ * selects the row; the retained-evidence proof decides. */
+export async function isNeverStartedExternalCancellation(db: Db, run: Run): Promise<boolean> {
+  return externalDispatchCancellationErrorCodes.some(errorCode => errorCode === run.errorCode) &&
+    await isPreDispatchReviewWaitVerified(db, run);
+}
+
 /** The row receipt is a candidate, not permission to discard conflicting
  * retained execution or cleanup evidence. Historical false holds must be
  * checked against the same evidence that gates explicit user admission. */
 export async function isPreDispatchReviewWaitVerified(db: Db, run: Run): Promise<boolean> {
   if (run.runtimeMode === "legacy" && run.status === "cancelled" && run.finishedAt !== null &&
-      staleDispatchErrorCodes.some(errorCode => errorCode === run.errorCode) &&
+      neverStartedDispatchErrorCodes.some(errorCode => errorCode === run.errorCode) &&
       [run.startedAt, run.runtimeModeResolvedAt, run.processPid, run.processGroupId, run.processStartedAt,
         run.nativeIssueId, run.nativeSessionId, run.sessionIdAfter, run.controllerBootId,
         run.controllerLeaseExpiresAt, run.executionStage].every(value => value === null) &&
