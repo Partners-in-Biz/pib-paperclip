@@ -57,6 +57,9 @@ export function memoryAnnouncements(now: () => Date): AnnouncementStore & { rows
     async open(companyId, sprintId) {
       return [...rows.values()].filter((r) => r.companyId === companyId && (r.status === "waiting" || r.status === "stuck") && (!sprintId || r.sprintId === sprintId)).map((r) => ({ ...r }));
     },
+    async sent(companyId, sprintId) {
+      return [...rows.values()].filter((r) => r.companyId === companyId && r.sprintId === sprintId && r.status === "sent").map((r) => ({ ...r }));
+    },
     async update(companyId, key, patch) {
       const row = rows.get(key);
       if (!row || row.companyId !== companyId) return;

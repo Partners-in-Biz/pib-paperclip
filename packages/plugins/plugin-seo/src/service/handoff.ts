@@ -10,6 +10,9 @@
  * - a sign-off approved with a pull request waits for its merge task;
  * - the page must answer 200 (fetched through the SSRF-guarded site fetcher);
  * - the payload carries the page's own summary (its meta description).
+ * One page gives one hand-off per sprint, whichever call queued it: a URL
+ * already sent is dropped, and a publish task with no linked row takes the
+ * key of the content row that has its URL.
  * Checks back off (10 minutes up to 6 hours). Three days without a 200 makes
  * it stuck: the Cockpit shows it and `today` tells the SEO agent, and it is
  * still checked daily. Events arrive at most once, so a sent key is re-sent
@@ -54,6 +57,16 @@ export function liveUrlFromEvidence(task: Pick<db.SprintTask, "evidence">, siteU
     if (host && (host === site || host.endsWith(`.${site}`))) return link;
   }
   return null;
+}
+
+/** One key per page: scheme, "www.", host case, a trailing slash and the #fragment do not make a new one. Pure. */
+export function pageKey(url: string): string {
+  try {
+    const u = new URL(url);
+    return `${u.hostname.replace(/^www\./, "")}${u.port ? `:${u.port}` : ""}${u.pathname.replace(/\/+$/, "")}${u.search}`;
+  } catch {
+    return url;
+  }
 }
 
 function publishedAt(date: string | null): string {
@@ -202,6 +215,20 @@ async function resolveTarget(env: Env, a: db.Announcement): Promise<{ target: Ta
   return { target: { url, title: task.title, keyword: null, publishedAt: task.completedAt ?? new Date().toISOString(), contentType: task.taskType === "pseo-comparison" ? "comparison" : null, sprint } };
 }
 
+/** The key under which this sprint already handed the page to Social, if it did. */
+async function sentKeyFor(env: Env, a: db.Announcement, url: string): Promise<string | null> {
+  const page = pageKey(url);
+  const sent = await env.announcements.sent(a.companyId, a.sprintId);
+  return sent.find((row) => row.key !== a.key && row.url && pageKey(row.url) === page)?.key ?? null;
+}
+
+/** The sprint's content row for this page: the hand-off goes out under its key. */
+async function contentRowFor(env: Env, a: db.Announcement, url: string): Promise<db.ContentItem | null> {
+  const page = pageKey(url);
+  const rows = await db.listContent(env.ctx.db, a.companyId, a.sprintId);
+  return rows.find((row) => row.targetUrl && pageKey(row.targetUrl) === page) ?? null;
+}
+
 /**
  * Check one announcement and send it when the change is live. Never throws.
  * Updates the row: sent, waiting (next check backs off), stuck or dropped.
@@ -238,6 +265,23 @@ export async function processAnnouncement(env: Env, a: db.Announcement): Promise
     }
     if ("wait" in resolved) return await wait(resolved.wait);
     const { target } = resolved;
+    const drop = async (reason: string): Promise<AnnounceResult> => {
+      await store.update(a.companyId, a.key, { status: "dropped", url: target.url, last_error: reason });
+      return { key: a.key, status: "dropped", reason };
+    };
+    const sentAs = await sentKeyFor(env, a, target.url);
+    if (sentAs) return await drop(`This page was already handed off to Social in this sprint (${sentAs}).`);
+    if (!a.contentId) {
+      const row = await contentRowFor(env, a, target.url);
+      if (row) {
+        const handedOver = await queueAndCheck(env, a.companyId, { key: `seo:content:${row.id}`, sprintId: a.sprintId, contentId: row.id, taskId: a.taskId, waitTaskId: a.waitTaskId });
+        // Not queued: this one stays waiting and tries again.
+        if (handedOver) {
+          await drop(`Handed off under the page's content row (${handedOver.key}).`);
+          return handedOver;
+        }
+      }
+    }
     const page = await checkPage(env, target.url);
     if ("error" in page) return await wait(`It could not be fetched: ${page.error}.`, null, target.url);
     if (page.status !== 200) return await wait(`It answers ${page.status}, not 200: the deploy may not be done.`, page.status, target.url);

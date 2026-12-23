@@ -13,6 +13,7 @@ export interface AnnouncementStore {
   waitingOn(companyId: string, taskId: string): Promise<db.Announcement[]>;
   recentlySent(companyId: string): Promise<db.Announcement[]>;
   open(companyId: string, sprintId?: string): Promise<db.Announcement[]>;
+  sent(companyId: string, sprintId: string): Promise<db.Announcement[]>;
   update(companyId: string, key: string, patch: Record<string, unknown>): Promise<void>;
 }
 
@@ -24,6 +25,7 @@ export function sqlAnnouncementStore(sql: db.SeoDb): AnnouncementStore {
     waitingOn: (companyId, taskId) => db.announcementsWaitingOn(sql, companyId, taskId),
     recentlySent: (companyId) => db.recentlySentAnnouncements(sql, companyId),
     open: (companyId, sprintId) => db.openAnnouncements(sql, companyId, sprintId),
+    sent: (companyId, sprintId) => db.sentAnnouncements(sql, companyId, sprintId),
     update: async (companyId, key, patch) => {
       await db.updateAnnouncement(sql, companyId, key, patch);
     },
