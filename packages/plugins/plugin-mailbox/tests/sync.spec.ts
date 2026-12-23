@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { MAIL_EVENTS } from "@partnersinbiz/pib-plugin-kit";
+import { HANDOFF_EVENTS, MAIL_EVENTS } from "@partnersinbiz/pib-plugin-kit";
 import { rememberClientProjects } from "@partnersinbiz/pib-plugin-kit";
 import { replyIssueClient, runSyncJob, syncAccount, type SyncStats } from "../src/gmail/sync.js";
 import { checkReplyThread } from "../src/done-checks.js";
@@ -147,6 +147,80 @@ describe("sync-mailbox", () => {
     // Still open and awake: the new mail goes on the issue as a comment, no second wake.
     expect(host.comments).toHaveLength(1);
     expect(host.comments[0]!.body).toContain("gm_acc-1_q2");
+  });
+});
+
+describe("the steps after triage", () => {
+  type Step = "suppress" | "lane bounce check" | "lead" | "reply issue" | "mail.received";
+
+  /** Six mails in one sync (two opt-outs, two new leads, two client questions), with every step's outside effect written down in the order it happens. */
+  async function syncAndRecord(coldLane: boolean) {
+    const t = setup({ ...JEV_CONFIG, triageIssueAssignee: "agent-42" });
+    t.account.cold_lane = coldLane;
+    t.store.crm.push({ kind: "company", id: "co-1", name: "Client Co", domain: "client.co.za", emails: ["ann@client.co.za", "bob@client.co.za"], accountIds: [] });
+    t.gmail.jevResponse = (body) => {
+      const text = JSON.stringify(body);
+      const category = text.includes("Question") ? "client" : text.includes("Quote") ? "lead" : "other";
+      return jevAnswers({
+        category: { type: "choice", choice: category, probabilities: { [category]: 0.92 }, confidence: 0.92 },
+        urgency: { type: "score", score: 1, probabilities: { "1": 1 }, confidence: 0.6 },
+        needs_reply: { type: "noul", noul: category === "other" ? 0.05 : 0.95 },
+        phishing: { type: "noul", noul: 0.01 },
+      })();
+    };
+    // Mixed on purpose: a step that ran mail by mail, instead of over all mail, would show.
+    t.gmail.addMessage({ id: "client-1", headers: { From: "ann@client.co.za", Subject: "Question one" }, snippet: "Can you look at this?" });
+    t.gmail.addMessage({ id: "lead-1", headers: { From: "new1@prospect.co.za", Subject: "Quote one" }, snippet: "We are interested in a new site" });
+    t.gmail.addMessage({ id: "stop-1", headers: { From: "stop1@list.co.za", Subject: "Re: Offer" }, snippet: "unsubscribe" });
+    t.gmail.addMessage({ id: "client-2", headers: { From: "bob@client.co.za", Subject: "Question two" }, snippet: "Can you look at this?" });
+    t.gmail.addMessage({ id: "lead-2", headers: { From: "new2@prospect.co.za", Subject: "Quote two" }, snippet: "We are interested in a new site" });
+    t.gmail.addMessage({ id: "stop-2", headers: { From: "stop2@list.co.za", Subject: "Re: Offer" }, snippet: "unsubscribe" });
+
+    const steps: Array<{ step: Step; of: string }> = [];
+    const upsert = t.store.upsertSuppression.bind(t.store);
+    t.store.upsertSuppression = async (input) => {
+      steps.push({ step: "suppress", of: input.email });
+      return upsert(input);
+    };
+    const query = t.host.ctx.db.query.bind(t.host.ctx.db);
+    t.host.ctx.db.query = async <T,>(sql: string, params?: unknown[]) => {
+      if (sql.includes(".cold_mailboxes")) steps.push({ step: "lane bounce check", of: "acc-1" });
+      return query<T>(sql, params);
+    };
+    const create = t.host.ctx.issues.create.bind(t.host.ctx.issues);
+    t.host.ctx.issues.create = async (input) => {
+      steps.push({ step: "reply issue", of: String(input.originId) });
+      return create(input);
+    };
+    const emit = t.host.ctx.events.emit.bind(t.host.ctx.events);
+    t.host.ctx.events.emit = async (name, companyId, payload) => {
+      const key = String((payload as { key?: unknown }).key);
+      if (name === HANDOFF_EVENTS.leadCaptured) steps.push({ step: "lead", of: key });
+      if (name === MAIL_EVENTS.received) steps.push({ step: "mail.received", of: key });
+      return emit(name, companyId, payload);
+    };
+    const stats = (await syncAccount(t.env, await t.loaded(), t.account, await t.run())) as SyncStats;
+    return { stats, order: steps.map((entry) => entry.step), of: (step: Step) => steps.filter((entry) => entry.step === step).map((entry) => entry.of).sort() };
+  }
+
+  it.each([
+    ["an ordinary mailbox", false],
+    ["a cold lane mailbox", true],
+  ])("run in this order for %s: suppression, lead hand-off, reply issues without the handed-off leads, mail.received", async (_name, coldLane) => {
+    const { stats, order, of } = await syncAndRecord(coldLane);
+    expect(order).toEqual([
+      ...Array<Step>(2).fill("suppress"),
+      ...(coldLane ? (["lane bounce check"] as Step[]) : []),
+      ...Array<Step>(2).fill("lead"),
+      ...Array<Step>(2).fill("reply issue"),
+      ...Array<Step>(6).fill("mail.received"),
+    ]);
+    expect(of("suppress")).toEqual(["stop1@list.co.za", "stop2@list.co.za"]);
+    expect(of("lead")).toEqual(["mail:lead-1", "mail:lead-2"]);
+    // Both leads need a reply too: they have no issue only because the CRM took them.
+    expect(of("reply issue")).toEqual(["mailbox:reply:acc-1:t-client-1", "mailbox:reply:acc-1:t-client-2"]);
+    expect(of("mail.received")).toEqual(["mail:client-1", "mail:client-2", "mail:lead-1", "mail:lead-2", "mail:stop-1", "mail:stop-2"]);
+    expect(stats).toMatchObject({ triaged: 6, suppressed: 2, leads: 2, issues: 2, emitted: 6 });
   });
 });
 
