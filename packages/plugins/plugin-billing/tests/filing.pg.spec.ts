@@ -102,6 +102,19 @@ describe.skipIf(!available)("paid invoice filing issue (postgres)", () => {
     expect(filingIssues()[0]!.description).toContain("Find the project with `partnersinbiz.crm:list-client-projects`");
   });
 
+  it("prints the client name, line description and client ref only inside inline code", async () => {
+    const ref = "ct` HOSTILEREF [now](evil.example)";
+    await seedClient(h, { id: ref, name: "Acme` HOSTILENAME [now](evil.example)", email: "ap@acme.test" });
+    const invoice = await sent(ref, "Work` HOSTILELINE [now](evil.example)");
+    await pay(invoice.id);
+    const body = filingIssues()[0]!.description!;
+    const prose = body.replace(/`[^`\n]*`/g, "");
+    for (const marker of ["HOSTILEREF", "HOSTILENAME", "HOSTILELINE"]) {
+      expect(body).toContain(marker);
+      expect(prose).not.toContain(marker);
+    }
+  });
+
   it("keeps the whole first line in the file name, without characters a file name cannot hold", async () => {
     const plain = await filedName("SA Exclusive Auctions platform: final payment on sign-off\nSecond line");
     expect(plain.name.slice(11)).toBe(`${plain.start}SA Exclusive Auctions platform final payment on sign-off (paid) v01.pdf`);

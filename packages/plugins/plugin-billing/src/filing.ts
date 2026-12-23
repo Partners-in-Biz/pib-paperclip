@@ -31,18 +31,18 @@ function fileTopic(description: string): string {
 function filingBody(input: { invoice: InvoiceRow; client: string; total: string; fileName: string; projectId: string | null }): string {
   const { invoice, client, total, fileName, projectId } = input;
   return [
-    `Invoice ${invoice.number} for ${client} (${total}) is paid. Save the invoice PDF to Drive.`,
+    `Invoice ${invoice.number} for \`${client}\` (${total}) is paid. Save the invoice PDF to Drive.`,
     "",
     projectId
       ? `**Client project id:** \`${projectId}\``
-      : `**Client project id:** not found. Find the project with \`partnersinbiz.crm:list-client-projects\` (client ${invoice.customer_kind} \`${invoice.customer_ref}\`).`,
+      : `**Client project id:** not found. Find the project with \`partnersinbiz.crm:list-client-projects\` (client ${invoice.customer_kind} \`${safe(invoice.customer_ref)}\`).`,
     `**File name:** \`${fileName}\``,
     "",
     "**What to do:**",
     `1. Build the PDF into \`$PAPERCLIP_TMPDIR\` (\`drive_file_save\` refuses \`$TMPDIR\`): \`bash <pib-drive-saving skill dir>/scripts/drive-file.sh invoice-pdf ${invoice.id} <outFile>\``,
     "2. `partnersinbiz.crm:drive_folder_resolve` {entity_type: \"project\", entity_id: <project id>}. The path must be under `Clients/`. If it is under another branch, use another project of this client. If not_found, stop, comment \"client folder missing\" and hand the issue to the Head of Engineering. Do this before saving: `drive_file_save` creates a missing folder by itself.",
     `3. \`partnersinbiz.crm:drive_files_list\` {projectId, subfolder: "Contracts & Quotes", nameContains: "${invoice.number}"}. If the file name above is there, skip the save and report its id.`,
-    `4. \`partnersinbiz.crm:drive_file_save\` {projectId, subfolder: "Contracts & Quotes", fileKind: "client", mimeType: "application/pdf", path: <outFile>, name: "${fileName}"}. If it answers with a jobId, poll \`partnersinbiz.crm:drive_transfer_status\` until done.`,
+    `4. \`partnersinbiz.crm:drive_file_save\` {projectId, subfolder: "Contracts & Quotes", fileKind: "client", mimeType: "application/pdf", path: <outFile>, name: <the File name above>}. If it answers with a jobId, poll \`partnersinbiz.crm:drive_transfer_status\` until done.`,
     "5. Run `drive_files_list` again as a read-back, then close with the file name and the Drive id (`driveFileId` from the save, or the id inside the listed file's url), never a link.",
     "",
     "**Filing rules:**",
