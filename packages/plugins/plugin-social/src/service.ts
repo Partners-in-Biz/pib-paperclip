@@ -127,7 +127,7 @@ import {
 } from "./domain.js";
 import { experimentOptions, growthEnv, missingHookTag, planExperimentTag, writeExperimentTag } from "./growth/service.js";
 import { replyToInboxItem } from "./inbox.js";
-import { assetOut, foreignMedia, mediaFromAssetIds } from "./media.js";
+import { assetOut, displayMediaUrl, foreignMedia, mediaFromAssetIds } from "./media.js";
 import { providerFor } from "./oauth/registry.js";
 import {
   ALL_PLATFORMS,
@@ -1850,6 +1850,8 @@ export async function loadSnapshot(ctx: PluginContext, viewer: Viewer, params: R
   } catch {
     linkedinPagesConfigured = false;
   }
+  const mediaBase = (config.raw.r2 as { publicMediaBaseUrl?: unknown } | undefined)?.publicMediaBaseUrl;
+  const shown = <T extends { url: string }>(m: T): T => ({ ...m, url: displayMediaUrl(m.url, mediaBase) });
   return {
     space,
     scope: scope ? formatClientParam(scope) : null,
@@ -1873,10 +1875,13 @@ export async function loadSnapshot(ctx: PluginContext, viewer: Viewer, params: R
       return { platform, label: PLATFORM_LABELS[platform], mode: CONNECT_MODE[platform], configured: status.configured, missing: status.missing };
     }),
     accounts: accounts.filter((a) => accountVisible(viewer, a)).map(publicAccount),
-    posts: posts.filter((p) => postVisible(viewer, p)).map((p) => postOut(p, byPost.get(p.id) ?? [], accountMap)),
+    posts: posts.filter((p) => postVisible(viewer, p)).map((p) => {
+      const out = postOut(p, byPost.get(p.id) ?? [], accountMap);
+      return { ...out, media: out.media.map(shown) };
+    }),
     notScheduledDue72h,
     templates: templates.map((t) => ({ id: t.id, name: t.name, body: t.body, platform: t.platform })),
-    media: media.map(assetOut),
+    media: media.map((row) => shown(assetOut(row))),
     feeds: feeds.map(feedOut),
     inbox: inbox.map(inboxOut),
     experiments,

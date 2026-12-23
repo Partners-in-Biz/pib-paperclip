@@ -42,7 +42,7 @@ import {
 import { SOCIAL_MEDIA_MIME, xReplyIntentUrl } from "../platforms.js";
 import { AgentBox } from "./agent.js";
 import { MediaViewer } from "./media-viewer.js";
-import { Thumb, uploadToR2 } from "./composer.js";
+import { Thumb, uploadToR2, usePagedMedia } from "./composer.js";
 import { Banner, Card, chipStyle, ExternalLink, fmtDate, ignore, Muted, PlatformBadge, platformLabel, Row, scopeName, scopeParams, SmallButton } from "./parts.js";
 import { ACCOUNT_TONE, countDelta, destinationSegments, liftTrend, platformIndex, postSegments, problemSummary, publishedSeries, recentActivity, toneOf, upcoming } from "./series.js";
 import { lacksDestination } from "../readiness.js";
@@ -376,6 +376,7 @@ export function MediaTab({ snapshot, run }: { snapshot: Snapshot; run: RunAction
   const [viewing, setViewing] = useState<number | null>(null);
   // This scope's media only; uploads and imports belong to it.
   const assets = snapshot.media;
+  const grid = usePagedMedia(assets);
   return (
     <div style={{ display: "grid", gap: 12 }}>
       {viewing !== null ? <MediaViewer items={assets} start={viewing} onClose={() => setViewing(null)} /> : null}
@@ -408,12 +409,13 @@ export function MediaTab({ snapshot, run }: { snapshot: Snapshot; run: RunAction
       </Card>
       {assets.length === 0 ? <EmptyState icon={Package} title="No media yet" description="Upload images and videos to reuse them in posts." /> : (
         <div style={{ display: "flex", gap: 10, flexWrap: "wrap" }}>
-          {assets.map((asset) => (
+          {grid.shown.map((asset) => (
             <div key={asset.id} style={{ display: "grid", gap: 4, width: 84 }}>
               <Thumb asset={asset} onClick={() => setViewing(assets.indexOf(asset))} />
               <Muted style={{ fontSize: 10, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{asset.name}</Muted>
             </div>
           ))}
+          {grid.more}
         </div>
       )}
     </div>

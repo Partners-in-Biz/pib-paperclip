@@ -61,6 +61,17 @@ function assetOut(row: MediaAssetRow) {
 
 export { assetOut };
 
+/**
+ * The address the page loads a file from. Files stored before the bucket had its own domain
+ * keep their r2.dev link, which Cloudflare rate-limits (PAR-23145): with a custom public
+ * media URL set, show the same object through it. Stored rows are not changed.
+ */
+export function displayMediaUrl(url: string, publicMediaBaseUrl: unknown): string {
+  const base = typeof publicMediaBaseUrl === "string" ? publicMediaBaseUrl.trim().replace(/\/+$/, "") : "";
+  if (!/^https:\/\//i.test(base)) return url;
+  return url.replace(/^https:\/\/pub-[0-9a-f]+\.r2\.dev(?=\/)/i, () => base);
+}
+
 function optionalNumber(value: unknown): number | null {
   if (value == null || value === "") return null;
   const n = Number(value);
