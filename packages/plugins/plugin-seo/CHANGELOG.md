@@ -1,5 +1,9 @@
 # SEO changelog
 
+## 0.65.4
+
+- One "Repurpose for social" hand-off per live URL per sprint (PAR-23415). `complete-task` on a publish task with no linked content row now uses the key of the row that has the same URL, and a page already sent is not sent again under another key. Scheme, `www.`, host case and a trailing slash do not make a new page. Keys already sent are unchanged. No migration. Rollback: deploy 0.65.3.
+
 ## 0.65.3
 
 - A call limited to a person's own companies now names that person when the run is someone else's, with the way out (take the task over, or change access in Setup under People). Who is allowed or refused is unchanged (PAR-22316, kit 0.58.1).

@@ -2746,6 +2746,15 @@ export async function recentlySentAnnouncements(db: SeoDb, companyId: string, li
   return rows.map(announcementFrom);
 }
 
+/** Everything a sprint has sent, so one page is handed off once. */
+export async function sentAnnouncements(db: SeoDb, companyId: string, sprintId: string): Promise<Announcement[]> {
+  const rows = await db.query(
+    `SELECT ${ANNOUNCEMENT_SELECT} FROM ${t("announcements")} WHERE company_id = $1 AND sprint_id = $2 AND status = 'sent' ORDER BY sent_at`,
+    [companyId, sprintId],
+  );
+  return rows.map(announcementFrom);
+}
+
 /** Waiting and stuck announcements, for `today` and the Cockpit (one sprint, or the whole company). */
 export async function openAnnouncements(db: SeoDb, companyId: string, sprintId?: string): Promise<Announcement[]> {
   const rows = await db.query(
