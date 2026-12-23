@@ -265,6 +265,7 @@ import { refuseOwnColumns, refuseOwnFields } from "./own-fields.js";
 import { companyPrefix, crmLink, refOf } from "./refs.js";
 import { contactAssignee } from "./mail.js";
 import { onNewsletterSendResult, purgeSettledSignupMails } from "./newsletter-send-result.js";
+import { onSpeedToLeadDraftResult, purgeClosedSpeedToLeadDrafts } from "./speed-to-lead-draft-result.js";
 import { GROWTH_PARTNERS_ROUTE } from "./growth-partner-tools.js";
 import { GROWTH_PARTNER_TOOL_NAMES, growthPartnersSnapshot, includeExitedQuery, runGrowthPartnerTool } from "./growth-partners-store.js";
 import { publishAllSetupStatus, recordFullShare, rememberCompany, setupStatus } from "./setup-status.js";
@@ -522,8 +523,8 @@ const plugin = definePlugin({
     ctx.jobs.register("open-due-steps", () => trackJob(ctx, "open-due-steps", () => openDueSteps(ctx)));
     ctx.jobs.register("redeliver-mail", async () => {
       await trackJob(ctx, "redeliver-mail", async () => {
-        const result = { ...(await redeliverMail(ctx)), signupMailsCleared: await purgeSettledSignupMails(ctx) };
-        if (result.emitted || result.failed || result.handedOver || result.signupMailsCleared) ctx.logger.info("CRM mail redelivery", result);
+        const result = { ...(await redeliverMail(ctx)), signupMailsCleared: await purgeSettledSignupMails(ctx), leadDraftsCleared: await purgeClosedSpeedToLeadDrafts(ctx) };
+        if (result.emitted || result.failed || result.handedOver || result.signupMailsCleared || result.leadDraftsCleared) ctx.logger.info("CRM mail redelivery", result);
       });
     });
     ctx.events.on(pluginEvent(PIB_PLUGINS.seo, SIGNOFF_EVENT), (event) => onSignoffEvent(ctx, event).catch((error) => ctx.logger.info("CRM sign-off event failed", { error: String(error) })));
@@ -583,6 +584,8 @@ const plugin = definePlugin({
     ctx.events.on(pluginEvent(PIB_PLUGINS.mailbox, MAIL_EVENTS.sendResult), (event) => onCareSendResult(ctx, event));
     // The answer for a newsletter confirmation mail (keys crm:nl:...).
     ctx.events.on(pluginEvent(PIB_PLUGINS.mailbox, MAIL_EVENTS.sendResult), (event) => onNewsletterSendResult(ctx, event));
+    // The answer for a speed-to-lead draft request (keys crm:stl-draft:...).
+    ctx.events.on(pluginEvent(PIB_PLUGINS.mailbox, MAIL_EVENTS.draftResult), (event) => onSpeedToLeadDraftResult(ctx, event));
     ctx.jobs.register("emit-recent", () => trackJob(ctx, "emit-recent", () => emitForAllCompanies(ctx, 1800)));
     ctx.jobs.register("emit-all", () => trackJob(ctx, "emit-all", () => emitForAllCompanies(ctx, null)));
     ctx.jobs.register("sales-daily", async () => {

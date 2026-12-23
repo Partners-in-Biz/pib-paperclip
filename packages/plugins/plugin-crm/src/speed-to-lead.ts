@@ -15,6 +15,7 @@ import { PLUGIN_ID } from "./namespace.js";
 import { originFor } from "./origins.js";
 import { approvalLink, requestApproval, type MailApprovalHooks, type MailDraft } from "./outbound.js";
 import type { ClientKind } from "./refs.js";
+import { STL_DRAFT_PREFIX } from "./speed-to-lead-draft-result.js";
 
 const AF_MARKERS =
   /\b(asseblief|baie\s+dankie|dankie|goeie\s+dag|goeiemôre|goeiemore|ek\s+wil|ek\s+soek|hoeveel|pryslys|kwotasie|besigheids|webwerf)\b/i;
@@ -373,7 +374,7 @@ export async function onLeadStoredForSpeedToLead(ctx: PluginContext, input: Spee
 
   const config = await readConfig(ctx, input.companyId).catch(() => ({} as Record<string, unknown>));
   const mailDraft: MailDraftRequested = {
-    key: `crm:stl-draft:${opened.approvalId}`,
+    key: `${STL_DRAFT_PREFIX}${opened.approvalId}`,
     from: typeof config.mailFrom === "string" && config.mailFrom.includes("@") ? config.mailFrom.trim() : null,
     to: draft.to.map((a) => ({ email: a.email, name: a.name ?? null })),
     subject: draft.subject,
