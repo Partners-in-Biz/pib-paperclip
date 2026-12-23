@@ -126,6 +126,6 @@ describe("the guard carries the marker from the grant, never from the resolver",
     const noGrant = fake({}, () => ["agri"]);
     expect((await noGrant.call("list-backlinks", [OTHER])).error).toMatch(/Access refused/);
     // Rollback guard: a row that is not `scoped` (company-brief; the memory rows before PAR-20716) keeps today's refusal.
-    expect((await g.call("company-brief", [STEAN])).error).toMatch(/limited to your own companies/);
+    expect((await g.call("company-brief", [STEAN])).error).toMatch(/limited to their own companies/);
   });
 });

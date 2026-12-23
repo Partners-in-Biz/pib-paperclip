@@ -324,13 +324,20 @@ export const routeRefusal = (reason: string, code?: string): PluginApiResponse =
  * The tool refusal text (PAR-19884). A run carries everyone on its tasks, not only the person it works for: when
  * someone else on that list is the one refused, the text names him (user id), so nobody reads it as the run's own
  * person (an owner) being limited. The fix then is the other person's access, or an owner taking the task over.
+ * `OWN_COMPANIES` is the exception (PAR-23029): the tool has no own-companies form, so no setting helps.
  */
 export function toolRefusalText(r: { refused: string; userId?: string | null; userIds?: readonly string[] }, caller: AccessCaller): string {
   const runPerson = caller.onBehalfOf?.userId ?? null;
   if (r.userIds && r.userIds.length > 1) {
     return `Access refused: more than one person on this run's tasks has limited access (users ${r.userIds.join(", ")}) (${r.refused}). An owner can take the task over to remove them from it, or change their access in Setup under People.`;
   }
-  if (r.userId && caller.onBehalfOf?.people && r.userId !== runPerson) {
+  const other = Boolean(r.userId && caller.onBehalfOf?.people && r.userId !== runPerson);
+  if (r.refused === OWN_COMPANIES) {
+    return other
+      ? `Access refused: another person on this run's tasks (user ${r.userId}) is limited to their own companies, and this tool does not support that yet. It needs a plugin change. An owner can take the task over to remove him from it.`
+      : "Access refused: the person this run works for is limited to their own companies, and this tool does not support that yet. It needs a plugin change.";
+  }
+  if (other) {
     return `Access refused: another person on this run's tasks (user ${r.userId}) may not do this (${r.refused}). An owner can take the task over to remove him from it, or change his access in Setup under People.`;
   }
   return `Access refused: the person this run works for may not do this (${r.refused}). An owner can change it in Setup under People.`;

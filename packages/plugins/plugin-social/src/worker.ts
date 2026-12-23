@@ -8,6 +8,7 @@ import {
   jobCompanyIds,
   GROWTH_TOOL_NAMES,
   listManagedCrmCompanyIds,
+  looksLikeInstruction,
   NOT_AMONG_YOUR_COMPANIES,
   ownCompaniesOf,
   ownCompanyRefusalText,
@@ -273,7 +274,7 @@ async function dispatchTool(ctx: PluginContext, viewer: Viewer, name: string, p:
     case "get-post":
       return getPostDetail(ctx, viewer, requiredString(p, "postId"));
     case "list-posts":
-      return listPostsRecord(ctx, viewer, p);
+      return (await listPostsRecord(ctx, viewer, p)).map(withholdFlaggedPost);
     case "validate-post":
       return validatePostRecord(ctx, viewer, requiredString(p, "postId"));
     case "attach-destination":
@@ -407,6 +408,18 @@ function socialGrowthToolsHost(ctx: PluginContext): GrowthToolsHost<Viewer> {
     },
   };
 }
+
+/**
+ * One post that reads like an instruction would make the tool gateway block the whole list (PAR-23029): it goes out as
+ * id, status and a marker, with none of its text. Tool path only; the page shows a person the post. Both forms the
+ * gateway scans are checked: `data` (keys sorted) and the `content` JSON.
+ */
+function withholdFlaggedPost<T extends { id: string; status: string }>(post: T): T | { id: string; status: string; withheld: string } {
+  if (!looksLikeInstruction(post) && !looksLikeInstruction(JSON.stringify(post, null, 2))) return post;
+  return { id: post.id, status: post.status, withheld: WITHHELD_POST_TEXT };
+}
+
+const WITHHELD_POST_TEXT = "[post withheld for safety; a person can read it on the Social page]";
 
 function toolContent(name: string, data: unknown): string {
   const json = JSON.stringify(data, null, 2) ?? "null";

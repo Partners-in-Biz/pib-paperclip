@@ -83,7 +83,7 @@ describe("an owner's agent run on SEO and Cockpit tools (PAR-19884)", () => {
     const cockpit = fake("partnersinbiz.cockpit", COCKPIT_TABLE);
     const out = await cockpit.call("memory-recall", [OWNER, CM]);
     expect(out.error).toBe(
-      `Access refused: another person on this run's tasks (user ${CM}) may not do this (Your access is limited to your own companies, and this is not yet limited that way). An owner can take the task over to remove him from it, or change his access in Setup under People.`,
+      `Access refused: another person on this run's tasks (user ${CM}) is limited to their own companies, and this tool does not support that yet. It needs a plugin change. An owner can take the task over to remove him from it.`,
     );
     expect(cockpit.seen).toEqual([]);
   });
@@ -91,7 +91,7 @@ describe("an owner's agent run on SEO and Cockpit tools (PAR-19884)", () => {
   it("a Client manager's own run is still refused, and the text says the run's person", async () => {
     const cockpit = fake("partnersinbiz.cockpit", COCKPIT_TABLE);
     const out = await cockpit.call("memory-recall", [CM], CM);
-    expect(out.error).toMatch(/^Access refused: the person this run works for may not do this \(Your access is limited to your own companies/);
+    expect(out.error).toBe("Access refused: the person this run works for is limited to their own companies, and this tool does not support that yet. It needs a plugin change.");
   });
 
   it("a non-scopable row under linked is refused for the Client manager, also next to the owner", async () => {
@@ -99,6 +99,8 @@ describe("an owner's agent run on SEO and Cockpit tools (PAR-19884)", () => {
     for (const people of [[CM], [OWNER, CM]]) {
       const out = await seo.call("update-settings", people, people[0]);
       expect(out.error).toContain("This item is company-wide and is not open under own companies");
+      // Every other refusal keeps its text (PAR-23029).
+      expect(out.error).toContain("in Setup under People");
     }
     expect(seo.seen).toEqual([]);
   });

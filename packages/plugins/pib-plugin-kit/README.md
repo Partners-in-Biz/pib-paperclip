@@ -220,6 +220,10 @@ Core keeps sending the run's person in `onBehalfOfUserId` for older kits, also f
 
 `outreach-verdict.ts` also has `isLooserRegime(from, to)` and the Campaigns → Cockpit contract for a looser rule: event `OUTREACH_LOOSEN_EVENT` (`outreach.loosen.requested`), effect key `OUTREACH_LOOSEN_EFFECT` (`campaigns.outreach-loosen`), and `parseOutreachLoosenRequest` (a `rule` with a two-letter country and two regimes, or a `gate` with two of `off`/`warn`/`enforce`; anything else is null). The card is built from these enums only.
 
+## Refusal text for a tool not open to own companies (0.59.1, PAR-23029)
+
+A person limited to his own companies who calls a tool with no `scoped` entry is told the tool does not support that yet and needs a plugin change. The text does not name Setup or People, because no setting there helps. All other refusal texts are unchanged.
+
 ## Budgets and rules to keep
 
 * Skills stay <= 18,000 characters; the Cockpit manual <= 16,000. The Cockpit Operator skill sits at 17,944 against its own test's 17,950, so the shared asking section was rewritten to grow by 3 characters only. Any further growth of `ASKING_SECTION` needs room made in the Cockpit skills first (move reference material into the skill's references).

@@ -1,5 +1,11 @@
 # Social changelog
 
+## 0.41.0
+
+- `list-posts` withholds a post that reads like an instruction to an AI on its own (PAR-23029): it comes back as `id`, `status` and a `withheld` marker, so the tool gateway no longer blocks the whole list. The Social page still shows the post in full. Only the gateway's text patterns are checked: a post its model classifier alone flags still blocks the list.
+- Kit 0.59.1: a tool that is not open to people limited to their own companies now says so, and no longer points to Setup.
+- No migration, no new capability. Rollback: deploy the version before this one.
+
 ## 0.40.0
 
 - One "Post by hand" card per scope per day (`hand-day:<own|company:<id>|contact:<id>|me:<userId>>:<day>`), in place of one per post (PAR-22483). It lists the waiting copies and what happened to the settled ones, closes when nothing on it waits, and reopens for a late copy. A personal copy is never on a company or client card.
