@@ -1,5 +1,11 @@
 # Cockpit changelog
 
+## 0.50.0
+
+- `access-check` reads the enabled tool policies before grants and profiles, as the gateway does, and names the deciding policy (PAR-23228). A policy that depends on the run answers "Unclear". Needs the access inventory script to send `policies`; until it does, answers are as before and a "No" says policies were not sent.
+- `access-request` works from the private task the calling run is bound to. The request has no parent or project and copies no title, reason or error from that task. Every other tool still answers "not found" for it.
+- New capability `issues.read.run-bound-private` (approve it on upgrade). No migration.
+
 ## 0.49.4
 
 - The ladder no longer raises an Unblock issue, or the next level, for a blocked issue while its assignee has a run queued or running on it (PAR-22552). The new issue became an open blocker, so the host claimed the waiting run last. No migration, no new capability. Rollback: deploy 0.49.3.

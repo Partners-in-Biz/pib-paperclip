@@ -38,6 +38,7 @@ import { ACCEPTANCE_TOOL_SET, runAcceptanceTool } from "./acceptance-tools.js";
 import { EVAL_TOOL_SET, runEvalTool } from "./eval-tools.js";
 import { buildSkillPolicy, isReflectionCoach } from "./skill-policy.js";
 import { ACCESS_TOOL_SET, accessOperatorFor, handleAccessInventory, runAccessTool } from "./access.js";
+import { ACCESS_TOOL_NAMES } from "./access-model.js";
 import { AGENT_TOOL_NAMES, runAgentTool } from "./agent-tools.js";
 import { REVIEW_FINDING_TOOL_SET, runReviewFindingTool } from "./review-findings.js";
 import { HARNESS_TOOL_SET, runHarnessTool } from "./harness-audit.js";
@@ -222,6 +223,24 @@ export async function governorTick(env: Env): Promise<{ tried: number; disabled:
 const GUARDS = new WeakMap<PluginContext, AccessGuard>();
 
 /** Registers everything; exported for tests. */
+/** `target` with some keys replaced; everything else is read live from it. */
+function overlay<T extends object>(target: T, keys: Partial<T>): T {
+  return new Proxy(target, { get: (t, key) => (key in keys ? keys[key as keyof T] : Reflect.get(t, key)) });
+}
+
+/** Reads as they were without the run-bound opt-in: a task only this run may read is "not found". */
+export function hideRunBoundPrivate(issues: Env["ctx"]["issues"]): Env["ctx"]["issues"] {
+  const open = (issueId: string, companyId: string) => issues.relations.get(issueId, companyId).then(() => true, () => false);
+  return overlay(issues, {
+    get: async (issueId, companyId) => {
+      const issue = await issues.get(issueId, companyId);
+      return issue && (await open(issue.id, companyId)) ? issue : null;
+    },
+    listAttachments: async (issueId, companyId) => ((await open(issueId, companyId)) ? issues.listAttachments(issueId, companyId) : []),
+    accessPeople: async (issueId, companyId) => ((await open(issueId, companyId)) ? issues.accessPeople(issueId, companyId) : null),
+  });
+}
+
 export function registerCockpit(ctx: PluginContext, env: Env = createEnv(ctx)): Env {
   // Every action, tool and API route goes through the access guard (PAR-12700). With the switch off it passes every call on.
   const guard = createAccessGuard(ctx, {
@@ -817,33 +836,37 @@ export function registerCockpit(ctx: PluginContext, env: Env = createEnv(ctx)): 
     }
   });
 
+  // `issues.read.run-bound-private` is for access-request alone (PAR-23228): every
+  // other tool could copy what it reads to a public place, so it keeps "not found".
+  const publicReadsOnly = overlay(env, { ctx: overlay(env.ctx, { issues: hideRunBoundPrivate(env.ctx.issues) }) });
   for (const tool of COCKPIT_TOOLS) {
+    const toolEnv = tool.name === ACCESS_TOOL_NAMES.request ? env : publicReadsOnly;
     guard.tool(tool.name, tool, async (params, run, check) => {
       // A tool call never waits long for the skill sync (kit `soon`).
       await env.skills.soon(run.companyId);
       const result = MEMORY_TOOL_NAMES.has(tool.name)
-        ? await runMemoryTool(env, tool.name, params, run, check)
+        ? await runMemoryTool(toolEnv, tool.name, params, run, check)
         : ACCESS_TOOL_SET.has(tool.name)
-          ? await runAccessTool(env, tool.name, params, run, check)
+          ? await runAccessTool(toolEnv, tool.name, params, run, check)
         : PAPER_TOOL_NAME_SET.has(tool.name)
-          ? await runPaperTool(env, tool.name, params, run)
+          ? await runPaperTool(toolEnv, tool.name, params, run)
         : AGENT_TOOL_NAMES.has(tool.name)
-          ? await runAgentTool(env, tool.name, params, run)
+          ? await runAgentTool(toolEnv, tool.name, params, run)
           : AGENT_READ_TOOL_NAMES.has(tool.name)
-            ? await runAgentReadTool(env, tool.name, params, run)
+            ? await runAgentReadTool(toolEnv, tool.name, params, run)
             : OPS_TOOL_SET.has(tool.name)
-              ? await runOpsTool(env, tool.name, params, run)
+              ? await runOpsTool(toolEnv, tool.name, params, run)
               : GROWTH_TOOL_SET.has(tool.name)
-                ? await runGrowthTool(env, tool.name, params, run)
+                ? await runGrowthTool(toolEnv, tool.name, params, run)
                 : ACCEPTANCE_TOOL_SET.has(tool.name)
-                  ? await runAcceptanceTool(env, tool.name, params, run)
+                  ? await runAcceptanceTool(toolEnv, tool.name, params, run)
                   : EVAL_TOOL_SET.has(tool.name)
-                    ? await runEvalTool(env, tool.name, params, run)
+                    ? await runEvalTool(toolEnv, tool.name, params, run)
                     : REVIEW_FINDING_TOOL_SET.has(tool.name)
-                      ? await runReviewFindingTool(env, tool.name, params, run)
+                      ? await runReviewFindingTool(toolEnv, tool.name, params, run)
                       : HARNESS_TOOL_SET.has(tool.name)
-                        ? await runHarnessTool(env, tool.name, params, run)
-                        : await runTool(env, tool.name, params, run);
+                        ? await runHarnessTool(toolEnv, tool.name, params, run)
+                        : await runTool(toolEnv, tool.name, params, run);
       // A daily brief posted the old way is the morning paper too (Cockpit → Paper), so the owner has one whatever the Operator's instructions say.
       if (tool.name === TOOL_NAMES.postBrief && !(result as { error?: unknown }).error) {
         try {

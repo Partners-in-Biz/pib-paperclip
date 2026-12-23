@@ -8,7 +8,7 @@ import { describe, expect, it } from "vitest";
 import { ensureLookupTools, readAccessSettings, runAccessTool, settleAccessRequests } from "../src/access.js";
 import { parseBindLine } from "../src/access-model.js";
 import { ORIGIN } from "../src/constants.js";
-import { createEnv, handleApiRoute, registerCockpit } from "../src/register.js";
+import { createEnv, handleApiRoute, hideRunBoundPrivate, registerCockpit } from "../src/register.js";
 import { COCKPIT_TOOLS } from "../src/tools.js";
 import { fakeCtx, fixedClock } from "./helpers/fake-ctx.js";
 
@@ -449,5 +449,89 @@ describe("the inventory route", () => {
     const pushed = await s.push();
     expect((pushed.body as { lookupToolsAddedTo: string[] }).lookupToolsAddedTo).toEqual([]);
     expect(s.grants.get(DEV)![1]).toEqual({ permissionKey: "tools:use", scope: { toolNames: [MEMORY] } });
+  });
+});
+
+describe("tool policies decide before grants and profiles", () => {
+  const policy = (name: string, policyType: string, selectors: Record<string, unknown>, more: Record<string, unknown> = {}) => ({
+    id: `33333333-0000-4000-8000-${String(name.length).padStart(12, "0")}`, name, policyType, priority: 100, createdAt: "2026-11-01T00:00:00.000Z", enabled: true, selectors, ...more,
+  });
+  const withPolicies = async (...policies: unknown[]) => {
+    const s = await setup({ inventory: false });
+    expect((await s.push({ ...INVENTORY, policies })).status).toBe(200);
+    return s;
+  };
+
+  it("says yes for a tool an allow policy names, and names the policy", async () => {
+    const s = await withPolicies(policy("Dev studio", "allow", { agentIds: [DEV], toolNames: [STUDIO] }));
+    const answer = await s.tool("access-check", { tool: STUDIO });
+    expect(answer.content).toContain('Yes. You (Dev) may use partnersinbiz.studio:studio-usage: the tool policy "Dev studio" allows it.');
+    expect(answer.data.toolAnswer).toMatchObject({ allowed: true, via: "policy", policy: "Dev studio" });
+    const again = await s.tool("access-request", { issueId: "PAR-100", kind: "tool", name: STUDIO, error: "denied" });
+    expect(again.error).toContain("Not needed");
+  });
+  it("still says no when the policy is for another agent or another tool", async () => {
+    const s = await withPolicies(policy("Ren only", "allow", { agentIds: [REN], toolNames: [STUDIO] }), policy("Dev crm", "allow", { agentId: DEV, toolName: CRM }));
+    const answer = await s.tool("access-check", { tool: STUDIO });
+    expect(answer.data.toolAnswer).toMatchObject({ allowed: false, verdict: "deny" });
+  });
+  it("says no when a block or approval policy wins over a grant", async () => {
+    const block = await withPolicies(policy("No memory", "block", { toolName: MEMORY }, { priority: 1 }), policy("All", "allow", {}));
+    const blocked = await block.tool("access-check", { tool: MEMORY });
+    expect(blocked.content).toMatch(/^No\. You \(Dev\) cannot use .* the tool policy "No memory" blocks it\./);
+    const held = await withPolicies(policy("Ask", "require_approval", { toolName: MEMORY }));
+    expect((await held.tool("access-check", { tool: MEMORY })).data.toolAnswer).toMatchObject({ allowed: false, verdict: "approval" });
+  });
+  it("does not say yes for a policy that depends on the run", async () => {
+    const s = await withPolicies(policy("One issue", "allow", { toolName: STUDIO, issueId: "task-9" }));
+    expect((await s.tool("access-check", { tool: STUDIO })).content).toMatch(/^Unclear\./);
+  });
+});
+
+describe("access-request from a private task (PAR-23228)", () => {
+  const ask = { issueId: "PAR-100", kind: "tool", name: STUDIO, error: "secret error text", why: "secret reason" };
+  /** The host: a private task's relations are "not found"; only the run bound to it may get it by id. */
+  async function privateHost(boundTo: string) {
+    const s = await setup();
+    const issues = s.ctx.issues;
+    const { get, relations } = { get: issues.get.bind(issues), relations: issues.relations.get.bind(issues.relations) };
+    issues.get = async (id, companyId) => {
+      const found = await get(id, companyId);
+      return found?.id === "task-1" && boundTo !== "task-1" ? null : found;
+    };
+    issues.relations.get = async (id, companyId) => {
+      if (id === "task-1") throw new Error("Issue not found");
+      return relations(id, companyId);
+    };
+    const list = issues.list.bind(issues);
+    issues.list = async (input) => (await list(input)).filter((i) => i.id !== "task-1");
+    return s;
+  }
+
+  it("opens a request for the run's own private task, with nothing private on it", async () => {
+    const s = await privateHost("task-1");
+    const result = await s.tool("access-request", ask);
+    expect(result.error).toBeUndefined();
+    const [request] = s.requests();
+    expect(request!.parentId ?? null).toBeNull();
+    expect(request!.projectId ?? null).toBeNull();
+    expect(request!.description).not.toMatch(/Deploy the SAGA site|secret error|secret reason/);
+    expect(result.data).toMatchObject({ created: true, blocked: false });
+    const decided = await s.tool("access-grant", { requestIssueId: request!.id, decision: "yes", reason: "Needed." }, PIB);
+    expect(decided.error).toBeUndefined();
+  });
+  it("says not found for another private task", async () => {
+    const s = await privateHost("task-other");
+    const result = await s.tool("access-request", ask);
+    expect(result.error).toMatch(/not found|No issue/i);
+    expect(s.requests()).toHaveLength(0);
+  });
+  it("keeps the run-bound private task hidden from every other tool", async () => {
+    const s = await privateHost("task-1");
+    const hidden = hideRunBoundPrivate(s.ctx.issues);
+    expect(await hidden.get("task-1", A)).toBeNull();
+    expect(await hidden.accessPeople("task-1", A)).toBeNull();
+    expect(await hidden.listAttachments("task-1", A)).toEqual([]);
+    expect((await hidden.get("queue", A))?.id).toBe("queue");
   });
 });
