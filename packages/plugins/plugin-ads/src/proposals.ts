@@ -45,7 +45,7 @@ import { videoAdInput } from "./providers/google-video-ad.js";
 import { assertMetaMinimum } from "./meta-minimum.js";
 import { assertPlatformCapsFor } from "./platformCaps.js";
 import { assertCampaignCap } from "./campaignCap.js";
-import { approvalIssueText, clientMessage, code, codeBlock, reviewerChecks } from "./proposal-text.js";
+import { approvalIssueText, clientMessage, code, codeBlock, oneLine, reviewerChecks } from "./proposal-text.js";
 import type { AdsRuntime } from "./runtime.js";
 import { APPROVAL_TTL_MS, PROPOSAL_TTL_MS, reviewStands, signoffState, type Role } from "./signoffs.js";
 import { isSpendRaising, ownerDelegateAgentId, ownerRouteOf } from "./owner-route.js";
@@ -155,7 +155,7 @@ async function openApproval(rt: AdsRuntime, p: ProposalRow, scope: ScopeRow, act
   const projectId = await projectForScope(rt.ctx, rt.companyId, scope.scope_key);
   const result = await openApprovalIssue(rt.ctx, {
     companyId: rt.companyId,
-    title: clip(`Approve ${PROPOSAL_KIND_LABELS[p.kind].toLowerCase()}: ${p.title} (${label})`, 200),
+    title: clip(oneLine(`Approve ${PROPOSAL_KIND_LABELS[p.kind].toLowerCase()}: ${p.title} (${label})`), 200),
     description: approvalIssueText(p, { scopeLabel: label, currency: scope.currency, signoffs: p.requires_signoffs, writesNote: writesNote(scope, p.kind, rt.config.writesEnabled) }),
     originKind: ORIGIN_KIND,
     originId: `${ADS_ORIGINS.approval}${p.id}`,
@@ -358,7 +358,7 @@ async function openRunIssue(rt: AdsRuntime, p: ProposalRow, scope: ScopeRow, cau
     companyId: rt.companyId,
     originId: `${ADS_ORIGINS.run}${p.id}`,
     title: clip(`Run the approved ad change: ${p.title}`, 200),
-    description: [`Approved: ${p.summary}`, "", ...steps].join("\n"),
+    description: [`Approved: ${code(p.summary)}`, "", ...steps].join("\n"),
     assignee: canRun ? await runAssignee(rt.ctx, rt.companyId) : await adsAssignee(rt.ctx, rt.companyId),
     projectId: await projectForScope(rt.ctx, rt.companyId, p.scope_key),
     wakeActor: cause ?? null,

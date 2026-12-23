@@ -7,6 +7,7 @@ import { createWorkIssue, linkedAgentId, ownerUserFor, resolveClientProjectId, r
 import { scopeOfKey } from "./domain.js";
 import { ADS_HIRE_ROLE } from "./hire.js";
 import { ADS_ORIGINS, ADS_PROJECT_KEY, PLUGIN_ID, type ScopeKey } from "./platforms.js";
+import { oneLine } from "./proposal-text.js";
 
 export const ORIGIN_KIND = `plugin:${PLUGIN_ID}` as const;
 
@@ -112,7 +113,7 @@ export async function openIssueOnce(
   const create = (projectId: string | null | undefined) =>
     createWorkIssue(ctx, {
       companyId: input.companyId,
-      title: input.title.slice(0, 200),
+      title: oneLine(input.title).slice(0, 200),
       description: input.description,
       originKind: ORIGIN_KIND,
       originId: input.originId,

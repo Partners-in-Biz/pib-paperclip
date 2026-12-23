@@ -20,6 +20,7 @@ import { assertSetsMayResume, setFailureText, type SetExecution } from "./campai
 import { assertApproverMaySetCap, assertCampaignSetStillHolds } from "./campaign-set.js";
 import { audit, consumeApproval, getAccount, getApproval, getCampaign, getConnection, getProposal, getScope, listApprovals, saveSetExecution, table, transitionProposal, updateProposal, type AccountRow, type ProposalRow } from "./db.js";
 import { AdsError, actorText, errorMessage } from "./domain.js";
+import { code } from "./proposal-text.js";
 import { markNeedsReconnect, tokenFor } from "./connections.js";
 import { closeRunIssue, note } from "./issues.js";
 import { scopePace } from "./pacing.js";
@@ -356,9 +357,9 @@ export async function executeProposal(rt: AdsRuntime, actor: ExecuteActor, input
   // A set that failed before it had a campaign gives its brief back.
   if (set && !ok) await releaseEndedBriefs(rt.ctx, rt.companyId);
   await audit(rt.ctx, rt.companyId, { actor: actorText(actor), action: ok ? "write.executed" : "write.failed", scopeKey: p.scope_key, subject: p.id, detail: { kind: p.kind, results: results.map((r) => ({ what: r.what, ok: r.ok, error: r.error })) } });
-  const summary = results.map((r) => `- ${r.ok ? "Done" : "Failed"}: ${r.what}${r.error ? ` (${r.error})` : ""}`).join("\n");
+  const summary = results.map((r) => `- ${r.ok ? "Done" : "Failed"}: ${code(r.what)}${r.error ? ` (${code(r.error)})` : ""}`).join("\n");
   await note(rt.ctx, rt.companyId, p.approval_issue_id, `${ok ? "**Executed.**" : "**Did not complete.**"}\n${summary}${set && !ok ? `\n\n${setFailureText(set)}` : ""}`);
-  await closeRunIssue(rt.ctx, rt.companyId, p.id, ok ? "Executed." : `Did not complete: ${wrong ?? "see the proposal"}. A person decides what next; nothing is retried by itself.`);
+  await closeRunIssue(rt.ctx, rt.companyId, p.id, ok ? "Executed." : `Did not complete: ${wrong ? code(wrong) : "see the proposal"}. A person decides what next; nothing is retried by itself.`);
   // Look at the account again so the new campaign or status shows up (best effort: the change already happened).
   for (const account of touched.values()) await syncAccount(rt, account, { days: 1 }).catch(() => undefined);
   return {

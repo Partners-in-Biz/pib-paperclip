@@ -34,7 +34,8 @@ const money = (minor: unknown, currency: string) => (typeof minor === "number" ?
 /** A kind nobody wrote words for must not reach an approver with another kind's words. */
 const noText = (kind: string) => new AdsError(`There is no approval text for a "${kind}" change, so it cannot be proposed.`, "text_unchecked");
 
-const oneLine = (v: unknown) => String(v).replace(/\s*[\r\n\v\f\u0085\u2028\u2029]+\s*/g, " / ");
+/** An issue title, or a line of its own: names from the ad platform can hold line breaks. */
+export const oneLine = (v: unknown) => String(v).replace(/\s*[\r\n\v\f\u0085\u2028\u2029]+\s*/g, " / ");
 
 /** The backticks that hold this text, one more than it has in a row itself. */
 const ticks = (text: string, least: number) => "`".repeat(Math.max(least, ...(text.match(/`+/g) ?? []).map((run) => run.length + 1)));
@@ -63,7 +64,7 @@ export function numberLines(p: ProposalRow, currency: string, where: "page" | "i
   const x = p.payload;
   const lines: string[] = [];
   if (p.kind === "create_campaign") {
-    lines.push(`Campaign: **${String(x.name)}** (${String(x.objective)}) on ${String(x.accountName)} (${String(x.platform)})`);
+    lines.push(`Campaign: **${free(x.name)}** (${String(x.objective)}) on ${free(x.accountName)} (${String(x.platform)})`);
     lines.push(`Daily budget: **${money(x.dailyBudgetMinor, currency)}**`);
     if (x.startDate || x.endDate) lines.push(`Runs: ${String(x.startDate ?? "from approval")} to ${String(x.endDate ?? "no end date")}${typeof x.totalCommitmentMinor === "number" ? ` (${money(x.totalCommitmentMinor, currency)} in total)` : ""}`);
     else lines.push("Runs: no end date (it keeps spending its daily budget until someone stops it)");
@@ -84,15 +85,15 @@ export function numberLines(p: ProposalRow, currency: string, where: "page" | "i
       lines.push(`Shows in: Google location ids ${video.locationIds.join(", ")}`);
     }
   } else if (p.kind === "change_budget") {
-    lines.push(`Campaign: **${String(x.campaignName)}** on ${String(x.accountName)} (${String(x.platform)}), currently ${String(x.campaignStatus)}`);
+    lines.push(`Campaign: **${free(x.campaignName)}** on ${free(x.accountName)} (${String(x.platform)}), currently ${String(x.campaignStatus)}`);
     lines.push(`Daily budget: ${money(x.currentDailyBudgetMinor, currency)} to **${money(x.newDailyBudgetMinor, currency)}**`);
   } else if (p.kind === "pause_campaign" || p.kind === "resume_campaign") {
     const targets = (Array.isArray(x.targets) ? x.targets : []) as CampaignTarget[];
     for (const t of targets.slice(0, 25)) {
-      lines.push(`${p.kind === "pause_campaign" ? "Pause" : "Resume"} **${t.campaignName}** on ${t.accountName} (${t.platform}), daily budget ${money(t.dailyBudgetMinor, currency)}${typeof t.spendMonthMinor === "number" ? `, spent this month ${money(t.spendMonthMinor, currency)}` : ""}`);
+      lines.push(`${p.kind === "pause_campaign" ? "Pause" : "Resume"} **${free(t.campaignName)}** on ${free(t.accountName)} (${t.platform}), daily budget ${money(t.dailyBudgetMinor, currency)}${typeof t.spendMonthMinor === "number" ? `, spent this month ${money(t.spendMonthMinor, currency)}` : ""}`);
     }
   } else if (p.kind === "create_ad_creative") {
-    lines.push(`Creative: **${String(x.name)}** on ${String(x.accountName)} (${String(x.platform)})`);
+    lines.push(`Creative: **${free(x.name)}** on ${free(x.accountName)} (${String(x.platform)})`);
     lines.push(`Page: ${String(x.pageId)}`);
     if (x.verticalImageHash) {
       const rest = PLACEMENT_NAMES.filter((n) => !VERTICAL_PLACEMENTS.includes(n));
@@ -108,7 +109,7 @@ export function numberLines(p: ProposalRow, currency: string, where: "page" | "i
     lines.push(`Link: ${String(x.link)}`);
     if (x.caption) lines.push(`Caption: ${free(x.caption)}`);
   } else if (p.kind === "create_ad") {
-    lines.push(`Ad: **${String(x.name)}** on ${String(x.accountName)} (${String(x.platform)})`);
+    lines.push(`Ad: **${free(x.name)}** on ${free(x.accountName)} (${String(x.platform)})`);
     const v = x.videoAd as { videoAssets: string[]; logoImageAsset: string; businessName: string; headlines: string[]; longHeadlines: string[]; descriptions: string[]; finalUrl: string } | undefined;
     if (v) {
       lines.push(`Ad group: ${String(x.adSetExternalId)} (Demand Gen video ad)`);
@@ -124,14 +125,14 @@ export function numberLines(p: ProposalRow, currency: string, where: "page" | "i
       lines.push("It is created **paused**; Meta reviews it before it can deliver.");
     }
   } else if (p.kind === "create_ad_group") {
-    lines.push(`Campaign: **${String(x.campaignName)}** on ${String(x.accountName)} (${String(x.platform)})`);
-    lines.push(`Ad group: **${String(x.name)}**`);
+    lines.push(`Campaign: **${free(x.campaignName)}** on ${free(x.accountName)} (${String(x.platform)})`);
+    lines.push(`Ad group: **${free(x.name)}**`);
     lines.push(`Max CPC bid: **${money(x.cpcBidMinor, currency)}**`);
     lines.push("It is created **paused**. Switching it on is a separate change.");
   } else if (p.kind === "create_responsive_search_ad") {
     const headlines = Array.isArray(x.headlines) ? x.headlines : [];
     const descriptions = Array.isArray(x.descriptions) ? x.descriptions : [];
-    lines.push(`Ad group: ${String(x.adGroupExternalId)} on ${String(x.accountName)}`);
+    lines.push(`Ad group: ${String(x.adGroupExternalId)} on ${free(x.accountName)}`);
     lines.push(`Headlines (${headlines.length}): ${headlines.map((h) => `"${String(h)}"`).join(", ")}`);
     lines.push(`Descriptions (${descriptions.length}): ${descriptions.map((d) => `"${String(d)}"`).join(", ")}`);
     lines.push(`Final URL: ${String(x.finalUrl)}`);
@@ -170,7 +171,7 @@ export function numberLines(p: ProposalRow, currency: string, where: "page" | "i
     });
     lines.push("Everything is created **paused**. Switching it on is a separate change with its own approval.");
   } else if (p.kind === "create_ad_set") {
-    lines.push(`Ad set: **${String(x.name)}** in **${String(x.campaignName)}** on ${String(x.accountName)} (${String(x.platform)})`);
+    lines.push(`Ad set: **${free(x.name)}** in **${free(x.campaignName)}** on ${free(x.accountName)} (${String(x.platform)})`);
     lines.push(typeof x.lifetimeBudgetMinor === "number" ? `Lifetime budget: **${money(x.lifetimeBudgetMinor, currency)}**` : "Budget: none of its own, it spends from the campaign's budget");
     if (x.startDate || x.endDate) lines.push(`Runs: ${String(x.startDate ?? "from approval")} to ${String(x.endDate ?? "no end date")}`);
     const platforms = Array.isArray(x.publisherPlatforms) ? (x.publisherPlatforms as string[]) : [];
@@ -281,7 +282,7 @@ export function approvalIssueText(p: ProposalRow, input: { scopeLabel: string; c
   return [
     `**${PROPOSAL_KIND_LABELS[p.kind]} for ${input.scopeLabel}**`,
     "",
-    p.summary,
+    code(p.summary),
     "",
     "## The numbers",
     ...numberLines(p, input.currency, "issue").map((l) => `- ${l}`),
