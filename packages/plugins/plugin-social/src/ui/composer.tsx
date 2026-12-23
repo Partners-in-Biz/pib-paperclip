@@ -110,7 +110,7 @@ export function Thumb({ asset, selected, order, onClick, onView }: { asset: { ur
         {asset.kind === "video" ? (
           <video src={asset.url} muted preload="metadata" style={{ width: "100%", height: "100%", objectFit: "cover" }} />
         ) : (
-          <img src={asset.url} alt="" style={{ width: "100%", height: "100%", objectFit: "cover" }} />
+          <img src={asset.url} alt="" loading="lazy" decoding="async" style={{ width: "100%", height: "100%", objectFit: "cover" }} />
         )}
         {asset.kind === "video" ? <span style={{ position: "absolute", left: 4, bottom: 4, fontSize: 10, padding: "1px 5px", borderRadius: 6, background: "rgba(0,0,0,.6)", color: "#fff" }}>▶ video</span> : null}
         {selected && order ? <span style={{ position: "absolute", right: 4, top: 4, fontSize: 11, width: 18, height: 18, borderRadius: 999, background: tokens.primary, color: tokens.primaryFg, display: "grid", placeItems: "center" }}>{order}</span> : null}
@@ -126,6 +126,19 @@ export function Thumb({ asset, selected, order, onClick, onView }: { asset: { ur
       ) : null}
     </div>
   );
+}
+
+/** Thumbnails a media grid renders at once: a library runs past 1000 files and every thumbnail is a request (PAR-23145). */
+export const MEDIA_PAGE = 48;
+
+/** The first pages of a media list, plus anything in `keep` further down, with a button for the next page. */
+export function usePagedMedia<T extends { id: string }>(items: T[], keep: string[] = []) {
+  const [limit, setLimit] = useState(MEDIA_PAGE);
+  const shown = items.filter((item, i) => i < limit || keep.includes(item.id));
+  const more = shown.length < items.length ? (
+    <SmallButton onClick={() => setLimit((n) => n + MEDIA_PAGE)}>Show more ({shown.length} of {items.length})</SmallButton>
+  ) : null;
+  return { shown, more };
 }
 
 export function Composer({ snapshot, post, run, onClose }: {
@@ -174,6 +187,7 @@ export function Composer({ snapshot, post, run, onClose }: {
       .map((m) => ({ id: m.assetId as string, url: m.url, kind: m.kind, name: m.altText ?? "Post media" }));
     return [...own, ...listed];
   }, [assets, extraAssets, post?.media]);
+  const picker = usePagedMedia(allAssets, mediaIds);
   const [viewing, setViewing] = useState<number | null>(null);
   // Approved, scheduled and failed posts go back to draft on save, never on opening or cancelling.
   const backToDraft = post ? editableViaDraft(post.status) : false;
@@ -345,9 +359,10 @@ export function Composer({ snapshot, post, run, onClose }: {
         </Row>
         {allAssets.length === 0 ? <Muted>No media yet. Upload images or an MP4.</Muted> : (
           <div style={{ display: "flex", gap: 8, flexWrap: "wrap", maxHeight: 200, overflow: "auto" }}>
-            {allAssets.map((asset) => (
+            {picker.shown.map((asset) => (
               <Thumb key={asset.id} asset={asset} selected={mediaIds.includes(asset.id)} order={mediaIds.indexOf(asset.id) + 1} onClick={() => toggleMedia(asset.id)} onView={() => setViewing(allAssets.indexOf(asset))} />
             ))}
+            {picker.more}
           </div>
         )}
       </div>
