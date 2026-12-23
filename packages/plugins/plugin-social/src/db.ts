@@ -1282,12 +1282,12 @@ export async function setDestinationIssue(ctx: PluginContext, postId: string, is
 
 /**
  * Park a claimed destination for a person to post by hand. Its issue id is cleared: an id left from an earlier
- * failure issue or a closed post-by-hand task must not stand in for a live task.
+ * failure issue or a closed card must not stand in for a live one. The job then puts the copy on its daily card.
  */
 export async function parkForHand(ctx: PluginContext, id: string): Promise<void> {
   await ctx.db.execute(
     `UPDATE ${table(ctx, "destinations")}
-        SET status = 'awaiting_manual', next_attempt_at = NULL, last_error = NULL, claim_token = NULL, issue_id = NULL,
+        SET status = 'awaiting_manual', next_attempt_at = NULL, last_error = NULL, claim_token = NULL, issue_id = NULL, hand_card_key = NULL,
             result = $2::jsonb, updated_at = now()
       WHERE id = $1 AND status <> 'published'`,
     [id, JSON.stringify({ ok: false, manual: true, awaiting: true, at: new Date().toISOString() })],
@@ -1315,24 +1315,91 @@ export async function skipAwaitingDestination(ctx: PluginContext, input: {
   return result.rowCount === 1;
 }
 
-/** Posts with a destination that waits for a person but has no task yet (the task could not be opened at the time). */
-export async function postsAwaitingHandWithoutIssue(ctx: PluginContext, limit = 50): Promise<Array<{ id: string; company_id: string }>> {
-  return ctx.db.query<{ id: string; company_id: string }>(
-    `SELECT DISTINCT p.id, p.company_id
+/** A hand-post copy with what its card shows. Account columns are null when the account is gone. */
+export interface HandCopyRow {
+  id: string;
+  post_id: string;
+  status: DestinationStatus;
+  issue_id: string | null;
+  external_url: string | null;
+  skipped_by_kind: SkippedByKind | null;
+  skipped_by_id: string | null;
+  skip_reason: string | null;
+  /** The post's time; for a post published without one, when the copy started to wait. */
+  slot: unknown;
+  body: string;
+  scope: PostRow["scope"];
+  owner_user_id: string | null;
+  client_kind: PostRow["client_kind"];
+  client_ref: string | null;
+  client_name: string | null;
+  platform: string | null;
+  account_name: string | null;
+  added_by: string | null;
+}
+
+/** When the copy started to wait (`parkForHand`); null on a row without it. */
+const HAND_SINCE = "CASE WHEN d.result->>'at' ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}T' THEN (d.result->>'at')::timestamptz END";
+const HAND_SLOT = `COALESCE(p.scheduled_at, ${HAND_SINCE}, d.updated_at)`;
+
+/** `where` is fixed SQL of this file; `$1` is the company. Oldest slot first. */
+function handCopies(ctx: PluginContext, where: string, params: unknown[]): Promise<HandCopyRow[]> {
+  return ctx.db.query<HandCopyRow>(
+    `SELECT d.id, d.post_id, d.status, d.issue_id, d.external_url, d.skipped_by_kind, d.skipped_by_id, d.skip_reason, ${HAND_SLOT} AS slot,
+            p.body, p.scope, p.owner_user_id, p.client_kind, p.client_ref, p.client_name,
+            a.platform, a.display_name AS account_name, a.created_by_user_id AS added_by
        FROM ${table(ctx, "destinations")} d
        JOIN ${table(ctx, "posts")} p ON p.id = d.post_id
-      WHERE d.status = 'awaiting_manual' AND d.issue_id IS NULL AND d.updated_at <= now() - interval '4 minutes'
-      LIMIT $1`,
-    [limit],
+       LEFT JOIN ${table(ctx, "accounts")} a ON a.id = d.account_id
+      WHERE d.company_id = $1 AND ${where}`,
+    params,
   );
 }
 
-/** Point a post's hand-post destinations at the task that asks a person to post them. */
-export async function setManualIssue(ctx: PluginContext, postId: string, issueId: string): Promise<void> {
+/** Copies that still wait more than `hours` after their slot, or after they started to wait when that was later (a late approval). */
+export function expiredHandCopies(ctx: PluginContext, companyId: string, hours: number, limit: number): Promise<HandCopyRow[]> {
+  return handCopies(ctx, `d.status = 'awaiting_manual' AND GREATEST(${HAND_SLOT}, ${HAND_SINCE}) < now() - make_interval(hours => $2::int) ORDER BY slot, d.id LIMIT $3`, [companyId, hours, limit]);
+}
+
+/**
+ * Waiting copies that are not on a daily card yet: new ones, and those from before 0.40.0 (no `hand_card_key`). Copies
+ * whose card failed go last, the longest-untried first, so they cannot use up the limit of every run.
+ */
+export function handCopiesWithoutCard(ctx: PluginContext, companyId: string, limit: number): Promise<HandCopyRow[]> {
+  return handCopies(ctx, "d.status = 'awaiting_manual' AND (d.hand_card_key IS NULL OR d.issue_id IS NULL) ORDER BY d.result->>'cardFailedAt' NULLS FIRST, slot, d.id LIMIT $2", [companyId, limit]);
+}
+
+/** Remember that the card of these copies failed just now: they go to the back of the queue. */
+export async function markHandCardFailed(ctx: PluginContext, companyId: string, ids: string[]): Promise<void> {
   await ctx.db.execute(
-    `UPDATE ${table(ctx, "destinations")} SET issue_id = $2, updated_at = now() WHERE post_id = $1 AND status = 'awaiting_manual' AND issue_id IS NULL`,
-    [postId, issueId],
+    `UPDATE ${table(ctx, "destinations")} SET result = COALESCE(result, '{}'::jsonb) || $2::jsonb
+      WHERE company_id = $1 AND status = 'awaiting_manual' AND id = ANY(${textArrayParam(3)})`,
+    [companyId, JSON.stringify({ cardFailedAt: new Date().toISOString() }), JSON.stringify(ids)],
   );
+}
+
+/** Every copy on one card, waiting or settled. */
+export function handCopiesOfCard(ctx: PluginContext, companyId: string, issueId: string): Promise<HandCopyRow[]> {
+  return handCopies(ctx, "d.issue_id = $2 AND d.status IN ('awaiting_manual', 'published', 'skipped') ORDER BY slot, d.id", [companyId, issueId]);
+}
+
+/** The cards that waiting copies point to. */
+export async function waitingHandCardIds(ctx: PluginContext, companyId: string): Promise<string[]> {
+  const rows = await ctx.db.query<{ issue_id: string }>(
+    `SELECT DISTINCT issue_id FROM ${table(ctx, "destinations")} WHERE company_id = $1 AND status = 'awaiting_manual' AND issue_id IS NOT NULL`,
+    [companyId],
+  );
+  return rows.map((r) => r.issue_id);
+}
+
+/** Put waiting copies on a daily card. A copy settled in the meantime keeps what it had. */
+export async function setHandCard(ctx: PluginContext, companyId: string, ids: string[], issueId: string, key: string): Promise<number> {
+  const result = await ctx.db.execute(
+    `UPDATE ${table(ctx, "destinations")} SET issue_id = $2, hand_card_key = $3, updated_at = now()
+      WHERE company_id = $1 AND status = 'awaiting_manual' AND id = ANY(${textArrayParam(4)})`,
+    [companyId, issueId, key, JSON.stringify(ids)],
+  );
+  return result.rowCount;
 }
 
 /** Reset failed destinations of a post for a manual retry. Published ones are never touched. */

@@ -82,6 +82,7 @@ describe.skipIf(!available)("skip a copy that waits to be posted by hand (postgr
       agents: { get: async () => null, list: async () => [] },
       issues: {
         list: async () => [],
+        get: async (id: string) => (id.startsWith("card-") ? { id, originId: `post-by-hand:${id}`, status: closed.includes(id) ? "done" : "todo" } : null),
         create: async (input: { title: string; description: string }) => (created.push(input), { id: `issue-${created.length}` }),
         createComment: async () => undefined,
         update: async (id: string, patch: { status?: string }) => void (patch.status === "done" && closed.push(id)),

@@ -5,10 +5,10 @@ import type { PluginContext } from "@paperclipai/plugin-sdk";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import type { SocialConfig } from "../src/config.js";
 import { cockpitSnapshot, socialFlows } from "../src/cockpit.js";
-import { deleteDisabledAccount, deleteJunkAccounts, duePostRefs, getPost, scopeSummary, postsAwaitingHandWithoutIssue, resetFailedDestinations, scheduledPostsWithoutWork, countNotScheduledDue72h } from "../src/db.js";
+import { deleteDisabledAccount, deleteJunkAccounts, duePostRefs, getPost, scopeSummary, resetFailedDestinations, scheduledPostsWithoutWork, countNotScheduledDue72h } from "../src/db.js";
 import { addManualAccountRecord, markDestinationPostedRecord, skipDestinationRecord } from "../src/manual.js";
 import { NAMESPACE } from "../src/namespace.js";
-import { publishPost } from "../src/publish.js";
+import { publishDueJob, publishPost } from "../src/publish.js";
 import { deletePostRecord, getPostDetail, listAccountsRecord, type Viewer } from "../src/service.js";
 import { defaultReadinessDeps } from "../src/readiness-escalation.js";
 import { validatePostRow } from "../src/validate.js";
@@ -31,7 +31,7 @@ describe.skipIf(!available)("manual accounts: add, publish hand-off, mark as pos
   let client: PgClient;
   let stop: () => Promise<void>;
   let ctx: PluginContext;
-  let issues: Array<{ title: string; assigneeUserId?: string }>;
+  let issues: Array<{ id: string; title: string; originKind: string; originId: string; status: string; assigneeUserId?: string }>;
   let closed: string[];
   let refuseIssues = false;
   const q = async (sql: string, params: unknown[] = []) => (await client.query(sql, params)).rows;
@@ -53,14 +53,20 @@ describe.skipIf(!available)("manual accounts: add, publish hand-off, mark as pos
         query: async (sql: string, params: unknown[] = []) => (await client.query(sql, params)).rows,
       },
       companies: { get: async () => ({ defaultResponsibleUserId: "owner-1" }) },
+      config: { get: async () => ({ timezone: "UTC" }) },
+      state: { get: async () => null, set: async () => undefined },
       issues: {
-        create: async (input: { title: string; assigneeUserId?: string }) => {
+        list: async (f: { originId?: string; status?: string; offset?: number }) => (f.offset ? [] : issues.filter((i) => (!f.originId || i.originId === f.originId) && (!f.status || i.status === f.status))),
+        get: async (id: string) => issues.find((i) => i.id === id) ?? null,
+        create: async (input: Omit<(typeof issues)[number], "id" | "status">) => {
           if (refuseIssues) throw new Error("the host refused the assignee");
-          issues.push(input);
-          return { id: `issue-${issues.length}` };
+          const issue = { ...input, id: `issue-${issues.length + 1}`, status: "todo" };
+          issues.push(issue);
+          return issue;
         },
         createComment: async () => undefined,
         update: async (id: string, patch: { status?: string }) => {
+          Object.assign(issues.find((i) => i.id === id) ?? {}, patch);
           if (patch.status === "done") closed.push(id);
         },
       },
@@ -75,6 +81,7 @@ describe.skipIf(!available)("manual accounts: add, publish hand-off, mark as pos
     await client.query(`DELETE FROM ${T("destinations")}; DELETE FROM ${T("posts")}; DELETE FROM ${T("accounts")}`);
   });
 
+  const job = () => publishDueJob(ctx, async () => undefined);
   async function seedPost(status: string, accountIds: string[]) {
     await client.query(
       `INSERT INTO ${T("posts")} (id, company_id, body, overrides, media, status, scheduled_at, scope, owner_user_id)
@@ -99,18 +106,19 @@ describe.skipIf(!available)("manual accounts: add, publish hand-off, mark as pos
     expect(listed.find((a) => a.id === added.id)).toMatchObject({ connected: true, manual: true });
   });
 
-  it("at the publish time the destination waits for a person, one task is opened, and the job leaves it alone", async () => {
+  it("at the publish time the destination waits for a person, the job opens one card, and leaves the post alone", async () => {
     const { id } = await addManualAccountRecord(ctx, viewer, { platform: "tiktok", handle: "@veloxmath" });
     await seedPost("scheduled", [id]);
     const post = (await getPost(ctx, "co", "p1"))!;
     expect((await validatePostRow(ctx, "co", post)).problems).toEqual([]);
 
     expect(await publishPost(ctx, config, "p1")).toEqual({ attempted: 1, published: 0 });
+    await job();
     const [d] = await dests();
     expect(d).toMatchObject({ status: "awaiting_manual", issue_id: "issue-1" });
     expect((await getPost(ctx, "co", "p1"))!.status).toBe("publishing");
     expect(issues).toHaveLength(1);
-    expect(issues[0]).toMatchObject({ title: "Post by hand: TikTok", assigneeUserId: "u1" });
+    expect(issues[0]).toMatchObject({ title: expect.stringMatching(/^Post by hand: \d{4}-\d\d-\d\d$/), assigneeUserId: "u1" });
 
     // Nothing is due any more and the post is not failed as "no work left".
     expect(await duePostRefs(ctx)).toEqual([]);
@@ -125,7 +133,7 @@ describe.skipIf(!available)("manual accounts: add, publish hand-off, mark as pos
   it("marking it as posted publishes the post, keeps the link and closes the task", async () => {
     const { id } = await addManualAccountRecord(ctx, viewer, { platform: "tiktok", handle: "@veloxmath" });
     await seedPost("scheduled", [id]);
-    await publishPost(ctx, config, "p1");
+    await job();
     await expect(markDestinationPostedRecord(ctx, agent, { postId: "p1", destinationId: "d1" })).rejects.toThrow(/person/);
     await expect(markDestinationPostedRecord(ctx, viewer, { postId: "p1", destinationId: "d1", url: "http://insecure.example" })).rejects.toThrow(/https/);
 
@@ -233,7 +241,7 @@ describe.skipIf(!available)("manual accounts: add, publish hand-off, mark as pos
   it("skipping keeps the copy with who, when and why: nothing is recorded as failed and the task closes", async () => {
     const { id } = await addManualAccountRecord(ctx, viewer, { platform: "tiktok", handle: "@veloxmath" });
     await seedPost("scheduled", [id]);
-    await publishPost(ctx, config, "p1");
+    await job();
     const detail = await skipDestinationRecord(ctx, viewer, { postId: "p1", destinationId: "d1", reason: "Not needed" });
     // It was the only destination: nothing went out, so the post is back to approved, and archived.
     expect(detail.status).toBe("approved");
@@ -261,23 +269,22 @@ describe.skipIf(!available)("manual accounts: add, publish hand-off, mark as pos
     await seedPost("scheduled", [id]);
     // It failed once for another reason and carries that failure issue's id; then it was reset for a retry.
     await client.query(`UPDATE ${T("destinations")} SET issue_id = 'old-failure-issue' WHERE id = 'd1'`);
-    await publishPost(ctx, config, "p1");
+    await job();
     const [d] = await dests();
     expect(d).toMatchObject({ status: "awaiting_manual", issue_id: "issue-1" });
     await markDestinationPostedRecord(ctx, viewer, { postId: "p1", destinationId: "d1" });
     expect(closed).toEqual(["issue-1"]);
   });
 
-  it("a task that could not be opened is opened by a later job run", async () => {
+  it("a card that could not be opened is opened by a later job run", async () => {
     const { id } = await addManualAccountRecord(ctx, viewer, { platform: "tiktok", handle: "@veloxmath" });
     await seedPost("scheduled", [id]);
     refuseIssues = true;
-    await publishPost(ctx, config, "p1");
-    expect((await dests())[0]).toMatchObject({ status: "awaiting_manual", issue_id: null });
-    expect(await postsAwaitingHandWithoutIssue(ctx)).toEqual([]);
-    await client.query(`UPDATE ${T("destinations")} SET updated_at = now() - interval '10 minutes' WHERE id = 'd1'`);
-    expect(await postsAwaitingHandWithoutIssue(ctx)).toEqual([{ id: "p1", company_id: "co" }]);
+    await job();
     refuseIssues = false;
+    expect((await dests())[0]).toMatchObject({ status: "awaiting_manual", issue_id: null });
+    await job();
+    expect((await dests())[0]).toMatchObject({ status: "awaiting_manual", issue_id: "issue-1" });
   });
 
   it("a published part blocks deleting the post; a hand-post panel is only given where a person can act", async () => {

@@ -30,6 +30,9 @@ import {
 import { DEFAULT_TIMEZONE, SOCIAL_PREFERENCES, validTimezone } from "./preferences.js";
 
 export { DEFAULT_TIMEZONE };
+const HAND_EXPIRY_DEFAULT = 72;
+const HAND_EXPIRY_MIN = 24;
+const HAND_EXPIRY_MAX = 720;
 export const DEFAULT_GRAPH_VERSION = "v21.0";
 export const DEFAULT_BLUESKY_PDS = "https://bsky.social";
 /** Where the client approval page answers unless the settings say otherwise (the service serves under /a/; ops/approval-server). */
@@ -228,6 +231,15 @@ export function buildInstanceConfigSchema(): JsonSchema {
         description: "On: every hour, a planned org post that is not scheduled within 72 h of its time gets an issue for its creator, then PiB at 24 h, then a card for the owner at 12 h. Off: nothing is opened; the calendar digest (06:00 and 14:00) lists what it would do, and readiness issues still open are closed.",
         default: false,
       },
+      handPostExpiryHours: {
+        type: "integer",
+        title: "Skip a hand-post after (hours)",
+        description: `A copy that waits for a person to post it by hand is skipped this many hours after its slot. Nothing is posted, and it can still be marked as posted. 0 switches it off; otherwise ${HAND_EXPIRY_MIN} to ${HAND_EXPIRY_MAX}. Default ${HAND_EXPIRY_DEFAULT}.`,
+        default: HAND_EXPIRY_DEFAULT,
+        minimum: 0,
+        maximum: HAND_EXPIRY_MAX,
+        not: { minimum: 1, maximum: HAND_EXPIRY_MIN - 1 },
+      },
       allowAgentReplies: {
         type: "boolean",
         title: "Agents may send inbox replies",
@@ -300,6 +312,8 @@ export interface SocialConfig {
   allowAgentReplies: boolean;
   /** The readiness escalation (72 h creator, 24 h PiB, 12 h owner card). Host settings form only; off unless saved as true. */
   readinessEscalation: boolean;
+  /** Hours after its slot a copy that waits for a person is skipped; 0 = never. */
+  handPostExpiryHours: number;
   /** Scope keys that may have a delegated approver. Host settings form only (an instance admin saves it); never a preference. Empty = none. */
   delegatableScopes: string[];
   /** The client approval page's base address (settings, else the default), no trailing slash. */
@@ -338,6 +352,12 @@ function hasValue(value: unknown): boolean {
 function int(value: unknown, fallback: number): number {
   const n = typeof value === "number" ? value : Number(value);
   return Number.isInteger(n) && n > 0 ? n : fallback;
+}
+
+/** 0 = off, else 24 to 720. A value the settings form would refuse (written another way) goes to the nearest limit, or the default. Pure. */
+export function handExpiryHours(value: unknown): number {
+  if (typeof value !== "number" || !Number.isInteger(value) || value < 0) return HAND_EXPIRY_DEFAULT;
+  return value === 0 ? 0 : Math.min(HAND_EXPIRY_MAX, Math.max(HAND_EXPIRY_MIN, value));
 }
 
 const DELEGATABLE_SCOPE = /^(own|company:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/;
@@ -457,6 +477,7 @@ export function socialConfigFrom(ctx: PluginContext, companyId: string, raw: Rec
     timezone: str(raw.timezone) ?? DEFAULT_TIMEZONE,
     allowAgentReplies: raw.allowAgentReplies === true,
     readinessEscalation: raw.readinessEscalation === true,
+    handPostExpiryHours: handExpiryHours(raw.handPostExpiryHours),
     delegatableScopes: parseDelegatableScopes(raw.delegatableScopes),
     approvalBaseUrl: (str(raw.approvalBaseUrl) ?? DEFAULT_APPROVAL_BASE).replace(/\/+$/, ""),
     approvalBaseUrlSet: Boolean(str(raw.approvalBaseUrl)),

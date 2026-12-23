@@ -13,8 +13,8 @@
  * 5. Roll the post up to published / partially_published / failed and open
  *    one issue on the first final failure.
  * 6. A manual account has no publishing link: its destination moves to
- *    `awaiting_manual` and one task asks a person to post it by hand. The
- *    post stays `publishing` until that person marks it as posted.
+ *    `awaiting_manual` and the post stays `publishing` until a person marks
+ *    it as posted. Then `hand-cards.ts` runs: expiry, daily cards, sweep.
  */
 import { randomUUID } from "node:crypto";
 import type { PluginContext } from "@paperclipai/plugin-sdk";
@@ -38,8 +38,6 @@ import {
   getPost,
   isManual,
   parkForHand,
-  postsAwaitingHandWithoutIssue,
-  getAccountsByIds,
   iso,
   postMedia,
   postOverrides,
@@ -48,7 +46,6 @@ import {
   saveDestinationOutcome,
   scheduledPostsWithoutWork,
   setDestinationIssue,
-  setManualIssue,
   setPostFailureIssue,
   setPostOutcome,
   setPostStatus,
@@ -58,7 +55,8 @@ import {
   type PostRow,
 } from "./db.js";
 import { assertDestination, liveCopies, needsRefreshBeforePublish, nextDestinationState, rollupPostStatus, SocialError } from "./domain.js";
-import { openManualPostIssue, openPublishFailureIssue } from "./issues.js";
+import { runHandCards, type HandCardsSummary } from "./hand-cards.js";
+import { openPublishFailureIssue } from "./issues.js";
 import { parseRedditUrl, parseTweetUrl } from "./post-target.js";
 import { graphemeLength } from "./oauth/providers/bluesky.js";
 import { xWeightedLength } from "./oauth/providers/x.js";
@@ -297,13 +295,11 @@ export async function publishPost(ctx: PluginContext, config: SocialConfig, post
   const claimed = await claimDestinations(ctx, postId, claimToken);
   const accounts = new Map<string, AccountRow | null>();
   let published = 0;
-  const byHand: Array<{ destination: DestinationRow; account: AccountRow }> = [];
   for (const destination of claimed) {
     const { outcome, account, manual } = await publishDestination(ctx, config, post, destination);
     accounts.set(destination.account_id, account);
     if (manual && account) {
       await parkForHand(ctx, destination.id);
-      byHand.push({ destination, account });
       continue;
     }
     const next = nextDestinationState(destination.attempts, { ok: outcome.ok, retryable: outcome.retryable });
@@ -323,7 +319,6 @@ export async function publishPost(ctx: PluginContext, config: SocialConfig, post
       },
     });
   }
-  if (byHand.length) await ensureManualIssue(ctx, companyId, post, byHand);
   await settlePost(ctx, companyId, postId, accounts);
   return { attempted: claimed.length, published };
 }
@@ -348,54 +343,23 @@ async function holdBack(ctx: PluginContext, companyId: string, post: PostRow, re
   }
 }
 
-/**
- * One post-by-hand task per post. A destination that came due later joins the task its waiting siblings already
- * have (`parkForHand` cleared its own id, so only a live task is found here). When the task cannot be opened the
- * destinations keep no id and the next job run tries again.
- */
-async function ensureManualIssue(ctx: PluginContext, companyId: string, post: PostRow, waiting: Array<{ destination: DestinationRow; account: AccountRow }>): Promise<void> {
-  const known = (await destinationsForPost(ctx, post.id)).find((d) => d.status === "awaiting_manual" && d.issue_id)?.issue_id ?? null;
-  const issueId = known ?? (await openManualPostIssue(ctx, { companyId, post, waiting }));
-  if (issueId) await setManualIssue(ctx, post.id, issueId);
-}
-
-/** Open the task for posts whose hand-post destinations still have none (the host refused it at the publish time). */
-async function openMissingManualIssues(ctx: PluginContext, on: (companyId: string) => Promise<boolean>): Promise<void> {
-  for (const ref of await postsAwaitingHandWithoutIssue(ctx)) {
-    try {
-      if (!(await on(ref.company_id))) continue;
-      const post = await getPost(ctx, ref.company_id, ref.id);
-      if (!post) continue;
-      const waiting = (await destinationsForPost(ctx, post.id)).filter((d) => d.status === "awaiting_manual" && !d.issue_id);
-      const accounts = new Map((await getAccountsByIds(ctx, ref.company_id, [...new Set(waiting.map((d) => d.account_id))])).map((a) => [a.id, a]));
-      const rows = waiting.flatMap((destination) => {
-        const account = accounts.get(destination.account_id);
-        return account ? [{ destination, account }] : [];
-      });
-      if (rows.length) await ensureManualIssue(ctx, ref.company_id, post, rows);
-    } catch (error) {
-      ctx.logger.info("Could not open a post-by-hand task", { postId: ref.id, error: error instanceof Error ? error.message : String(error) });
-    }
-  }
-}
-
 export interface PublishRunSummary {
   companies: number;
   posts: number;
   attempted: number;
   published: number;
   skipped: string[];
+  handCards: HandCardsSummary;
 }
 
 export async function publishDueJob(ctx: PluginContext, ensureCompany: (companyId: string) => Promise<void>): Promise<PublishRunSummary> {
-  const summary: PublishRunSummary = { companies: 0, posts: 0, attempted: 0, published: 0, skipped: [] };
+  const summary: PublishRunSummary = { companies: 0, posts: 0, attempted: 0, published: 0, skipped: [], handCards: { expired: 0, moved: 0, swept: 0 } };
   const on = moduleGate(ctx);
   await releaseStaleClaims(ctx);
   for (const stuck of await scheduledPostsWithoutWork(ctx)) {
     if (!(await on(stuck.company_id))) continue;
     await settlePost(ctx, stuck.company_id, stuck.id, new Map());
   }
-  await openMissingManualIssues(ctx, on);
   const due = await duePostRefs(ctx);
   const byCompany = new Map<string, string[]>();
   for (const row of due) byCompany.set(row.company_id, [...(byCompany.get(row.company_id) ?? []), row.id]);
@@ -425,6 +389,8 @@ export async function publishDueJob(ctx: PluginContext, ensureCompany: (companyI
       }
     }
   }
+  // After the due posts, so it never delays one.
+  summary.handCards = await runHandCards(ctx, on, ensureCompany, (companyId, postId) => settlePost(ctx, companyId, postId, new Map()));
   return summary;
 }
 
