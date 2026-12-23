@@ -672,3 +672,14 @@ Deploy: **stop-first** (additive migration `017_cold_campaign_start.sql`). A liv
 - Sent on every lane change, dry-run switch and domain check, and hourly. Campaigns treats a state older than 24 hours, or none, as closed.
 - The event opens nothing in the Mailbox: `src/cold-send.ts` reads the transport and the mailbox again for each email.
 - Rollback: reinstall 0.23.1.
+
+## 0.25.0: lane connection tables (schema only)
+
+Deploy: **stop-first** (additive migration `018_lane_connection.sql`). No code uses the tables or columns yet; a live cold send is still refused.
+
+- `lane_credentials`: one row per account with the SMTP and IMAP server, the username and the sealed password, never in `accounts.token_sealed`. `login_stopped_at` and `login_stop_reason` are set together: no login until a person enters the password again. Only ports 587 and 993 are accepted.
+- `lane_cursors`: per account and folder, `uid_validity` and `last_uid`. Both are `bigint`, so a query may return them as text.
+- `send_requests.handed_over_at`: when an email was handed to the mail server.
+- `messages.provider_message_key`: the message id of a provider other than Gmail, unique per account. `gmail_message_id` must be empty on such a row. An `ON CONFLICT (account_id, provider_message_key)` must repeat `WHERE provider_message_key IS NOT NULL`.
+- Both tables are removed with their account by a cascade, so the account removal of 0.24.0 also deletes the password.
+- Rollback: reinstall 0.24.0; the tables and columns stay unused.
