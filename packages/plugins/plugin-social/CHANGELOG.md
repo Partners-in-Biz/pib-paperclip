@@ -1,5 +1,9 @@
 # Social changelog
 
+## 0.40.5
+
+- Add a **Use the Pinterest API sandbox** checkbox in Social plugin settings (`platforms.pinterest.useSandbox`, off by default) that routes Pinterest v5 API calls (token exchange/refresh, profile, boards, pins, analytics) to `https://api-sandbox.pinterest.com/v5` so Trial apps can test and record review videos before Standard access is approved.
+
 ## 0.40.4
 
 - TikTok account pictures: their signed links (`x-expires`, about two days) are now renewed by the hourly `refresh-tokens` job, and the page no longer requests one that has run out (PAR-23311).

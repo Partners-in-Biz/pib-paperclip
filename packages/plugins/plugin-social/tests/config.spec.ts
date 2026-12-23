@@ -66,6 +66,18 @@ describe("loadSocialConfig", () => {
     expect(missing.platform("tiktok").missing).toEqual(["platforms.tiktok.sandboxClientId", "platforms.tiktok.sandboxClientSecret"]);
   });
 
+  it("Pinterest: sandbox switch defaults off and passes useSandbox through using the same credentials", async () => {
+    const pinterest = { clientId: "pin-id", clientSecret: REF("fb") };
+    const make = async (extra: Record<string, unknown>) => {
+      const { ctx, resolve } = ctxWith({ ...FULL, platforms: { pinterest: { ...pinterest, ...extra } } });
+      resolve.mockResolvedValue("pin-secret");
+      return loadSocialConfig(ctx, "co-1");
+    };
+    expect(await (await make({})).app("pinterest")).toMatchObject({ clientId: "pin-id", clientSecret: "pin-secret", useSandbox: false });
+    expect(await (await make({ useSandbox: false })).app("pinterest")).toMatchObject({ clientId: "pin-id", clientSecret: "pin-secret", useSandbox: false });
+    expect(await (await make({ useSandbox: true })).app("pinterest")).toMatchObject({ clientId: "pin-id", clientSecret: "pin-secret", useSandbox: true });
+  });
+
   it("reports what is missing per platform", async () => {
     const { ctx } = ctxWith(FULL);
     const config = await loadSocialConfig(ctx, "co-1");

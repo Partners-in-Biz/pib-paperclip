@@ -138,6 +138,14 @@ function platformSchema(platform: SocialPlatform): JsonSchema {
     properties.sandboxClientId = { type: "string", title: "Sandbox client key" };
     properties.sandboxClientSecret = secretField("Sandbox client secret", "Stored as a Paperclip secret.") as JsonSchema;
   }
+  if (platform === "pinterest") {
+    properties.useSandbox = {
+      type: "boolean",
+      title: "Use the Pinterest API sandbox",
+      description: "Off (default): production (https://api.pinterest.com/v5). On: API Sandbox (https://api-sandbox.pinterest.com/v5), for testing Trial apps before Standard access is approved. Reconnect after changing this setting. Never leave on for live posting.",
+      default: false,
+    };
+  }
   return {
     type: "object",
     title: PLATFORM_LABELS[platform],
@@ -300,6 +308,8 @@ export interface ProviderApp {
   scopes?: string[];
   /** TikTok only: media hosts an admin marked as verified with TikTok (PULL_FROM_URL). */
   verifiedMediaHosts?: string[];
+  /** Pinterest only: send API calls to https://api-sandbox.pinterest.com/v5 instead of production. */
+  useSandbox?: boolean;
 }
 
 export interface SocialConfig {
@@ -524,6 +534,7 @@ export function socialConfigFrom(ctx: PluginContext, companyId: string, raw: Rec
         apiVersion: status.apiVersion ?? undefined,
         scopes: status.scopes ?? undefined,
         ...(platform === "tiktok" ? { verifiedMediaHosts: mediaHosts(obj(platforms.tiktok).verifiedMediaHosts) } : {}),
+        ...(platform === "pinterest" ? { useSandbox: obj(platforms.pinterest).useSandbox === true } : {}),
       };
     },
     keyring() {
