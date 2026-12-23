@@ -886,6 +886,10 @@ export const threadsProvider: SocialProvider = {
     const expiresAt = expiresAtFrom(data.expires_in) ?? new Date(Date.now() + 60 * DAY).toISOString();
     return { token: { ...account.token, accessToken: data.access_token, expiresAt }, expiresAt };
   },
+  async avatar(env, account) {
+    const me = await metaGet<{ threads_profile_picture_url?: string }>(`${threadsBase(env)}/me`, { fields: "threads_profile_picture_url", access_token: account.token.accessToken }, "Threads picture");
+    return me.threads_profile_picture_url ?? null;
+  },
   publish: (env, account, req) => guard(() => threadsPublish(env, account, req)),
   async metrics(env, account, externalId): Promise<MetricsSnapshot | null> {
     const data = await metaGet<{ data?: Array<{ name: string; values?: Array<{ value?: number }>; total_value?: { value?: number } }> }>(

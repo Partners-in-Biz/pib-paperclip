@@ -5,6 +5,7 @@ import { publicAccount, sealToken } from "../src/accounts.js";
 import { liveAvatarUrl } from "../src/avatar-url.js";
 import { refreshCompanyAvatars } from "../src/avatars.js";
 import type { SocialConfig } from "../src/config.js";
+import { refreshTokensJob } from "../src/tokens.js";
 import { fakeCtx, json, mockFetch } from "./helpers.js";
 import { account } from "./world.js";
 
@@ -12,7 +13,8 @@ const NOW = new Date("2026-12-23T05:00:00Z");
 const link = (when: string, host = "scontent.xx.fbcdn.net") => `https://${host}/p.jpg?oh=sig&oe=${(Date.parse(when) / 1000).toString(16)}`;
 const DEAD = link("2026-11-07T00:00:00Z");
 const FRESH = link("2027-02-01T00:00:00Z");
-const keyring = buildKeyring({ purpose: "social", companyId: "co", secret: "a".repeat(32) });
+const SECRET = "a".repeat(32);
+const keyring = buildKeyring({ purpose: "social", companyId: "co", secret: SECRET });
 const config = { companyId: "co", keyring: async () => keyring, app: async () => ({ clientId: "id", clientSecret: "secret" }), redirectUri: () => "https://x.test/cb" } as unknown as SocialConfig;
 const token_enc = sealToken({ accessToken: "tok", expiresAt: null, scopes: [] }, keyring);
 
@@ -43,15 +45,17 @@ describe("refreshCompanyAvatars", () => {
       [/\/page-1\?/, () => json({ picture: { data: { url: FRESH } } })],
       [/graph\.facebook\.com\/[^/]+\/ig-1\?/, () => json({ profile_picture_url: FRESH })],
       [/graph\.instagram\.com\/[^/]+\/me\?/, () => json({ profile_picture_url: FRESH })],
+      [/graph\.threads\.net\/[^/]+\/me\?fields=threads_profile_picture_url/, () => json({ threads_profile_picture_url: FRESH })],
     ]);
     const { renewed, writes } = await run([
       account("fb", { platform: "facebook", external_id: "page-1", avatar_url: DEAD, token_enc, meta: { pageId: "page-1" } }),
       account("ig", { platform: "instagram", external_id: "ig-1", avatar_url: DEAD, token_enc, meta: { via: "facebook_login", apiHost: "graph.facebook.com", igUserId: "ig-1" } }),
       account("ig2", { platform: "instagram", external_id: "9", avatar_url: DEAD, token_enc, meta: { via: "instagram_login", apiHost: "graph.instagram.com" } }),
+      account("th", { platform: "threads", external_id: "7", avatar_url: DEAD, token_enc }),
     ]);
-    expect(renewed).toBe(3);
-    expect(writes).toEqual([["fb", FRESH], ["ig", FRESH], ["ig2", FRESH]]);
-    expect(calls).toHaveLength(3);
+    expect(renewed).toBe(4);
+    expect(writes).toEqual([["fb", FRESH], ["ig", FRESH], ["ig2", FRESH], ["th", FRESH]]);
+    expect(calls).toHaveLength(4);
   });
 
   it("leaves links that still have days left, and links that do not expire", async () => {
@@ -71,5 +75,28 @@ describe("refreshCompanyAvatars", () => {
     ]);
     const { writes } = await run(["bad", "good"].map((id) => account(id, { platform: "facebook", external_id: id, avatar_url: DEAD, token_enc })));
     expect(writes).toEqual([["good", FRESH]]);
+  });
+});
+
+describe("refresh-tokens job", () => {
+  it("renews a dead picture link for a company with saved settings", async () => {
+    mockFetch([[/\/page-1\?fields=picture/, () => json({ picture: { data: { url: FRESH } } })]]);
+    const row = account("fb", { platform: "facebook", external_id: "page-1", avatar_url: link("2000-01-01T00:00:00Z"), token_enc });
+    const ctx = fakeCtx(
+      {
+        companies: { list: async () => [{ id: "co" }] },
+        config: {
+          get: async () => ({
+            publicBaseUrl: "https://paperclip.partnersinbiz.online",
+            encryptionKey: { type: "secret_ref", secretId: "enc" },
+            platforms: { facebook: { clientId: "id", clientSecret: { type: "secret_ref", secretId: "fb" } } },
+          }),
+        },
+        secrets: { resolve: async () => SECRET },
+      },
+      { queryResult: (sql) => (sql.includes("SELECT DISTINCT company_id") ? [{ company_id: "co" }] : sql.includes("avatar_url IS NOT NULL") ? [row] : []) },
+    );
+    await refreshTokensJob(ctx, async () => undefined);
+    expect(ctx.fakeDb.executes.filter((e) => e.sql.includes("SET avatar_url")).map((e) => e.params)).toEqual([["fb", FRESH]]);
   });
 });

@@ -1,5 +1,5 @@
 /**
- * Facebook and Instagram picture links are signed: the `oe` parameter is the Unix time (hex) they stop working, after
+ * Meta (Facebook, Instagram, Threads) picture links are signed: the `oe` parameter is the Unix time (hex) they stop working, after
  * which the CDN answers 403.
  */
 export function avatarExpiresAt(url: string | null | undefined): number | null {
